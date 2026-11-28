@@ -209,3 +209,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-28 looper issue A merged pull request in a Blocked-by line never unblocks: 10 issues waited on nothing for hours to weeks (registry#9, stratum#36 on seatrials' chain) (#276)
 - 2026-11-28 looper issue Pinned images behind their lines: relock (build.lock: ghcr.io/tacplus-dev/looper:main → ghcr.io/tacplus-dev/looper:main, and 1 more) (#278)
 - 2026-11-28 looper issue ci/build.gitlab-ci.yml at b40b42b refuses every manager's build: 400 'The pipeline did not run. Review the workflow:rules' (#279)
+- 2026-11-28 looper issue looper-vm logs that a local build waits for a slot, never for how long, nor how long a build ran (#280)
