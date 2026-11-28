@@ -2243,6 +2243,43 @@ done
 rm -rf "$TMP/pins" "$TMP/installation-"*
 pass
 
+# A nightly that starts a day late is superseded (looper#281: the 2026-11-27
+# 03:08Z nightly waited for a runner until 2026-11-28 17:13Z, and held its
+# slot's queue behind it): a repository's plan, once its pipeline is
+# BUILD_NIGHTLY_STALE seconds old (default 20h, under the day between two
+# nightlies), builds nothing and lets its slot go at once, green: the next
+# nightly scans main as it is then.
+NAME="plan: a repository's nightly that starts BUILD_NIGHTLY_STALE after its pipeline was made builds nothing, so a stale nightly cannot hold the queue past the next one (looper#281)"
+for h in 21 25; do
+  build BUILD_SHA= BUILD_NIGHTLY=true CI_PIPELINE_CREATED_AT="$(date -u -d "-$h hours" +%Y-%m-%dT%H:%M:%SZ)" -- plan 2>"$TMP/err" ||
+    fail "a stale nightly's plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+  jobs="$(grep -oE '^[A-Za-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -)"
+  [[ "$jobs" == "default: superseded:" ]] || fail "a nightly ${h}h late still builds: $jobs"
+  grep -qxF '  tags: [arm64, build]' "$OUT/build-gates.yml" || fail "superseded is not on the nightly's tags: $(cat "$OUT/build-gates.yml")"
+  ! grep -q 'resource_group' "$OUT/build-gates.yml" || fail "superseded holds a slot: $(cat "$OUT/build-gates.yml")"
+  grep -q "nightly: demo's pipeline was made ${h}h.* ago: superseded by the next nightly (BUILD_NIGHTLY_STALE 20h)" "$TMP/err" || fail "not said: $(cat "$TMP/err")"
+  [[ ! -e "$OUT/build-verdict" ]] || fail "a superseded nightly wrote a verdict: $(cat "$OUT/build-verdict")"
+  ! grep -q '^token ' "$TMP/api.log" || fail "a superseded nightly asked for a token: $(cat "$TMP/api.log")"
+  "$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+done
+# On time, late but under it, or an unreadable creation time: it builds.
+for c in "$(date -u -d '-19 hours' +%Y-%m-%dT%H:%M:%SZ)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" garbage ""; do
+  build BUILD_SHA= BUILD_NIGHTLY=true CI_PIPELINE_CREATED_AT="$c" -- plan 2>"$TMP/err" || fail "the nightly ('$c') failed: $(cat "$TMP/err")"
+  grep -q '^gates:$' "$OUT/build-gates.yml" || fail "a nightly made at '$c' does not build: $(grep -oE '^[a-z][^:]*:' "$OUT/build-gates.yml")"
+done
+build BUILD_SHA= BUILD_NIGHTLY=true BUILD_NIGHTLY_STALE=3600 CI_PIPELINE_CREATED_AT="$(date -u -d '-2 hours' +%Y-%m-%dT%H:%M:%SZ)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+grep -q '^superseded:$' "$OUT/build-gates.yml" || fail "BUILD_NIGHTLY_STALE is not read: $(grep -oE '^[a-z][^:]*:' "$OUT/build-gates.yml")"
+# Never a verify run, a release, a report's or a land's build: only a nightly is superseded by the next.
+build BUILD_SHA= BUILD_VERIFY=true "${VAPI[@]}" CI_PIPELINE_CREATED_AT="$(date -u -d '-25 hours' +%Y-%m-%dT%H:%M:%SZ)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+! grep -q '^superseded:$' "$OUT/build-gates.yml" || fail "a verify run was superseded"
+build BUILD_SHA="${SHA[pass]}" CI_PIPELINE_CREATED_AT="$(date -u -d '-25 hours' +%Y-%m-%dT%H:%M:%SZ)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+! grep -q '^superseded:$' "$OUT/build-gates.yml" || fail "a build was superseded"
+for s in 0 x -1; do
+  if build BUILD_SHA= BUILD_NIGHTLY=true BUILD_NIGHTLY_STALE="$s" -- plan 2>"$TMP/err"; then fail "a nightly stale after '$s'"; fi
+  verdict_is "fail: BUILD_NIGHTLY_STALE '$s' is not a number of seconds"
+done
+pass
+
 # Its jobs run on the nightly's tags, BUILD_NIGHTLY_TAGS (default the build
 # runner's): a runner entry of their own, whose concurrent leaves the build
 # pool to the lands (the cluster's runner file). A build, a land's, never does.
@@ -3416,14 +3453,14 @@ y="$OUT/build-gates.yml"
 jobs="$(grep -oE '^[A-Za-z][^:]*:' "$y" | paste -sd' ' -)"
 [[ "$jobs" == "default: stages: release-plan-demo-main: release-demo-main:" ]] || fail "not one child per main with a main-green: $jobs"
 sed -n '/^release-plan-demo-main:$/,/^[^ ]/p' "$y" | sed '$d' > "$TMP/rplan.yml"
-for l in '  stage: plan' "  image: \"ghcr.io/tacplus-dev/looper@$DIGEST_A\"" '  tags: [arm64, build]' '  resource_group: nightly-slot-0' \
+for l in '  stage: plan' "  image: \"ghcr.io/tacplus-dev/looper@$DIGEST_A\"" '  tags: [arm64, build]' '  resource_group: release-slot-0' \
          '    BUILD_REPO: "demo"' '    BUILD_SHA: ""' '    BUILD_RELEASE: "main"' \
          '    BUILD_RELEASE_REGISTRY: "us-central1-docker.pkg.dev/tacplus-ci/releases"' "    GCP_RELEASE_WIF_PROVIDER: \"$RPROV\"" "    GCP_RELEASE_PUBLISH_SA: \"$RSA\"" \
          '    - looper-build plan || { looper-build release-report || true; exit 1; }' '    paths: [build-gates.yml, build-verdict, build-sha]'; do
   grep -qxF -- "$l" "$TMP/rplan.yml" || fail "release-plan-demo-main lacks '$l': $(cat "$TMP/rplan.yml")"
 done
 sed -n '/^release-demo-main:$/,/^[^ ]/p' "$y" > "$TMP/rchild.yml"
-for l in '  stage: release' '  needs: [release-plan-demo-main]' '  resource_group: nightly-slot-0' '        job: release-plan-demo-main' '    strategy: depend'; do
+for l in '  stage: release' '  needs: [release-plan-demo-main]' '  resource_group: release-slot-0' '        job: release-plan-demo-main' '    strategy: depend'; do
   grep -qxF -- "$l" "$TMP/rchild.yml" || fail "release-demo-main lacks '$l': $(cat "$TMP/rchild.yml")"
 done
 grep -qF "skipped: late main (no main-green), other main (no main-green)" "$TMP/err" || fail "the skipped are not said: $(cat "$TMP/err")"
@@ -3440,6 +3477,33 @@ jobs="$(grep -oE '^[A-Za-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -)"
 grep -qF "demo main (nothing new: ${SHA[release]:0:7} is its release)" "$TMP/err" || fail "$(cat "$TMP/err")"
 grep -qxF "package-get JOB-TOKEN: glcbt-stub release-demo/main/record" "$TMP/api.log" || fail "the record was not read: $(cat "$TMP/api.log")"
 "$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+pass
+
+# A release never waits behind a nightly, nor a nightly behind a release
+# (looper#281: 2026-11-28 the first branch release's 17 jobs waited four hours
+# on nightly-slot-0 behind a day-old nightly whose runner did not exist yet).
+NAME="fan-out: no release job and no nightly job name the same resource group; a release's are its BUILD_RELEASE_SLOTS (looper#281)"
+fanout_fixture; rm -rf "$TMP/pkg"
+build "${FANOUT[@]}" BUILD_NIGHTLY_SLOTS=3 -- plan 2>"$TMP/err" || fail "fan-out plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+sed -n 's/^  resource_group: //p' "$OUT/build-gates.yml" | LC_ALL=C sort -u > "$TMP/nightly-groups"
+[[ "$(paste -sd' ' "$TMP/nightly-groups")" == "nightly-slot-0 nightly-slot-1 nightly-slot-2" ]] || fail "the nightly's groups: $(cat "$TMP/nightly-groups")"
+for s in 1 3; do
+  build "${RF[@]}" BUILD_NIGHTLY_SLOTS=3 BUILD_RELEASE_SLOTS="$s" -- plan 2>"$TMP/err" || fail "release fan-out failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+  "$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+  grep -q "plan: the release of 1 branches .* $s at a time" "$TMP/err" || fail "the plan does not say its slots: $(cat "$TMP/err")"
+  sed -n 's/^  resource_group: //p' "$OUT/build-gates.yml" | LC_ALL=C sort -u > "$TMP/release-groups"
+  [[ "$(paste -sd' ' "$TMP/release-groups")" == "release-slot-0" ]] || fail "the release's groups: $(cat "$TMP/release-groups")"
+  [[ -z "$(LC_ALL=C comm -12 "$TMP/nightly-groups" "$TMP/release-groups")" ]] ||
+    fail "a release and a nightly share a resource group: $(LC_ALL=C comm -12 "$TMP/nightly-groups" "$TMP/release-groups")"
+done
+build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches BUILD_RELEASE_SLOTS=2 -- plan 2>"$TMP/err" || fail "release fan-out failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+! grep -q '^  resource_group: nightly-' "$OUT/build-gates.yml" || fail "a release in a nightly's slot: $(grep -n resource_group "$OUT/build-gates.yml")"
+for s in 0 x -1 101; do
+  if build "${RF[@]}" BUILD_RELEASE_SLOTS="$s" -- plan 2>"$TMP/err"; then fail "released $s at a time"; fi
+  verdict_is "fail: BUILD_RELEASE_SLOTS '$s' is not a number of branches at a time (1 to 100)"
+done
+[[ "$(civar BUILD_RELEASE_SLOTS)" =~ ^[1-9][0-9]*$ ]] || fail "ci/build.gitlab-ci.yml's BUILD_RELEASE_SLOTS '$(civar BUILD_RELEASE_SLOTS)'"
+rm -rf "$TMP/pins" "$TMP/installation-"*
 pass
 
 NAME="plan: release branches, each release/X.Y whose head is not its record's"

@@ -95,6 +95,15 @@ BUILD_DOCKER_TAGS="${BUILD_DOCKER_TAGS:-$BUILD_RUNNER_TAGS}"
 # the build runner's), and its fan-out BUILD_NIGHTLY_SLOTS repositories at a time.
 BUILD_NIGHTLY_TAGS="${BUILD_NIGHTLY_TAGS:-$BUILD_RUNNER_TAGS}"
 BUILD_NIGHTLY_SLOTS="${BUILD_NIGHTLY_SLOTS:-1}"
+# A repository's nightly whose plan starts this many seconds after its
+# pipeline was made (looper#281: the 2026-11-27 nightly waited a day and a
+# half for a runner, its slot's queue behind it) builds nothing: the next
+# nightly, a day later, scans main as it is then. Under the day between two.
+BUILD_NIGHTLY_STALE="${BUILD_NIGHTLY_STALE:-72000}"
+# The branch releases' fan-out (looper#281): BUILD_RELEASE_SLOTS branches at a
+# time, each in a resource group release-slot-<n> of its own, never a
+# nightly's, so a nightly never blocks a release nor a release a nightly.
+BUILD_RELEASE_SLOTS="${BUILD_RELEASE_SLOTS:-1}"
 # A report's build (BUILD_REPORT, looper#195): a land's moves main, a report's
 # only tells its run early, so at most BUILD_REPORT_SLOTS report gates run at
 # once and the rest of the build pool is the lands' (an 18-land batch build
@@ -155,12 +164,14 @@ usage: looper-build plan                  write build-gates.yml (the gates job, 
        looper-build release-report        a branch release's verdict: its record moved forward, or its red one
 Environment: BUILD_REPO, BUILD_SHA, BUILD_TAG (a release, vX.Y.Z), BUILD_RELEASE (a branch release: main, whose
 commit is main-green's, or release/X.Y, its head, which the plan reads, BUILD_SHA empty; branches: each release/X.Y
-branch with something new since its record; with BUILD_REPO empty, every pinned repository's), BUILD_RELEASE_REGISTRY,
+branch with something new since its record; with BUILD_REPO empty, every pinned repository's; a fan-out's
+BUILD_RELEASE_SLOTS branches at a time, in resource groups of their own, default 1), BUILD_RELEASE_REGISTRY,
 GCP_RELEASE_WIF_PROVIDER and GCP_RELEASE_PUBLISH_SA (where a branch release publishes and as whom: its plan writes
 them into its publish job; a tag's, BUILD_REGISTRY, no default, GCP_WIF_PROVIDER and GCP_PUBLISH_SA), BUILD_NIGHTLY (true: the
 nightly security checks of the main branch, whose head the plan reads when BUILD_SHA is empty; with BUILD_REPO
 empty too, the plan's child pipeline is every pinned repository's nightly, BUILD_NIGHTLY_SLOTS of them at a
-time; a nightly's jobs on BUILD_NIGHTLY_TAGS, default the build runner's), BUILD_VERIFY
+time; a nightly's jobs on BUILD_NIGHTLY_TAGS, default the build runner's; a repository's nightly whose plan
+starts BUILD_NIGHTLY_STALE seconds after its pipeline was made, default 72000, builds nothing), BUILD_VERIFY
 (true: the formal verification of the main branch, likewise; BUILD_VERIFY_SINCE, _RESULT and _RUN: the last
 record's verified commit, its result and run, which the plan reads), BUILD_GATES
 (the commit's gates.yaml sets to run, joined by +; empty: its full, else just gates) and BUILD_BASE (their
@@ -515,6 +526,7 @@ cmd_plan() {
   [[ "${BUILD_NIGHTLY:-}" != true ]] || BUILD_RUNNER_TAGS="$BUILD_NIGHTLY_TAGS"
   [[ "${BUILD_REPORT:-}" != true ]] || BUILD_RUNNER_TAGS="$BUILD_REPORT_TAGS"
   mkdir -p "$BUILD_OUT"
+  ! nightly_superseded || return 0
   BUILD_GITHUB_TOKEN="$(reader_token '"contents":"read","metadata":"read"' "$BUILD_REPO")" ||
     verdict fail "no read-only GitHub token (the tacplus-reader app)"
   export BUILD_GITHUB_TOKEN; git_credentials
@@ -597,6 +609,38 @@ plan_fanout() {
   ((${#pinned[@]})) || verdict fail "no repository of $BUILD_ORG pins its build image on main (tacplus.lock, build.lock)"
   write_fanout_pipeline "${pinned[@]}" > "$BUILD_OUT/build-gates.yml"
   log "plan: the nightly of ${#pinned[@]} repositories of $BUILD_ORG, $BUILD_NIGHTLY_SLOTS at a time on $BUILD_NIGHTLY_TAGS: ${pinned[*]}; no pin on main: ${unpinned[*]:-none}"
+}
+
+# A repository's nightly that starts BUILD_NIGHTLY_STALE seconds after its
+# pipeline was made (CI_PIPELINE_CREATED_AT: the fan-out's child, made when
+# the schedule ran) is superseded (looper#281): its child is one job that says
+# so and holds no slot, so its trigger lets the slot go at once, green. The
+# job ends itself: its token cannot cancel a pipeline. A verify run, a
+# release, a report's or a land's build never is.
+nightly_superseded() {
+  [[ "${BUILD_NIGHTLY:-}" == true && "${BUILD_VERIFY:-}" != true && -z "${BUILD_SHA:-}${BUILD_TAG:-}${BUILD_RELEASE:-}" ]] || return 1
+  [[ "$BUILD_NIGHTLY_STALE" =~ ^[1-9][0-9]{0,8}$ ]] || verdict fail "BUILD_NIGHTLY_STALE '$BUILD_NIGHTLY_STALE' is not a number of seconds"
+  [[ -n "${CI_PIPELINE_CREATED_AT:-}" ]] || return 1
+  local created age
+  created="$(date -u -d "$CI_PIPELINE_CREATED_AT" +%s 2>/dev/null)" ||
+    { log "the pipeline's creation time '$CI_PIPELINE_CREATED_AT' cannot be read: it builds"; return 1; }
+  age=$(( $(date +%s) - created ))
+  (( age >= BUILD_NIGHTLY_STALE )) || return 1
+  log "nightly: $BUILD_REPO's pipeline was made $(span "$age") ago: superseded by the next nightly (BUILD_NIGHTLY_STALE $(span "$BUILD_NIGHTLY_STALE")): nothing built"
+  cat > "$BUILD_OUT/build-gates.yml" <<EOF
+# Written by looper-build plan: $BUILD_REPO's nightly, made $(span "$age") ago, superseded by the next (looper#281).
+default:
+  retry:
+    max: 2
+    when: [runner_system_failure, scheduler_failure, unknown_failure, runner_external_dependency_failure, api_failure]
+superseded:
+  image: "$BUILD_SCAN_IMAGE"
+  tags: [$BUILD_RUNNER_TAGS]
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - echo "the nightly of $BUILD_ORG/$BUILD_REPO started $(span "$age") after it was made, superseded by the next"
+EOF
 }
 
 # The org's repositories the app's installation reads, not archived, by name, sorted.
@@ -711,8 +755,10 @@ release_field() { # repo branch file key
 # branch of BUILD_REPO or of every pinned repository. A branch is built when it
 # has something new: its commit (main-green's, a release branch's head) not
 # its record's. A main with no main-green yet is no release, said so. Each
-# one's plan and trigger, as the nightly's, on BUILD_NIGHTLY_TAGS and in its
-# slots (a release waits on nobody: the lands' builds never wait behind it).
+# one's plan and trigger, as the nightly's, on BUILD_NIGHTLY_TAGS, but in
+# slots of its own, BUILD_RELEASE_SLOTS (looper#281: on 2026-11-28 the first
+# branch release's 17 jobs waited four hours on nightly-slot-0 behind a stale
+# nightly); a release waits on nobody: the lands' builds never wait behind it.
 plan_release_fanout() {
   mkdir -p "$BUILD_OUT"
   local token list r b br c had scratch="$BUILD_OUT/plan-src" pairs=() skipped=()
@@ -723,8 +769,8 @@ plan_release_fanout() {
   check_release_registry
   [[ -z "${BUILD_REPO:-}" || ( "$BUILD_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$BUILD_REPO" != *..* ) ]] ||
     verdict fail "BUILD_REPO '$BUILD_REPO' is not a repository name"
-  [[ "$BUILD_NIGHTLY_SLOTS" =~ ^[1-9][0-9]*$ ]] && ((BUILD_NIGHTLY_SLOTS <= 100)) ||
-    verdict fail "BUILD_NIGHTLY_SLOTS '$BUILD_NIGHTLY_SLOTS' is not a number of repositories at a time (1 to 100)"
+  [[ "$BUILD_RELEASE_SLOTS" =~ ^[1-9][0-9]*$ ]] && ((BUILD_RELEASE_SLOTS <= 100)) ||
+    verdict fail "BUILD_RELEASE_SLOTS '$BUILD_RELEASE_SLOTS' is not a number of branches at a time (1 to 100)"
   token="$(reader_token '"contents":"read","metadata":"read"')" || verdict fail "no read-only GitHub token (the tacplus-reader app)"
   if [[ -n "${BUILD_REPO:-}" ]]; then list="$BUILD_REPO"
   else
@@ -749,7 +795,7 @@ plan_release_fanout() {
   done
   rm -rf "$scratch"
   write_release_fanout_pipeline "${pairs[@]}" > "$BUILD_OUT/build-gates.yml"
-  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_NIGHTLY_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none)"
+  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_RELEASE_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none)"
 }
 
 write_release_fanout_pipeline() { # "repo branch"...
@@ -778,7 +824,7 @@ EOF
   fi
   for p in "$@"; do
     r="${p% *}"; b="${p#* }"; j="$r-$(release_slug "$b")"
-    slot="nightly-slot-$((n++ % BUILD_NIGHTLY_SLOTS))"
+    slot="release-slot-$((n++ % BUILD_RELEASE_SLOTS))"
     cat <<EOF
 release-plan-$j:
   stage: plan

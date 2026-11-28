@@ -265,6 +265,13 @@ variables:
   # written by tacplus-dev/cloud#116 (looper#220). The hub copies this file
   # once cluster runs that entry, never before: no runner would take them.
   BUILD_NIGHTLY_SLOTS: "1"
+  # The branch releases' fan-out (looper#281): this many branches at a time,
+  # each in a resource group release-slot-<n> of its own, never a nightly's
+  # (2026-11-28 the first branch release's 17 jobs waited four hours on
+  # nightly-slot-0 behind a nightly a day stale). A repository's nightly whose
+  # plan starts a day late (BUILD_NIGHTLY_STALE, 20h) builds nothing, so a
+  # stale nightly never holds its slot past the next.
+  BUILD_RELEASE_SLOTS: "1"
   # The report builds' gates at a time (looper#195): each report's holds a
   # resource group report-slot-<n>, so the rest of the build pool (the
   # in-cluster runner's concurrent 6 and the VM pool's) is left to the lands'

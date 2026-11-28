@@ -1410,3 +1410,11 @@ the looper then marks it `promoted` or `declined` here with the date.
   it)` line once the day (UTC) turns and when the parent exits (a VM scaled to zero logs it at its idle exit, "so
   far"). `looper-vm-diagnose` and the hub's report could read those lines from each VM's log so the slots
   (LOOPER_VM_BUILDS) can be sized from them without reading the log by hand.
+- **The release slots' and nightly slots' process mode** (2026-11-28, #281): a branch release now holds
+  `release-slot-<n>`, never a nightly's `nightly-slot-<n>`, and a repository's nightly starting 20h late
+  (`BUILD_NIGHTLY_STALE`) builds nothing. GitLab's default `unordered` mode may still hand a slot to a newer job
+  before an older one; neither queue's order matters today (each job is its own repository's or branch's, and a
+  superseded nightly lets its slot go at once). Should it come to matter (two schedules' releases of one branch,
+  say), `PUT /projects/:id/resource_groups/release-slot-0` with `process_mode=oldest_first` (a token with `api`
+  scope, the hub's one-time step per group) sets it: a setting of the project, not of the CI file, as the
+  kicker's `newest_first` (#104).
