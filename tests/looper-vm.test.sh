@@ -462,12 +462,15 @@ pass
 # says so in its log, first come first served; the parent's pass logs the
 # builds running and waiting and the longest wait, and names the one that
 # waits. Once one ends the third takes its slot, saying how long it waited.
+# The parent's log has, for each build (looper#280), when it took its slot
+# (how long it waited) and when it ended (how long it ran, its verdict), and
+# the day's line: how many, the longest wait, the busiest hour.
 fixture build-slots
 git init -q -b main "$FIX/clone"
 printf 'build_image: ghcr.io/tacplus-dev/build:1.0.0@sha256:%s\n' "$(printf 'b%.0s' {1..64})" > "$FIX/clone/build.lock"
 cat > "$FIX/clone/gates.yaml" <<'EOF'
 full:
-  run: 'n=$(cat n); echo "gates of $n"; touch "$FIX/ran-$n"; until [ -e "$FIX/release-$n" ]; do sleep 0.1; done'
+  run: 'n=$(cat n); echo "gates of $n"; touch "$FIX/ran-$n"; until [ -e "$FIX/release-$n" ]; do sleep 0.1; done; [ ! -e "$FIX/red-$n" ]'
 EOF
 for n in 1 2 3; do echo "$n" > "$FIX/clone/n"; git -C "$FIX/clone" add -A; git -C "$FIX/clone" commit -qm "$n"; sha[n]="$(git -C "$FIX/clone" rev-parse HEAD)"; done
 SLOTS=(LOOPER_VM_BUILDS=2)
@@ -488,24 +491,32 @@ sleep 1.5
 has "$(cat "$FIX/b3.log")" "waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: alpha#1 ${sha[1]:0:7}, alpha#2 ${sha[2]:0:7}"
 until_true "the parent counts it" grep -q "builds: 2 running, 1 waiting (the longest for [1-9][0-9]*s), of 2 slots" "$FIX/vm.out"
 has "$(cat "$FIX/vm.out")" "alpha#3: its local build of ${sha[3]:0:7} waits for a build slot (2 of 2 run)"
-touch "$FIX/release-2"; wait "$b2" || fail "build 2 exited $?"
+until_true "the parent logs 1's slot" grep -q "alpha#1: its local build of ${sha[1]:0:7} has a build slot after 0s waiting$" "$FIX/vm.out"
+touch "$FIX/red-2" "$FIX/release-2"; rc=0; wait "$b2" || rc=$?
+(( rc == 1 )) || fail "build 2 exited $rc"
 until_true "build 3 takes 2's slot" test -e "$FIX/ran-3"
 grep -q "^took build slot [12] of 2 after [1-9][0-9]*s waiting" "$FIX/b3.log" || fail "build 3: $(cat "$FIX/b3.log")"
+until_true "the parent logs 2's end" grep -q "alpha#2: its local build of ${sha[2]:0:7} ended: failure, after [1-9][0-9]*s running (0s waiting)$" "$FIX/vm.out"
+until_true "the parent logs 3's slot" grep -q "alpha#3: its local build of ${sha[3]:0:7} has a build slot after [1-9][0-9]*s waiting$" "$FIX/vm.out"
 grep -q "^build slot 1 of 2 (LOOPER_VM_BUILDS)" "$FIX/b1.log" || fail "build 1: $(cat "$FIX/b1.log")"
 until_true "the parent sees it" grep -q "builds: 2 running, 0 waiting, of 2 slots" "$FIX/vm.out"
 touch "$FIX/release-1" "$FIX/release-3"; wait "$b1" || fail "build 1 exited $?"; wait "$b3" || fail "build 3 exited $?"
 has "$(cat "$FIX/b3.log")" "verdict: success: the gates full passed"
+until_true "the parent logs 3's end" grep -q "alpha#3: its local build of ${sha[3]:0:7} ended: success, after [0-9]*s running ([1-9][0-9]*s waiting)$" "$FIX/vm.out"
+until_true "the parent logs 1's end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: success, after [1-9][0-9]*s running (0s waiting)$" "$FIX/vm.out"
 until_true "the parent sees none" grep -q "builds: 0 running, 0 waiting, of 2 slots" "$FIX/vm.out"
-[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v '^slot-')" ]] || fail "markers left: $(ls "$FIX/cache/vm/slots")"
-kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
+until_true "no markers left" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 # A build killed outright leaves its marker: no slot is held by it (its lock
-# went with it), and the parent drops the marker.
+# went with it), and the parent drops the marker, saying it ended with no verdict.
 slot_build 1 & b1=$!
 until_true "build 1 runs again" eval '[[ -n "$(ls "$FIX/cache/vm/slots" | grep "^run-")" ]]'
+until_true "the parent sees it run" eval '(( $(grep -c "alpha#1: its local build of ${sha[1]:0:7} has a build slot" "$FIX/vm.out") == 2 ))'
 kill_tree "$b1"; wait "$b1" 2>/dev/null || true
-vm PATH="$TMP/bin:$PATH" "${SLOTS[@]}"
 until_true "the dead build's marker dropped" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
-kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
+until_true "the parent logs its end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: no verdict (gone, killed outright), after [0-9]*s running (0s waiting)$" "$FIX/vm.out"
+# On SIGTERM the parent logs the day's line so far: 4 builds, 3's the longest wait.
+kill -TERM "$VM"; wait "$VM" 2>/dev/null || true; VM=""
+grep -q "local builds of [0-9-]* (so far): [1-4] ended, the longest wait [1-9][0-9]*s (alpha#3 ${sha[3]:0:7}), the busiest hour [0-2][0-9]:00Z ([1-4] took their slot in it)$" "$FIX/vm.out" || fail "no day's line"
 # One waiting build an issue: issue 2's newer request takes the place of its
 # build that still waits (which ends, saying why) and keeps its place in the
 # queue, ahead of issue 3's that came later.
@@ -531,7 +542,8 @@ until_true "issue 2's newer build has the slot" grep -qs "^took build slot 1 of 
 sleep 1.5
 ! grep -qs "^took build slot" "$FIX/b3.log" || fail "issue 3's build ran ahead of issue 2's place: $(cat "$FIX/b3.log")"
 touch "$FIX/release-3"; wait "$b4" || fail "issue 2's newer build exited $?"; wait "$b3" || fail "build 3 exited $?"
-[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v '^slot-')" ]] || fail "markers left: $(ls "$FIX/cache/vm/slots")"
+# With no parent to read them, each ended build's line stays (ended-PID).
+[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v '^slot-\|^ended-')" ]] || fail "markers left: $(ls "$FIX/cache/vm/slots")"
 # A limit that is not a number stops the parent at once.
 vm LOOPER_VM_BUILDS=x
 rc=0; wait "$VM" || rc=$?; VM=""

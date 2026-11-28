@@ -1404,3 +1404,9 @@ the looper then marks it `promoted` or `declined` here with the date.
   empty" inside `&&` or `||` is wrong under GitLab's Ruby semantics ("" is true there) and refused every manager's
   build at b40b42b. looper-ci-lint could flag a bare `$V` operand of `&&`/`||` in every ci/*.gitlab-ci.yml (the hub's
   `ci/tacplus-dev.gitlab-ci.yml` among them), not only the build project's, which tests/looper-build.test.sh holds.
+- **The hub's report carrying the VMs' day line of local builds** (2026-11-28, #280): looper-vm's log now has, for
+  each local build, the line of its slot (how long it waited) and of its end (how long it ran, its verdict), and a
+  `local builds of DAY: N ended, the longest wait Ns (REPO#N SHA7), the busiest hour HH:00Z (K took their slot in
+  it)` line once the day (UTC) turns and when the parent exits (a VM scaled to zero logs it at its idle exit, "so
+  far"). `looper-vm-diagnose` and the hub's report could read those lines from each VM's log so the slots
+  (LOOPER_VM_BUILDS) can be sized from them without reading the log by hand.
