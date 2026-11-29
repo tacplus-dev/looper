@@ -1843,6 +1843,14 @@ verdict_is "fail: the Dockerfile COPYs launcher-linux-*, which demo does not tra
 n1="$TMP/out-$((n + 1))"; mkdir -p "$n1/context"; printf 'changed\n' > "$n1/context/data.txt"
 if build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err"; then fail "published over a tracked file"; fi
 verdict_is "fail: the gates' outputs for publish change tracked files"
+# A binary the gates built on their runner, copied into every platform's image, would not run on the other.
+n1="$TMP/out-$((n + 1))"; mkdir -p "$n1"; cp -a "$ctx" "$n1/context"; printf '\177ELF\002\001\001' > "$n1/context/target/release/app"
+if build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err"; then fail "published one machine's binary for every platform"; fi
+verdict_is "fail: the Dockerfile COPYs target/release/app, a binary the gates built for their runner's machine alone, into the image of every platform (linux/amd64,linux/arm64)"
+n1="$TMP/out-$((n + 1))"; mkdir -p "$n1"; cp -a "$ctx" "$n1/context"; printf '\177ELF\002\001\001' > "$n1/context/target/release/app"
+printf '\177ELF\002\001\001' > "$n1/context/launcher-linux-arm64"
+build "${PUB_REL[@]}" "${BK[@]}" BUILD_PLATFORMS=linux/arm64 -- publish --dry-run 2>"$TMP/err" ||
+  fail "an image of one platform not built with its binary: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
 pass
 
 NAME="sbom: the release's SBOM, of the image publish built, CycloneDX and SPDX, kept and published"

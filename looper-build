@@ -1946,10 +1946,18 @@ cmd_publish() {
     [[ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ]] || verdict fail "the gates' outputs for publish change tracked files"
     log "publish: with what the gates built for it ($(find "$BUILD_OUT/context" -type f | wc -l) files)"
   fi
-  local p
+  # The gates built for the runner's machine alone: a binary of theirs the
+  # Dockerfile COPYs by a path that is not per platform (no ${TARGETARCH})
+  # would ship in the image of another platform too, and not run there.
+  local p f
   while IFS= read -r p; do
     [[ -n "$(git -C "$src" ls-files --cached --others -- "$p" | head -1)" ]] ||
       verdict fail "the Dockerfile COPYs $p, which $BUILD_REPO does not track at $BUILD_SHA and its gates did not build"
+    [[ "$p" != *'*'* && "$BUILD_PLATFORMS" == *,* ]] || continue
+    while IFS= read -r f; do
+      [[ "$(head -c 4 "$src/$f")" != $'\x7fELF' ]] ||
+        verdict fail "the Dockerfile COPYs $f, a binary the gates built for their runner's machine alone, into the image of every platform ($BUILD_PLATFORMS): it needs one per platform (a \${TARGETARCH} in its path, or a stage that builds it)"
+    done < <(git -C "$src" ls-files --others -- "$p")
   done < <(context_sources "$src/Dockerfile")
   tmp="$(mktemp -d)"; BUILDER="looper-build-$$"; IMAGE_BUILDER=""
   # shellcheck disable=SC2064  # the builder and directory of this run

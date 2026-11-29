@@ -4,6 +4,13 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A branch release's red status names the job and its reason** (2026-11-29, #287): every release/0.1 that
+  publish could not build (pipeline 3126974860) said only `the build failed`, and the loopers of kernel, eventbus,
+  stratum, gateway, llmproxy and operator, who have no token for tacplus-dev/build, each had to reproduce the
+  release to find which job failed. `release-report` runs after every job of the child pipeline; it could read the
+  failed jobs' `build-verdict` artifacts (gates, `publish-<repo>`: #287's verdicts name the COPY that is missing)
+  with its job token and put the first one's reason in the commit status and the record's `red`, as a land's
+  status quotes its gates' verdict (#144).
 - **A run's git identity and refs set up by the VM, not by the run** (2026-11-27, #274): on looper-vm-tacplus-dev-9zc5
   the run user had no git identity (its `~/.gitconfig` without `user.name`, no `GIT_AUTHOR_*` in its environment), so
   `--checkpoint` and `--land` failed until the run set one in its worktree's config; and the clone's `.git/refs/looper`

@@ -1320,7 +1320,9 @@ jobs run `looper-build`, from this image.
   `target/release/gateway`, `bin/operator`; a release's gates job keeps as its artifact `context/` the untracked
   files the Dockerfile COPYs or ADDs from its context, a `${VAR}` any name, and publish lays them over its own
   checkout, so the release ships what the checked commit's gates built; a COPY's path the commit does not track
-  and the gates did not build fails the job before any build, naming it), pushed as
+  and the gates did not build fails the job before any build, naming it, and so does an ELF binary of theirs COPYd
+  by a path with no `${TARGETARCH}` into the image of several platforms: the gates built it for their runner's
+  machine alone), pushed as
   `<BUILD_REGISTRY>/<repo>:X.Y.Z` (a branch release's: below), its digest recorded in the
   artifact `image`, its OCI archive in `image.tar` (7 days) for **`sbom-<repo>`**, in the looper image (Syft, below).
   **No host Docker** (looper#73): it runs in `BUILD_BUILDER_IMAGE`, a build image with rootless BuildKit
