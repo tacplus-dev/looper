@@ -1352,7 +1352,7 @@ calls=(
   "build demo $s  full|${TRIG[*]} BUILD_GATES=full BUILD_WAIT=5400"
   "build demo $s  docs+build|${TRIG[*]} BUILD_GATES=docs+build BUILD_BASE=$b BUILD_WAIT=5400"
   "build demo $s  full|${TRIG[*]} BUILD_GATES=full BUILD_BASE=$b BUILD_WAIT=5400 BUILD_REPORT=true"
-  "build demo $s  docs|${TRIG[*]} BUILD_GATES=docs BUILD_BASE=$b"
+  "merge request demo $s docs|${TRIG[*]} BUILD_GATES=docs BUILD_BASE=$b BUILD_CONTEXT=looper/gates"
   "build demo $s v1.2.3 |CI_PIPELINE_SOURCE=api CI_COMMIT_REF_NAME=demo/v1.2.3 BUILD_REPO=demo BUILD_SHA=$s BUILD_TAG=v1.2.3"
   "nightly demo |CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_NIGHTLY=true"
   "nightly|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_NIGHTLY=true"
@@ -1376,12 +1376,24 @@ calls=(
   "refused|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_NIGHTLY=true BUILD_TAG=v1.2.3"
   "refused|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_VERIFY=true BUILD_TAG=v1.2.3"
   "refused|CI_PIPELINE_SOURCE=api CI_COMMIT_REF_NAME=main BUILD_SHA=$s"
+  "refused|${TRIG[*]} BUILD_GATES=docs BUILD_BASE=$b BUILD_CONTEXT=looper/gates BUILD_REPORT=true"
+  "refused|${TRIG[*]} BUILD_GATES=docs BUILD_CONTEXT=looper/gates"
+  "refused|${TRIG[*]} BUILD_GATES=docs BUILD_BASE=$b BUILD_CONTEXT=looper/gates BUILD_TAG=v1.2.3"
+  "refused|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_NIGHTLY=true BUILD_CONTEXT=looper/gates"
+  "refused|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_VERIFY=true BUILD_CONTEXT=looper/gates"
+  "refused|CI_PIPELINE_SOURCE=api CI_COMMIT_REF_NAME=main BUILD_REPO=demo BUILD_RELEASE=main BUILD_CONTEXT=looper/gates"
+  "refused|CI_PIPELINE_SOURCE=web CI_COMMIT_REF_NAME=main BUILD_SMOKE=true BUILD_CONTEXT=looper/gates"
+  "refused|CI_PIPELINE_SOURCE=schedule CI_COMMIT_REF_NAME=main BUILD_RUNNER_IMAGE=true BUILD_CONTEXT=looper/gates"
 )
 for call in "${calls[@]}"; do
   read -ra in <<<"${call#*|}"
   got="$(workflow_of "${in[@]}")"
   [[ "$got" == "${call%%|*}" ]] || fail "the call ${call#*|}: '$got', not '${call%%|*}'"
 done
+# The context input (looper#285) is the merger's looper/gates or nothing, as GitLab checks it before any job.
+sed -n '/^    context:$/,/^    [a-z_]*:$/p' "$c" | grep -qxF "      regex: '^(looper/gates)?\$'" ||
+  fail "the context input is not looper/gates or empty: $(sed -n '/^    context:$/,/^    [a-z_]*:$/p' "$c")"
+grep -qxF '  BUILD_CONTEXT: "$[[ inputs.context ]]"' "$c" || fail "the plan does not get the context input"
 pass
 
 # With BUILD_CHILD_VERDICT the plan job marks the commit pending itself (no pending job), allowed to fail, and a
@@ -1484,6 +1496,49 @@ for st in pending:building success:pass; do
   [[ "$(grep '^status ' "$TMP/api.log" | sed 's/^status [^{]*//' | jq -r '.state + "|" + .description')" == "${st%%:*}|${st#*:}: gates docs on base $B" ]] ||
     fail "the ${st%%:*} status does not name its key: $(cat "$TMP/api.log")"
 done
+pass
+
+# A merge request's build (looper#285): the kicker's, with the context input, sets looper/gates, the merger's
+# status (looper-merger's LOOPER_MERGER_CONTEXT, by this app: LOOPER_MERGER_TRUSTED tacplus-reader[bot]), never
+# tacplus-dev/build, which any build sets; its plan forwards it to the security job, which sets the verdict.
+NAME="status: a merge request's build sets looper/gates, the merger's context, and its child's verdict does too"
+for st in pending:building success:pass "failure:the build failed"; do
+  : > "$TMP/api.log"
+  build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=docs BUILD_BASE="$B" BUILD_CONTEXT=looper/gates -- status "${st%%:*}" 2>"$TMP/err" ||
+    fail "status failed: $(cat "$TMP/err")"
+  key=": gates docs on base $B"; [[ "${st%%:*}" != failure ]] || key=""
+  [[ "$(grep '^status ' "$TMP/api.log" | sed 's/^status [^{]*//' | jq -r '.state + "|" + .context + "|" + .description')" == \
+     "${st%%:*}|looper/gates|${st#*:}$key" ]] || fail "the ${st%%:*} status of a merge request's build: $(cat "$TMP/api.log")"
+done
+build BUILD_SHA="${SHA[pass]}" BUILD_GATES=docs BUILD_BASE="$B" BUILD_CONTEXT=looper/gates -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+job_of() { awk -v j="$1:" '$0 == j { p = 1; next } p && /^[a-z][A-Za-z0-9_-]*:$/ { p = 0 } p' "$OUT/build-gates.yml"; } # job
+for j in gates security-demo; do
+  job_of "$j" > "$TMP/child-job.yml"
+  grep -qxF '    BUILD_CONTEXT: "looper/gates"' "$TMP/child-job.yml" || fail "the child's $j job lacks the context: $(cat "$TMP/child-job.yml")"
+done
+build BUILD_SHA="${SHA[pass]}" BUILD_GATES=docs BUILD_BASE="$B" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+grep -qxF '    BUILD_CONTEXT: ""' "$OUT/build-gates.yml" || fail "an ordinary build's child has a context: $(grep -n CONTEXT "$OUT/build-gates.yml")"
+pass
+
+# No build but a merge request's may set looper/gates (looper#285): a report's --build passes report (looper#195),
+# a release, a nightly and a verify run are no merge request's, and a context is the merger's alone. A refused
+# one's plan fails and sets no status, the merger's context least of all.
+NAME="plan, status: the context input is looper/gates alone, on a merge request's build alone"
+for bad in "BUILD_CONTEXT=tacplus-dev/build" "BUILD_CONTEXT=looper/other" "BUILD_CONTEXT=looper/gates BUILD_REPORT=true" \
+           "BUILD_CONTEXT=looper/gates BUILD_BASE=" "BUILD_CONTEXT=looper/gates BUILD_TAG=v1.2.3" \
+           "BUILD_CONTEXT=looper/gates BUILD_NIGHTLY=true" "BUILD_CONTEXT=looper/gates BUILD_VERIFY=true"; do
+  # shellcheck disable=SC2086
+  if build BUILD_SHA="${SHA[pass]}" BUILD_GATES=docs BUILD_BASE="$B" $bad -- plan 2>"$TMP/err"; then fail "planned with $bad"; fi
+  verdict_is "fail: "
+  for cmd in "status success" "status pending" "status failure"; do
+    # shellcheck disable=SC2086
+    build BUILD_SHA="${SHA[pass]}" BUILD_GATES=docs BUILD_BASE="$B" $bad -- $cmd 2>"$TMP/err" || true
+    ! grep -q '^status ' "$TMP/api.log" || fail "$cmd with $bad set a status: $(cat "$TMP/api.log")"
+  done
+done
+if build BUILD_SHA= BUILD_RELEASE=main BUILD_CONTEXT=looper/gates CI_COMMIT_REF_NAME=main -- plan 2>"$TMP/err"; then fail "a release planned with a context"; fi
+verdict_is "fail: "
+! grep -q '^status ' "$TMP/api.log" || fail "a release with a context set a status: $(cat "$TMP/api.log")"
 pass
 
 NAME="status: a failure says why"

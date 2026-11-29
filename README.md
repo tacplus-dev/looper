@@ -1224,7 +1224,10 @@ jobs run `looper-build`, from this image.
   `wait` (the seconds they wait for its verdict, the gate set's wait, at least `LOOPER_BUILD_WAIT`, looper#158,
   once the project's CI file declares it, looper#130; a nightly, a release and a verify run pass none); a report's
   `--build` adds `report: true` (looper#195, below), and so does every build but a manager's land: a pre-land gate's
-  and a red round's (looper#209). The project forbids
+  and a red round's (looper#209). The kicker's build of a looper VM's merge request adds `context: looper/gates`
+  (looper#285, [The merge request](#the-merge-request)): its commit status is that context, the merger's, instead of
+  `tacplus-dev/build`; the input takes no other value, and the workflow refuses it with `report`, a tag, a nightly, a
+  verify run, a release, the smoke or the runner image, or without a `sha` and a `base`. The project forbids
   pipeline variables (as this group does); inputs are typed and checked against their pattern before any job runs.
   A push to the project starts nothing.
 
@@ -1999,12 +2002,17 @@ until the merger takes merge requests, looper#251), `--land` queues with the man
   `.looper/mr-gates.log` on the run's checkpoint, linked by commit. A last line, `<!-- looper-mr issue=N sha=...
   base=... gates=... -->`, is the machine's. Merging it does not close the issue: the issue's next run does.
 - **Its build status is not the report's.** That build is feedback, not proof (the panel's item 6). The status a
-  merge trusts is the commit status `tacplus-dev/build` on the head, set by a build off the VM: each kicker pass
-  (`looper-dispatch`, while `LOOPER_VM_REPOS` names a VM) starts one for each open merge request whose head has no
-  status of its key, with the build trigger no VM holds, on its merge base with main and the gate set that diff calls
-  for by main's gate map (`repo-looper --gate-set`), never the set or base its evidence names (the report's, which
-  may not choose what the status checks), and none again while it is pending, green or red. The report cannot set it: its token (the tacplus-looper App's) has no statuses permission, and
-  nothing on its VM holds one (item 5).
+  merge trusts is the commit status `looper/gates` on the head (the merger's `LOOPER_MERGER_CONTEXT`), set by the
+  tacplus-reader app from a build off the VM (looper#285): each kicker pass (`looper-dispatch`, while
+  `LOOPER_VM_REPOS` names a VM) starts one for each open merge request (its issue `looper:merge-request`) whose head
+  has no such status of its key, with the build trigger no VM holds and the build project's input `context`
+  `looper/gates`, on its merge base with main and the gate set that diff calls for by main's gate map (`repo-looper
+  --gate-set`), never the set or base its evidence names (the report's, which may not choose what the status
+  checks), and none again while it is pending, green or red, or within `LOOPER_BUILD_START` (3600 s) of starting it.
+  The report cannot set it: its token (the tacplus-looper App's) has no statuses permission, nothing on its VM holds
+  one (item 5), and no report's build may ask for that context: `repo-looper` never passes it, and the build
+  project refuses it with `report`, a tag, a nightly, a verify run or a release, or without a base. Any other build,
+  a report's `--build` among them, sets `tacplus-dev/build`, which the merger does not read.
 - **The issue waits on it.** `looper:merge-request` holds the issue (no report takes it, a stopped VM's included)
   while the merge request is open. Merged or closed (a send-back: the merger's, looper#251), the VM's list and the
   kicker each free it: the label goes, the issue is told, the VM is started for it as for any ready issue, and its
@@ -2012,8 +2020,10 @@ until the merger takes merge requests, looper#251), `--land` queues with the man
   The merger (`looper-merger`, looper#251) reads the issue from the branch `looper/mr-NAME-N` (its body has no `Closes
   #N`: merging does not close the issue), and on a merge or a send-back takes `looper:merge-request` off with
   `looper:landing`. Its send-back leaves the merge request open: the issue's next run is told so (open, and the issue
-  not held), resolves it and `--land`s again, which updates it. The two status contexts are not yet one: the
-  kicker's builds set `tacplus-dev/build`, the merger reads `looper/gates` (PROPOSALS.md).
+  not held), resolves it and `--land`s again, which updates it. A `--land` that cannot add the label says so: the kicker finds
+  the merge requests to build by it (looper#285: until looper#282 three of the looper's labels had descriptions over
+  GitHub's 100 characters, `looper:merge-request` among them, so no repository had it, no issue was held and no merge
+  request got a build).
 - **One run per issue** (item 13). A report claims its issue on the forge before it changes anything: the branch
   `looper/claim-NAME-N`, a commit naming the run and until when it holds, moved only by compare-and-swap (`git push
   --force-with-lease` against the value read), renewed every `LOOPER_CLAIM_REFRESH` seconds (300) to
@@ -2028,7 +2038,7 @@ looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [
 looper-vm --self-test          # its tools, the container socket and the cache (looper#239's image)
 tests/looper-vm.test.sh        # the parent: two reports that never end and a third started beside them, a list that hangs holding up nothing; SIGTERM: a report's checkpoint, a tree with setsid and timeout children and a report that ignores it, all gone and the parent out within 25 s; idle exit, never while a report runs; a cache with no stamp, an unreadable git store and an unwritable cache; two local builds at once, one green and one red, sharing the cache's dependency caches, each its own checkout; the host's path of the cache (stub docker); the build's own dockerd, its socket the gates' DOCKER_HOST, removed after, one that never answers building nothing, none with LOOPER_VM_DIND_IMAGE empty; build slots: three builds on two, the third waiting and saying so, the parent counting builds running and waiting and the longest wait, the third taking a freed slot with its wait said, a killed build's marker dropped
 tests/repo-looper.test.sh      # vm-list: a VM's list names the runs a stopped VM left; vm-sigterm: a report's SIGTERM is its checkpoint and comment within 25 s, then, the disk gone, the next VM lists and resumes it from the forge; vm-store: two reports' clones borrow one store, made once; vm-build: --build is a local build, its log's path in the verdict; vm-build-slot: a build waiting for a slot says so, and how long; vm-build-cap: the run past LOOPER_VM_BUILDS_PER_ISSUE is stopped, checkpointed, its issue told; vm-mr-red, vm-mr-green, vm-mr-main-green (#250): red opens nothing; green opens the merge request with its evidence, the issue held until it is merged, then freed and its next run told; built on main-green, behind main, its own commits alone; vm-mr-sent-back, vm-mr-open-sent-back: closed unmerged, or left open by the merger with the issue freed, its next run told to read why and land again; vm-claim-held, vm-claim-lapsed: another run's live claim starts nothing, a lapsed one is taken and given up
-tests/looper-dispatch.test.sh  # vm-mr-status (#250): an open merge request's build status started once, off the VM, on its merge base and the set main's map gives its diff (full for a path it does not name), never its evidence's, none while pending or red, none without the trigger; merged and closed ones free their issues; no-vm-no-mr; vm-fallback-claims
+tests/looper-dispatch.test.sh  # vm-mr-status (#250, #285): an open merge request's build status started once, off the VM, with the context looper/gates, on its merge base and the set main's map gives its diff (full for a path it does not name), never its evidence's, none again from the next pass (a process of its own) within LOOPER_BUILD_START, none while the reader app's looper/gates is pending or red (a tacplus-dev/build status, or another's looper/gates, is not its own), none without the trigger; merged and closed ones free their issues; no-vm-no-mr; vm-fallback-claims
 ```
 
 ## The merger
@@ -2039,8 +2049,8 @@ forge alone (no checkout, no build), so it runs on a machine that runs no projec
 write main. `looper-merger pass --repo NAME` takes NAME's open merge requests into main one at a time, by priority
 label, then oldest:
 
-- **Green** is the commit status `LOOPER_MERGER_CONTEXT` (`looper/gates`; not `tacplus-dev/build`, which a report's
-  own `--build` sets too, PROPOSALS.md) success on the head, set by one of `LOOPER_MERGER_TRUSTED` (required: the
+- **Green** is the commit status `LOOPER_MERGER_CONTEXT` (`looper/gates`, the kicker's build of the merge request,
+  looper#285; not `tacplus-dev/build`, which a report's own `--build` sets too) success on the head, set by one of `LOOPER_MERGER_TRUSTED` (required: the
   identity a report cannot mint, item 5; `tacplus-reader[bot]` on the merger's machine; anyone else's status is not
   read). Not green, it waits. A fork's merge request is never merged.
 - **Clean** (green, GitHub finds it mergeable, and the gate below open): merged at once, **with no build**, a merge

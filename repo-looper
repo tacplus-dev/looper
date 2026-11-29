@@ -1322,11 +1322,13 @@ land_request() {
 # (forge_mr_release: the VM's list and the kicker) it is ready again, and its
 # next run, told which (mr_context), finishes it or fixes what came back.
 # Trust: that build is the report's own, feedback and not proof. The status a
-# merge trusts is a commit status set off this VM (BUILD_CONTEXT, a build of
-# the build project), which the report cannot set: its token, the
+# merge trusts is a commit status set off this VM (MR_CONTEXT, looper/gates:
+# the kicker's build of it in the build project, looper#285, a context no
+# report's build may set), which the report cannot set: its token, the
 # tacplus-looper App's, has no statuses permission, and nothing on its VM
 # holds one (README, The merge request).
 MAIN_GREEN="${LOOPER_MAIN_GREEN:-main-green}"
+MR_CONTEXT="${LOOPER_MR_CONTEXT:-looper/gates}"   # the merger's (looper-merger's LOOPER_MERGER_CONTEXT)
 # LOOPER_VM_MR=0 keeps a VM's reports queueing with the manager, as before (until a merger takes the merge
 # requests, looper#251, say): the hub's switch, never the model's.
 mr_mode() { [[ -n "${LOOPER_VM:-}" && "${LOOPER_VM_MR:-1}" != 0 && "$LOOPER_FORGE" == github && -n "${BUILD_JOBS:-}" ]]; }
@@ -1415,13 +1417,15 @@ mr_request() {
 $(tail -n 30 "$out" | redact)
 \`\`\`\`
 
-The build status a merge trusts is the commit status \`$BUILD_CONTEXT\` on this commit, set by a build off this VM: the report cannot set it (its token has no statuses permission; the panel's items 5 and 6).
+The build status a merge trusts is the commit status \`$MR_CONTEXT\` on this commit, set by the kicker's build off this VM, on the gate set main's map gives its diff: the report cannot set it (its token has no statuses permission, and no report's build may ask for that context; the panel's items 5 and 6, looper#285).
 
 <!-- looper-mr issue=$n sha=$sha base=$MR_BASE gates=${gates:-full} -->"
   r="$(forge_mr_open "$REPO" "$b" "$title" "$body")" || die "$b is pushed (${sha:0:7}), but GitHub did not open its merge request: --land again"
   read -r k url <<<"$r"
   printf 'number=%s\nurl=%s\n' "$k" "$url" >> "$run/mr"
-  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_MR" >/dev/null || true
+  # The kicker finds the merge requests to build by this label (looper#285): one it lacks gets no status.
+  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_MR" >/dev/null ||
+    log "#$n could not be labelled $LABEL_MR: no build status is started for #$k, and the issue is not held while it is open (looper#285)"
   checkpoint "$n" "merge request opened" "$run" || true
   log "opened: the merge request #$k of $BRANCH, $url: ${sha:0:7} on $MR_BASE_WHAT, the gates ${gates:-full} green (looper#250)."
   log "Your run ends here: do not wait, comment or close; the issue is $LABEL_MR while the merge request is open, and its next run, once it is merged, closes it, or, once it is closed unmerged (sent back), fixes it."

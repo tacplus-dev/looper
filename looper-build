@@ -77,8 +77,10 @@ BUILD_RUNNER_TAGS="${BUILD_RUNNER_TAGS:-arm64, build}"
 BUILD_REGISTRY="${BUILD_REGISTRY:-}"
 BUILD_PLATFORMS="${BUILD_PLATFORMS:-linux/amd64,linux/arm64}"
 # A branch release's verdict is a status of its own (looper#252): a commit
-# green in a land's build is not yet released.
-BUILD_STATUS_CONTEXT="${BUILD_STATUS_CONTEXT:-tacplus-dev/${BUILD_RELEASE:+release/}${BUILD_RELEASE:-build}}"
+# green in a land's build is not yet released. A merge request's build, the
+# kicker's (looper#285), sets the one its input context names (BUILD_CONTEXT,
+# check_context: looper/gates, the merger's), which no other build may.
+BUILD_STATUS_CONTEXT="${BUILD_STATUS_CONTEXT:-${BUILD_CONTEXT:-tacplus-dev/${BUILD_RELEASE:+release/}${BUILD_RELEASE:-build}}}"
 # The image the security checks run in (the looper image: the scanners), by
 # default the one the plan runs in.
 BUILD_SCAN_IMAGE="${BUILD_SCAN_IMAGE:-${CI_JOB_IMAGE:-ghcr.io/tacplus-dev/looper:main}}"
@@ -175,7 +177,8 @@ starts BUILD_NIGHTLY_STALE seconds after its pipeline was made, default 72000, b
 (true: the formal verification of the main branch, likewise; BUILD_VERIFY_SINCE, _RESULT and _RUN: the last
 record's verified commit, its result and run, which the plan reads), BUILD_GATES
 (the commit's gates.yaml sets to run, joined by +; empty: its full, else just gates) and BUILD_BASE (their
-LOOPER_GATES_BASE, a full hash), BUILD_BUILDER_IMAGE (the build image a release's publish runs in, with
+LOOPER_GATES_BASE, a full hash), BUILD_CONTEXT (a merge request's build, the kicker's: looper/gates, the merger's
+status, set instead of tacplus-dev/build; no report's, release's, nightly's or verify run's, looper#285), BUILD_BUILDER_IMAGE (the build image a release's publish runs in, with
 rootless BuildKit; empty: the looper image, host Docker, on BUILD_DOCKER_TAGS), BUILD_WAIT (the requester's wait, in seconds: a gates job whose pipeline
 is older runs no gates, and gates running longer are stopped, red), BUILD_GATES_IDLE (gates silent this many seconds are stopped, red; default 3600),
 BUILD_GATES_REQUESTS_<repo> (the gates job's "<cpu> <memory> <cpu limit> <memory limit>"; unset, the runner's
@@ -210,7 +213,22 @@ verdict() { # pass | fail <why>
 
 # --- inputs ---------------------------------------------------------------
 
+# The context input (looper#285): empty, or looper/gates, the status the
+# merger trusts, on a merge request's build alone: the kicker's, of the
+# request's head on its merge base (BUILD_BASE), never a report's (BUILD_REPORT:
+# its --build, its pre-land gate, a red round), a release, a nightly or a verify
+# run. ci/build.gitlab-ci.yml refuses the others' too, before any job.
+check_context() {
+  [[ -n "${BUILD_CONTEXT:-}" ]] || return 0
+  [[ "$BUILD_CONTEXT" == looper/gates ]] || verdict fail "BUILD_CONTEXT '$BUILD_CONTEXT' is not looper/gates, a merge request's build's status (looper#285)"
+  [[ "${BUILD_REPORT:-}" != true && -z "${BUILD_TAG:-}${BUILD_RELEASE:-}" && "${BUILD_NIGHTLY:-}" != true && "${BUILD_VERIFY:-}" != true ]] ||
+    verdict fail "the status $BUILD_CONTEXT is a merge request's build's: not a report's, a release's, a nightly's or a verify run's (looper#285)"
+  [[ -n "${BUILD_SHA:-}" && -n "${BUILD_BASE:-}" ]] ||
+    verdict fail "a merge request's build (the status $BUILD_CONTEXT) names its head and its base, its merge base with main (looper#285)"
+}
+
 check_inputs() {
+  check_context
   [[ "${BUILD_REPO:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$BUILD_REPO" != *..* ]] ||
     verdict fail "BUILD_REPO '${BUILD_REPO:-}' is not a repository name"
   [[ "${BUILD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
@@ -516,6 +534,7 @@ check_release() { # dir
 
 cmd_plan() {
   refuse_write_credentials
+  check_context
   if [[ "${BUILD_NIGHTLY:-}" == true && -z "${BUILD_REPO:-}${BUILD_SHA:-}${BUILD_TAG:-}${BUILD_RELEASE:-}" && "${BUILD_VERIFY:-}" != true ]]; then
     plan_fanout; return 0
   fi
@@ -954,6 +973,7 @@ gates:
     BUILD_ORG: "$BUILD_ORG"
     BUILD_GATES: "${BUILD_GATES:-}"
     BUILD_BASE: "${BUILD_BASE:-}"
+    BUILD_CONTEXT: "${BUILD_CONTEXT:-}"
     BUILD_WAIT: "$([[ -n "${BUILD_TAG:-}" || "${BUILD_NIGHTLY:-}" == true ]] || echo "${BUILD_WAIT:-}")"
 EOF
   gates_requests
@@ -988,6 +1008,7 @@ security-$BUILD_REPO:
     BUILD_SCAN_KIND: "$(scan_kind)"
     BUILD_GATES: "${BUILD_GATES:-}"
     BUILD_BASE: "${BUILD_BASE:-}"
+    BUILD_CONTEXT: "${BUILD_CONTEXT:-}"
     BUILD_STATUS_URL: "${CI_PIPELINE_URL:-}"$nightly
 EOF
   scan_requests

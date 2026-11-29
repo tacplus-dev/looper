@@ -222,22 +222,31 @@ held() {
 # 13), each pass while LOOPER_VM_REPOS names a VM: an issue looper:merge-request
 # whose merge request is merged or closed is freed (forge_mr_release: ready
 # again, and its VM started for it, as for any ready issue; a VM idle at zero
-# lists nothing), and each one open gets its build status. A report's own build
+# lists nothing), and each one open gets its build status. They are found by
+# that label, which the report's --land adds (looper#285: a repository that
+# lacked the label, its description too long for GitHub until looper#282, held
+# no issue, and no merge request got a build). A report's own build
 # on its VM is feedback, not proof: the status a merge trusts is a commit status
 # the report cannot set, the build project's (tacplus-dev/build, whose
-# looper-build sets BUILD_CONTEXT on the commit), which the kicker starts with
-# the build trigger (BUILD_TRIGGER_TOKEN), held by no VM. The head is built on
+# looper-build sets it on the commit by the tacplus-reader app, BUILD_CREATOR),
+# which the kicker starts with the build trigger (BUILD_TRIGGER_TOKEN), held by
+# no VM, and the input context MR_CONTEXT (looper/gates, the merger's
+# LOOPER_MERGER_CONTEXT, looper#285): its own, never tacplus-dev/build, which
+# a report's --build sets too, on the gate set and base the report chose; the
+# build project takes that context from no other build. The head is built on
 # its merge base with main and the gate set that diff calls for by main's gate
 # map (repo-looper --gate-set), never the set or base its evidence names: those
 # are the report's, which may not choose what the status it cannot set
-# checks. None is started while the head has a status of that key (pending,
-# green or red: a red one is the report's to fix, not to build again) or this
-# kick started one in the last BUILD_START seconds.
+# checks. None is started while the head has that app's status of that context and key (pending,
+# green or red: a red one is the report's to fix, not to build again) or the
+# kick started one in the last BUILD_START seconds (MR_STARTED: the kick job's,
+# each of whose passes is a process of its own).
 BUILD_API="${LOOPER_BUILD_API:-https://gitlab.com/api/v4}"
 BUILD_PROJECT="${LOOPER_BUILD_PROJECT:-tacplus-dev%2Fbuild}"
-BUILD_CONTEXT="${LOOPER_BUILD_CONTEXT:-tacplus-dev/build}"
+BUILD_CREATOR="${LOOPER_BUILD_CREATOR:-tacplus-reader[bot]}"
+MR_CONTEXT="${LOOPER_MR_CONTEXT:-looper/gates}"
 BUILD_START="${LOOPER_BUILD_START:-3600}"
-MR_STARTED="$(mktemp -d -t looper-mr-builds.XXXXXX)"
+MR_STARTED="${LOOPER_MR_STARTED:-$HOME/.cache/looper-mr-builds}"
 merge_requests() {
   local repo n st k url
   [[ -n "$VM_REPOS" && "$LOOPER_FORGE" == github ]] || return 0
@@ -256,18 +265,20 @@ mr_status() { # repo issue pr url
   gates="$("$HERE/repo-looper" --repo "$1" --gate-set "$base" "$sha" 2>/dev/null)" && [[ "$gates" =~ ^[A-Za-z0-9_+-]+$ ]] || gates=full
   key="$([[ "$gates" == full ]] || echo ": gates $gates") on base $base"
   s="$(gh api "repos/$LOOPER_ORG/$1/commits/$sha/statuses?per_page=100")" || return 0
-  if jq -e --arg c "$BUILD_CONTEXT" --arg k "$key" 'any(.[]; .context == $c and (.state == "failure" or .state == "error" or ((.description // "") | endswith($k))))' <<<"$s" >/dev/null; then return 0; fi
-  f="$MR_STARTED/$1-$sha-$gates-$base"
-  [[ ! -f "$f" ]] || (( $(date +%s) - $(stat -c %Y "$f") >= BUILD_START )) || return 0
+  if jq -e --arg c "$MR_CONTEXT" --arg who "$BUILD_CREATOR" --arg k "$key" \
+       'any(.[]; .context == $c and .creator.login == $who and (.state == "failure" or .state == "error" or ((.description // "") | endswith($k))))' <<<"$s" >/dev/null; then return 0; fi
   [[ -n "${BUILD_TRIGGER_TOKEN:-}" ]] || { log "$1#$2: its merge request $4 has no build status, and this kick holds no BUILD_TRIGGER_TOKEN to start its build (looper#250)"; return 0; }
+  mkdir -p "$MR_STARTED"; f="$MR_STARTED/$1-$sha-$gates-$base"
+  [[ ! -f "$f" ]] || (( $(date +%s) - $(stat -c %Y "$f") >= BUILD_START )) || return 0
   if r="$(printf '%s' "$BUILD_TRIGGER_TOKEN" |
           curl -sS --fail-with-body --retry 2 -X POST "$BUILD_API/projects/$BUILD_PROJECT/trigger/pipeline" --data-urlencode token@- \
             --data-urlencode ref=main --data-urlencode "inputs%5Brepo%5D=$1" --data-urlencode "inputs%5Bsha%5D=$sha" \
-            --data-urlencode "inputs%5Bgates%5D=$gates" --data-urlencode "inputs%5Bbase%5D=$base" 2>&1)"; then
+            --data-urlencode "inputs%5Bgates%5D=$gates" --data-urlencode "inputs%5Bbase%5D=$base" \
+            --data-urlencode "inputs%5Bcontext%5D=$MR_CONTEXT" 2>&1)"; then
     : > "$f"
     log "$1#$2: started the build status of its merge request $4: ${sha:0:7}, the gates $gates on base ${base:0:7}, $(jq -r '.web_url // .id // empty' <<<"$r" 2>/dev/null)"
   else
-    log "$1#$2: GitLab refused the build of its merge request $4: $(tr -s '\n' ' ' <<<"$r" | head -c 300)"
+    log "$1#$2: GitLab refused the build of its merge request $4 (its CI file may not declare the input context yet, looper#285): $(tr -s '\n' ' ' <<<"$r" | head -c 300)"
   fi
 }
 

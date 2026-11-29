@@ -181,14 +181,22 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **A closed merge-request issue's HISTORY.md line** (2026-11-26, #250): it is still queued on the issue's branch for
   the manager (`queue_history`), which adds it. When the managers are retired (the design's step 6) the merger, or
   the issue's closing run through its own merge request, needs to add it.
-- **One status context for a merge request's build** (2026-11-26, #250, #251): the kicker's build of an open merge
-  request sets `tacplus-dev/build` (looper-build's `BUILD_STATUS_CONTEXT`, by the tacplus-reader app), and the
-  merger trusts `looper/gates` (`LOOPER_MERGER_CONTEXT`). Setting the merger to `tacplus-dev/build` would not do:
-  the same context, by the same app, is on any commit a report's own `--build` built in the build project, on the
-  gate set and base the report chose. The merge request's build wants its own context: a `context` input of
-  `ci/build.gitlab-ci.yml` the kicker passes as `looper/gates` and no report's trigger may ask for (the hub's copy
-  into tacplus-dev/build takes it), or the reserved machine of "The merge request's status build off the build
-  project" above setting it. Before the merger goes live (#249).
+- **The merge request's context a credential, not a convention** (2026-11-29, #285): a merge request's build now sets
+  `looper/gates` (the build project's `context` input, the kicker's alone), and the build project refuses it with
+  `report`, a release, a nightly or a verify run; but the trigger is `BUILD_TRIGGER_TOKEN`, which the in-cluster
+  report and manager jobs hold too (no model does), so what keeps their builds off `looper/gates` is that
+  `repo-looper` never asks (tests/repo-looper.test.sh holds it), not a credential. A trigger token of the kicker's
+  own, the plan accepting `context` only from it (GitLab tells a pipeline's trigger by `CI_PIPELINE_TRIGGERED` alone,
+  not which token), or the plan checking the commit is the head of an open `looper/mr-*` pull request into main on
+  that merge base (the reader app reads pulls), would make it one; so would the reserved machine of "The merge
+  request's status build off the build project" above.
+- **The merge request's context live** (2026-11-29, #285): it takes the hub's copy of `ci/build.gitlab-ci.yml` (the
+  `context` input) and, in both CI files, a pin of a looper image built from #285's merge: `ci/build.gitlab-ci.yml`'s
+  `default.image` (looper-build's `BUILD_CONTEXT`; an older one sets `tacplus-dev/build` all the same) and
+  `ci/tacplus-dev.gitlab-ci.yml`'s `looper-kick` (the kicker passing it; an older one builds with no context, which
+  the merger does not read). Then `LOOPER_VM_MR` on again. A pull request into a release branch (deploymentproxy#42,
+  a backport) is no looper VM's merge request: the kicker starts it no build and the merger takes none (base main
+  alone); a backport still needs its own status path.
 - **looper-vm's end-to-end run on tacplus** (2026-11-24, #238): the parent, its SIGTERM stop, the resume from the
   forge, the shared cache and the local build are tested here with stubs (no container runtime in a report or a
   build job). The issue's last criterion, a local run with a container runtime building a tacplus issue end to end,

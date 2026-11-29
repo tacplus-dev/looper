@@ -187,7 +187,7 @@ esac
 # The build project's trigger (looper#250: a merge request's build status): each call's inputs to $FIX/mr-builds.
 case "$m $url" in
   "POST https://gitlab.com/api/v4/projects/tacplus-dev%2Fbuild/trigger/pipeline")
-    grep -oE 'inputs%5B[a-z]+%5D=[^ ]+' "$FIX/argv" | tail -n 4 | paste -sd' ' >> "$FIX/mr-builds"
+    tail -n 1 "$FIX/argv" | grep -oE 'inputs%5B[a-z]+%5D=[^ ]+' | paste -sd' ' >> "$FIX/mr-builds"
     reply 201 '{"id": 9, "web_url": "https://gitlab.com/tacplus-dev/build/-/pipelines/9"}'; exit 0 ;;
 esac
 [[ -f "$FIX/jobs.json" ]] || { reply 500 '{"message":"500 Internal Server Error"}'; exit 0; }
@@ -1518,7 +1518,8 @@ pull 101 looper/mr-alpha-4 open "$S" "Evidence. <!-- looper-mr issue=4 sha=$S ba
 pull 102 looper/mr-alpha-5 merged "$C" ""
 pull 103 looper/mr-alpha-6 closed "$C" ""
 vm_kick BUILD_TRIGGER_TOKEN=glptt-b
-[[ "$(cat "$FIX/mr-builds" 2>/dev/null)" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=docs inputs%5Bbase%5D=$B" ]] ||
+# Its build sets looper/gates, the merger's context (looper#285), never tacplus-dev/build.
+[[ "$(cat "$FIX/mr-builds" 2>/dev/null)" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=docs inputs%5Bbase%5D=$B inputs%5Bcontext%5D=looper/gates" ]] ||
   fail "the merge request's build: $(cat "$FIX/mr-builds" 2>/dev/null) $OUT"
 grep -qF "alpha#4: started the build status of its merge request https://github.com/tacplus-dev/alpha/pull/101: aaaaaaa, the gates docs on base bbbbbbb" <<<"$OUT" || fail "the log: $OUT"
 ! grep -q 'glptt-b' "$FIX/argv" || fail "the trigger token on a command line"
@@ -1526,21 +1527,35 @@ grep -qF "alpha#4: started the build status of its merge request https://github.
 [[ "$(labels alpha 5) $(labels alpha 6)" == "approved approved" ]] || fail "merged or closed, still held: $(labels alpha 5) $(labels alpha 6)"
 grep -qF 'alpha#5 Its merge request [#102](https://github.com/tacplus-dev/alpha/pull/102) was merged (ccccccc)' "$FIX/comments" || fail "comments: $(cat "$FIX/comments")"
 grep -qF 'alpha#6 Its merge request [#103](https://github.com/tacplus-dev/alpha/pull/103) was closed without merging (sent back' "$FIX/comments" || fail "comments: $(cat "$FIX/comments")"
-# Its status set (by the build): none started again; nor once it is red.
+# Started, its status not yet set (its plan not yet run): the next pass, a process of its own (run --for runs
+# each so), starts none again within LOOPER_BUILD_START (looper#285).
+: > "$FIX/mr-builds"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b
+[[ ! -s "$FIX/mr-builds" ]] || fail "started again before its status: $(cat "$FIX/mr-builds")"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b LOOPER_BUILD_START=0
+[[ -s "$FIX/mr-builds" ]] || fail "not started again after LOOPER_BUILD_START: $OUT"
+# Its status set (by the build: the reader app's looper/gates): none started again; nor once it is red.
 mkdir -p "$FIX/statuses"; : > "$FIX/mr-builds"
-echo '[{"context": "tacplus-dev/build", "state": "pending", "description": "building: gates docs on base '"$B"'"}]' > "$FIX/statuses/$S.json"
-vm_kick BUILD_TRIGGER_TOKEN=glptt-b
+echo '[{"context": "looper/gates", "state": "pending", "description": "building: gates docs on base '"$B"'", "creator": {"login": "tacplus-reader[bot]"}}]' > "$FIX/statuses/$S.json"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b LOOPER_BUILD_START=0
 [[ ! -s "$FIX/mr-builds" ]] || fail "built again: $(cat "$FIX/mr-builds")"
-echo '[{"context": "tacplus-dev/build", "state": "failure", "description": "the gates docs exited 1"}]' > "$FIX/statuses/$S.json"
-vm_kick BUILD_TRIGGER_TOKEN=glptt-b
+echo '[{"context": "looper/gates", "state": "failure", "description": "the gates docs exited 1", "creator": {"login": "tacplus-reader[bot]"}}]' > "$FIX/statuses/$S.json"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b LOOPER_BUILD_START=0
 [[ ! -s "$FIX/mr-builds" ]] || fail "a red one built again: $(cat "$FIX/mr-builds")"
+# A tacplus-dev/build status (a report's own --build, on the set it chose), or a looper/gates of anyone but the
+# build's app, is not the merge request's: it is built all the same (looper#285).
+echo '[{"context": "tacplus-dev/build", "state": "success", "description": "pass: gates docs on base '"$B"'", "creator": {"login": "tacplus-reader[bot]"}},
+       {"context": "looper/gates", "state": "failure", "description": "x", "creator": {"login": "tacplus-looper[bot]"}}]' > "$FIX/statuses/$S.json"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b LOOPER_BUILD_START=0
+[[ "$(cat "$FIX/mr-builds")" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=docs inputs%5Bbase%5D=$B inputs%5Bcontext%5D=looper/gates" ]] ||
+  fail "not built over statuses not its own: $(cat "$FIX/mr-builds") $OUT"
 # A path main's map does not name (or a change to the map): full, whatever the evidence says.
-rm -f "$FIX/statuses/$S.json"; printf 'notes.md\nmain.go\n' > "$FIX/changed"
+: > "$FIX/mr-builds"; rm -f "$FIX/statuses/$S.json"; printf 'notes.md\nmain.go\n' > "$FIX/changed"
 vm_kick BUILD_TRIGGER_TOKEN=glptt-b
-[[ "$(cat "$FIX/mr-builds")" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=full inputs%5Bbase%5D=$B" ]] || fail "not full: $(cat "$FIX/mr-builds")"
+[[ "$(cat "$FIX/mr-builds")" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=full inputs%5Bbase%5D=$B inputs%5Bcontext%5D=looper/gates" ]] || fail "not full: $(cat "$FIX/mr-builds")"
 # No trigger in the kick: said, nothing started.
 : > "$FIX/mr-builds"
-vm_kick
+vm_kick LOOPER_BUILD_START=0
 [[ ! -s "$FIX/mr-builds" ]] || fail "built with no trigger: $(cat "$FIX/mr-builds")"
 grep -qF "holds no BUILD_TRIGGER_TOKEN to start its build" <<<"$OUT" || fail "the log: $OUT"
 pass

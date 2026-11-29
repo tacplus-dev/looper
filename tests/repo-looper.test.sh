@@ -335,6 +335,8 @@ case "$url" in
     dec() { local x="${1//+/ }"; printf '%b' "${x//%/\\x}"; }
     v() { local kv; while IFS= read -r -d '&' kv; do [[ "$(dec "${kv%%=*}")" != "$1" ]] || dec "${kv#*=}"; done <<<"$form&"; }
     sha="$(v 'inputs[sha]')"; gates="$(v 'inputs[gates]')"; base="$(v 'inputs[base]')"
+    # The merge request's status context (looper#285): the kicker's alone, never a report's or a manager's.
+    [[ -z "$(v 'inputs[context]')" ]] || echo "$form" >> "$FIX/context-asked"
     [[ ! -e "$FIX/trigger-refuses" ]] || { reply 422 "$(cat "$FIX/trigger-refuses")"; exit 0; }
     for kv in ${form//&/ }; do [[ "$kv" == *= ]] && { reply 422 "{\"message\":{\"base\":[\"$(dec "${kv%=}"): empty\"]}}"; exit 0; }; done
     # tacplus-dev/build's gates input (ci/build.gitlab-ci.yml): else HTTP 422.
@@ -561,7 +563,9 @@ labels() { jq -r '[.labels[].name] | join(",")' "$FIX/issues/$1-$2.json"; }
 body() { jq -r .body "$FIX/issues/$1-$2.json"; }
 has() { grep -qF -- "$2" <<<"$1" || fail "expected \"$2\" in: $1"; }
 lacks() { ! grep -qF -- "$2" <<<"$1" || fail "unexpected \"$2\" in: $1"; }
-pass() { echo "ok $NAME"; }
+# No build of any scenario asked for looper/gates, the merger's context (looper#285): a report's --build, its
+# pre-land gate, a manager's land and its red round set tacplus-dev/build alone.
+pass() { [[ ! -s "$FIX/context-asked" ]] || fail "a build asked for a status context: $(cat "$FIX/context-asked")"; echo "ok $NAME"; }
 # The comments but the run's start (looper#136) and the manager's verdicts on merges (looper#70).
 others() { awk '/^[a-z-]+#[0-9]+ /{ m = ($0 ~ /^[a-z-]+#[0-9]+ (The manager (merged|had nothing)|The looper of [^ ]+ starts this issue)/) } !m' "$FIX/comments"; }
 
@@ -6334,7 +6338,7 @@ has "$b" "- Verdict: success: the gates docs passed"
 ck="$(origin rev-parse looper/alpha-4)"
 has "$b" "on the run's checkpoint [${ck:0:7}](https://github.com/tacplus-dev/alpha/blob/$ck/.looper/mr-gates.log)"
 has "$(origin show "$ck:.looper/mr-gates.log")" "verdict: success: the gates docs passed"
-has "$b" "the commit status \`tacplus-dev/build\` on this commit, set by a build off this VM: the report cannot set it"
+has "$b" "the commit status \`looper/gates\` on this commit, set by the kicker's build off this VM, on the gate set main's map gives its diff: the report cannot set it"
 has "$b" "<!-- looper-mr issue=4 sha=$sha base=$m gates=docs -->"
 lacks "$b" "Closes"
 [[ "$(labels alpha 4)" == "approved,bug,looper:merge-request" ]] || fail "labels $(labels alpha 4)"
