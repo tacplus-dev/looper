@@ -70,6 +70,34 @@ printf 'FROM scratch\nCOPY data.txt /\n' > "$work/Dockerfile"
 git -C "$work" checkout -q pass; printf 'FROM scratch\nCOPY data.txt /\n' > "$work/Dockerfile"
 git -C "$work" add Dockerfile; git -C "$work" commit -qm "a Dockerfile"; SHA[release]="$(git -C "$work" rev-parse HEAD)"
 git -C "$work" tag -a v1.2.3 -m v1.2.3
+# A release whose Dockerfile COPYs what its gates build (looper#287): a jar, a
+# binary of target/release, a launcher by platform, a directory, in every form
+# a COPY takes; beside a stage's, a URL's and a tracked file's, which are no output.
+case_commit releasebuilt 'gates:
+    mkdir -p server/target target/release/deps webapp-dist/js bin
+    echo jar > server/target/app.jar; echo shaded > server/target/original-app.jar
+    echo bin > target/release/app; echo dep > target/release/deps/libx.rlib; echo out > target/out
+    echo amd > launcher-linux-amd64; echo arm > launcher-linux-arm64
+    echo js > webapp-dist/js/app.js; echo op > bin/operator
+    test "$(cat data.txt)" = tracked' "$LOCK"
+cat > "$work/Dockerfile" <<'EOF'
+# syntax=docker/dockerfile:1
+FROM busybox AS setup
+RUN mkdir /data
+FROM scratch
+COPY --from=setup /data /data
+ADD --checksum=sha256:903693ab56879b5a5b54779c3e20efa3ddd5f1269fb0c2274882befb7df69e0f https://example.com/l /l
+COPY data.txt /
+copy server/target/app.jar /app/app.jar
+COPY --chmod=0755 \
+     target/release/app /usr/local/bin/app
+COPY webapp-dist/ /opt/webapp/
+COPY ["bin/operator", "/operator"]
+ARG TARGETARCH
+COPY --chmod=0755 launcher-linux-${TARGETARCH} /usr/local/bin/launcher
+EOF
+git -C "$work" add Dockerfile; git -C "$work" commit -qm "a Dockerfile of outputs"; SHA[releasebuilt]="$(git -C "$work" rev-parse HEAD)"
+git -C "$work" tag -a v1.3.0 -m v1.3.0
 # A repository that is no tacplus project (the looper's, looper#71): its gates
 # are gates.yaml's sets, no justfile, and its pin build.lock, the image by digest.
 BLOCK="build_image: ghcr.io/tacplus-dev/looper:main@$DIGEST_A"
@@ -1702,7 +1730,7 @@ build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 BUI
 y="$OUT/build-gates.yml"
 sed -n '/^publish-demo:$/,/^[^ ]/p' "$y" | sed '$d' > "$TMP/publish.yml"
 for l in "  image: \"$BUILDER\"" '  tags: [arm64, build]' \
-         '  needs: [{job: gates, artifacts: false}, {job: "security-demo", artifacts: false}, {job: "verify-demo", artifacts: false}]' \
+         '  needs: [{job: gates, artifacts: true}, {job: "security-demo", artifacts: false}, {job: "verify-demo", artifacts: false}]' \
          '  environment:' '    name: registry' '  id_tokens:' '    GCP_ID_TOKEN:' '      aud: https://iam.googleapis.com/$GCP_WIF_PROVIDER' \
          '    BUILD_TAG: "v1.2.3"' "    BUILD_SHA: \"${SHA[release]}\"" '      bash "$CI_PROJECT_DIR/looper-build" publish' \
          '    paths: [image, image.tar]'; do
@@ -1782,6 +1810,39 @@ if build "${REL[@]}" "${BK[@]}" -- publish 2>"$TMP/err"; then fail "published"; 
 rm "$TMP/no-userns"
 verdict_is "fail: rootless BuildKit did not start"
 [[ ! -s "$TMP/docker.log" ]] || fail "fell back to Docker: $(cat "$TMP/docker.log")"
+pass
+
+NAME="gates: a release keeps what its Dockerfile COPYs from the checkout that the commit does not track, for publish (looper#287); no other build does"
+build BUILD_SHA="${SHA[releasebuilt]}" BUILD_TAG=v1.3.0 CI_COMMIT_TAG=demo/v1.3.0 -- gates 2>"$TMP/err" || fail "gates failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+[[ "$(cd "$OUT/context" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" == "./bin/operator ./launcher-linux-amd64 ./launcher-linux-arm64 ./server/target/app.jar ./target/release/app ./webapp-dist/js/app.js " ]] ||
+  fail "context: $(cd "$OUT/context" && find . -type f)"
+[[ "$(cat "$OUT/context/target/release/app")" == bin ]] || fail "target/release/app not kept as built"
+grep -q "for publish: 6 files the Dockerfile COPYs" "$TMP/err" || fail "the gates do not say what they keep: $(cat "$TMP/err")"
+ctx="$OUT/context"   # the gates job's artifact, as publish gets it
+build BUILD_SHA="${SHA[releasebuilt]}" -- gates 2>"$TMP/err" || fail "gates failed: $(cat "$TMP/err")"
+[[ ! -e "$OUT/context" ]] || fail "a build that is no release keeps a context: $(ls -R "$OUT/context")"
+pass
+
+NAME="publish: the image is built of the commit with what its gates built laid over it (looper#287)"
+PUB_REL=(BUILD_SHA="${SHA[releasebuilt]}" BUILD_TAG=v1.3.0 CI_COMMIT_TAG=demo/v1.3.0 CI_COMMIT_REF_NAME=demo/v1.3.0)
+n1="$TMP/out-$((n + 1))"; mkdir -p "$n1"; cp -a "$ctx" "$n1/context"
+build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err" || fail "publish failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+[[ "$(cat "$OUT/publish-src/server/target/app.jar")" == jar && "$(cat "$OUT/publish-src/launcher-linux-arm64")" == arm ]] ||
+  fail "the gates' outputs are not in the image's context: $(ls -R "$OUT/publish-src")"
+grep -q -- "--local context=$OUT/publish-src " "$TMP/buildctl.log" || fail "not built of that context: $(cat "$TMP/buildctl.log")"
+grep -q "with what the gates built for it (6 files)" "$TMP/err" || fail "publish does not say so: $(cat "$TMP/err")"
+pass
+
+NAME="publish: a Dockerfile that COPYs what the commit does not track and its gates did not build fails, and says which, before any build"
+if build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err"; then fail "published with no outputs"; fi
+verdict_is "fail: the Dockerfile COPYs server/target/app.jar, which demo does not track at ${SHA[releasebuilt]} and its gates did not build"
+! grep -q "^buildctl .* build " "$TMP/buildctl.log" || fail "built: $(cat "$TMP/buildctl.log")"
+n1="$TMP/out-$((n + 1))"; mkdir -p "$n1"; cp -a "$ctx" "$n1/context"; rm "$n1/context/launcher-linux-amd64" "$n1/context/launcher-linux-arm64"
+if build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err"; then fail "published with no launcher"; fi
+verdict_is "fail: the Dockerfile COPYs launcher-linux-*, which demo does not track"
+n1="$TMP/out-$((n + 1))"; mkdir -p "$n1/context"; printf 'changed\n' > "$n1/context/data.txt"
+if build "${PUB_REL[@]}" "${BK[@]}" -- publish --dry-run 2>"$TMP/err"; then fail "published over a tracked file"; fi
+verdict_is "fail: the gates' outputs for publish change tracked files"
 pass
 
 NAME="sbom: the release's SBOM, of the image publish built, CycloneDX and SPDX, kept and published"
@@ -2084,7 +2145,7 @@ grep -qxF '  when: always' "$TMP/sec.yml" || fail "not run when the gates fail"
 grep -qxF '    BUILD_SCAN_KIND: "build"' "$TMP/sec.yml" || fail "not a build's checks"
 grep -qxF '    BUILD_BASE: ""' "$TMP/sec.yml" || fail "the security job is not given the base: $(cat "$TMP/sec.yml")"
 grep -qxF '    - looper-build scan' "$TMP/sec.yml" || fail "does not run the security checks (looper-build scan): $(cat "$TMP/sec.yml")"
-grep -qxF '    paths: [gates.log, build-verdict, built/, generated/]' "$y" || fail "the gates keep no generated code"
+grep -qxF '    paths: [gates.log, build-verdict, built/, generated/, context/]' "$y" || fail "the gates keep no generated code"
 grep -qxF '    KUBERNETES_CPU_REQUEST: "2"' "$TMP/sec.yml" || fail "a build's security job is not sized (BUILD_SCAN_REQUESTS, looper#207): $(cat "$TMP/sec.yml")"
 build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 -- plan 2>"$TMP/err" || fail "release plan failed"
 grep -qxF '    BUILD_SCAN_KIND: "release"' "$OUT/build-gates.yml" || fail "not a release's checks"

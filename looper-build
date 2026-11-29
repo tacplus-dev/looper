@@ -982,7 +982,7 @@ EOF
   artifacts:
     when: always
     expire_in: 30 days
-    paths: [gates.log, build-verdict, built/, generated/]
+    paths: [gates.log, build-verdict, built/, generated/, context/]
 EOF
   # The security checks, then the build's verdict on the commit as this
   # build's (the parent's pipeline: BUILD_STATUS_URL): cmd_scan, one job where
@@ -1101,7 +1101,7 @@ publish_jobs() {
 publish-$BUILD_REPO:
   image: "$image"
   tags: [$tags]
-  needs: [{job: gates, artifacts: false}, {job: "security-$BUILD_REPO", artifacts: false}, {job: "verify-$BUILD_REPO", artifacts: false}]
+  needs: [{job: gates, artifacts: true}, {job: "security-$BUILD_REPO", artifacts: false}, {job: "verify-$BUILD_REPO", artifacts: false}]
   environment:
     name: registry
   id_tokens:
@@ -1299,6 +1299,7 @@ cmd_gates() {
   gates_of "$src" fetch
   built "$src"
   generated "$src"
+  if is_release; then release_context "$src"; fi
   verdict pass
 }
 
@@ -1481,6 +1482,47 @@ built() { # src
 # original- (the jar before its dependencies were shaded in).
 RELEASE_JAR='(^|/)(target|build/libs)/[^/]+\.(jar|war)$'
 NOT_RELEASE_JAR='(^|/)original-[^/]+\.(jar|war)$|-(sources|javadoc|tests|test-sources)\.jar$'
+
+# What a release's image is built of beside the commit (looper#287), the
+# gates job's artifact context/: the untracked files of the checkout, after
+# the gates, that the Dockerfile COPYs or ADDs from its context (a jar of
+# server/target, a binary of target/release, a launcher-linux-${TARGETARCH},
+# a directory of a web build). The repository's build outputs are its
+# image's: the publish job lays them over its own checkout of the commit, so
+# the release ships what the checked commit's gates built. Only on a release.
+release_context() { # src
+  local out="$BUILD_OUT/context" p
+  rm -rf "$out"
+  [[ -f "$1/Dockerfile" ]] || return 0
+  mkdir -p "$out"
+  while IFS= read -r p; do git -C "$1" ls-files -z --others -- "$p"; done < <(context_sources "$1/Dockerfile") |
+    LC_ALL=C sort -zu | (cd "$1" && tar --null -T - -cf -) | tar -xf - -C "$out" ||
+    verdict fail "the gates' outputs for publish could not be kept"
+  if [[ -n "$(ls -A "$out")" ]]; then log "gates: kept for publish: $(find "$out" -type f | wc -l) files the Dockerfile COPYs"
+  else rmdir "$out"; fi
+}
+# The paths a Dockerfile COPYs or ADDs from its build context, one a line, as
+# git pathspecs: a variable (\${TARGETARCH}) is any name (*); not a stage's
+# or an image's (--from), a URL's, a heredoc's, nor the whole context's (.).
+context_sources() { # Dockerfile
+  awk '/^[[:space:]]*#/ { next }
+       { line = line $0 }
+       /\\[[:space:]]*$/ { sub(/\\[[:space:]]*$/, " ", line); next }
+       { print line; line = "" }' "$1" |
+    while read -r ins args; do
+      [[ "${ins^^}" == COPY || "${ins^^}" == ADD ]] || continue
+      [[ " $args" != *" --from="* ]] || continue
+      local w=() a
+      args="$(sed -E 's/(^|[[:space:]])--[a-z-]+(=[^[:space:]]*)?/ /g; s/[][",]/ /g' <<<"$args")"
+      read -ra w <<<"$args"
+      ((${#w[@]} > 1)) || continue
+      for a in "${w[@]:0:${#w[@]}-1}"; do
+        [[ "$a" != *://* && "$a" != git@* && "$a" != '<<'* ]] || continue
+        a="$(sed -E 's/\$\{[^}]*\}/*/g; s/\$[A-Za-z_][A-Za-z0-9_]*/*/g; s#^(\./)+##; s#/+$##' <<<"$a")"
+        if [[ -n "$a" && "$a" != . && "$a" != '*' ]]; then printf '%s\n' "$a"; fi
+      done
+    done | awk '!seen[$0]++'
+}
 
 # The code the commit generates, for the security checks (looper#49): what
 # the repository's `generated` recipe, when it has one, writes into the
@@ -1898,6 +1940,17 @@ cmd_publish() {
   fetch_commit "$src"
   check_release "$src"
   [[ -f "$src/Dockerfile" ]] || verdict fail "$BUILD_REPO has no Dockerfile at $BUILD_SHA: nothing to publish"
+  # The checkout as the gates built it (looper#287): what the Dockerfile COPYs.
+  if [[ -d "$BUILD_OUT/context" ]]; then
+    cp -a "$BUILD_OUT/context/." "$src/"
+    [[ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ]] || verdict fail "the gates' outputs for publish change tracked files"
+    log "publish: with what the gates built for it ($(find "$BUILD_OUT/context" -type f | wc -l) files)"
+  fi
+  local p
+  while IFS= read -r p; do
+    [[ -n "$(git -C "$src" ls-files --cached --others -- "$p" | head -1)" ]] ||
+      verdict fail "the Dockerfile COPYs $p, which $BUILD_REPO does not track at $BUILD_SHA and its gates did not build"
+  done < <(context_sources "$src/Dockerfile")
   tmp="$(mktemp -d)"; BUILDER="looper-build-$$"; IMAGE_BUILDER=""
   # shellcheck disable=SC2064  # the builder and directory of this run
   trap "publish_cleanup '$tmp'" EXIT
