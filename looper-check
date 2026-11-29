@@ -32,11 +32,17 @@
 #                                says why (the gate, below)
 #
 # The check. A pass fetches main and main-green; when main's head H is the one
-# it checked last, it builds nothing. Otherwise it builds H on the check's
+# it checked last, or main-green itself (the check's green, whatever records
+# this machine kept: a new disk lost them, looper#295), it builds nothing, H
+# given its green again if its newest state is another. Otherwise it builds H on the check's
 # groups (LOOPER_CHECK_GROUPS, gate sets of gates.yaml, default full), all at
 # once, each a local build (LOOPER_CHECK_BUILD, default `looper-vm build`: the
 # commit's pinned build image, through the machine's container socket). A head
-# that pins no build image (build.lock, tacplus.lock) is not checked.
+# that pins no build image (build.lock, tacplus.lock) is not checked. While
+# H's builds all wait for the machine's build slots, main is looked at every
+# LOOPER_CHECK_POLL seconds: moved on, they are stopped and the newer head is
+# checked instead (looper#295: one slot for an org, a check of an old head
+# first doubled the wait); a build under way is not stopped.
 #   Green: the ref main-green moves to H (loopers build on it) and H gets the
 #     status looper/rolling-check success: merging is open.
 #   Red, the procedure is fixed (decision point 8, the panel's 9):
@@ -163,6 +169,13 @@ set_state() { # state description
   log "the state: $1 $2"
 }
 
+# The state of the check's newest status on a commit (by LOOPER_CHECK_LOGIN;
+# unset, anyone's), or nothing. Fails when GitHub cannot be read.
+own_state() { # sha
+  gh api "repos/$LOOPER_ORG/$REPO/commits/$1/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "${LOOPER_CHECK_LOGIN:-}" '
+    first(.[] | select(.context == $ctx and ($l == "" or (.creator.login // "") == $l))) | .state // empty'
+}
+
 # The one open issue the check filed with this title's start, if any.
 filed() { # title-start
   forge_issue_list "$REPO" open 50 number,title,labels \
@@ -199,21 +212,42 @@ culprit_issue() { # sha
 
 # --- builds ---------------------------------------------------------------------
 
-BUILD_PIDS=() RED=() RED_LOG="" NB=0
+BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER=""
+# Whether a build's log says it has its build slot (looper-vm build's take_slot).
+slotted() { grep -qE '^(took )?build slot [0-9]+ of' "$1" 2>/dev/null; } # log
+# A check's builds of sha, watched while they wait for the machine's build
+# slots (looper#295): once main moved on and none has its slot yet, they are
+# stopped and the newer head is checked instead (its first line in
+# $DIR/$REPO.newer), not the old one first. A build under way goes on.
+watch_main() { # sha pid... -- log...
+  local sha="$1" h f pids=() logs=(); shift
+  while (( $# )) && [[ "$1" != -- ]]; do pids+=("$1"); shift; done; shift
+  logs=("$@")
+  while sleep "$(( POLL > 0 ? POLL : 1 ))"; do
+    h="$(g ls-remote origin refs/heads/main 2>/dev/null | cut -f1)" || continue
+    [[ -n "$h" && "$h" != "$sha" ]] || continue
+    for f in "${logs[@]}"; do slotted "$f" && return 0; done
+    echo "$h" > "$DIR/$REPO.newer"; kill -TERM "${pids[@]}" 2>/dev/null || true; return 0
+  done
+}
 # The groups on sha, all at once: RED the red ones, RED_LOG the first one's
-# log. Fails (2) when one gave no verdict.
+# log. Fails (2) when one gave no verdict, and (3) for a check's builds (why
+# check) stopped for a newer head of main before they had a slot (NEWER).
 run_groups() { # sha why group...
-  local sha="$1" why="$2" gr rc none=0 f; shift 2
+  local sha="$1" why="$2" gr rc none=0 f w=""; shift 2
   local -A pid=() lg=()
-  RED=(); RED_LOG=""
-  mkdir -p "$DIR/logs/$REPO"
+  RED=(); RED_LOG=""; NEWER=""
+  mkdir -p "$DIR/logs/$REPO"; rm -f "$DIR/$REPO.newer"
   for gr in "$@"; do
     NB=$((NB + 1)); f="$DIR/logs/$REPO/$(date -u +%Y%m%dT%H%M%SZ)-$NB-$(s7 "$sha")-$gr-$why.log"
+    : > "$f"
     "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" < /dev/null > /dev/null 2>&1 &
     pid[$gr]=$!; lg[$gr]="$f"; BUILD_PIDS+=("$!")
   done
+  if [[ "$why" == check ]]; then watch_main "$sha" "${pid[@]}" -- "${lg[@]}" & w=$!; fi
   for gr in "$@"; do
     rc=0; wait "${pid[$gr]}" || rc=$?
+    [[ -s "$DIR/$REPO.newer" ]] && continue
     case "$rc" in
       0) ;;
       1) RED+=("$gr"); [[ -n "$RED_LOG" ]] || RED_LOG="${lg[$gr]}" ;;
@@ -221,6 +255,12 @@ run_groups() { # sha why group...
     esac
   done
   BUILD_PIDS=()
+  if [[ -n "$w" ]]; then kill "$w" 2>/dev/null || true; wait "$w" 2>/dev/null || true; fi
+  if [[ -s "$DIR/$REPO.newer" ]]; then
+    NEWER="$(cat "$DIR/$REPO.newer")"; rm -f "$DIR/$REPO.newer"; RED=()
+    log "main moved to $(s7 "$NEWER") while the build of $(s7 "$sha") waited for a build slot: $(s7 "$NEWER") instead"
+    return 3
+  fi
   log "$(s7 "$sha") ($why): ${*}: ${RED[*]:+red: ${RED[*]}}$( (( ${#RED[@]} )) || echo green)"
   (( none == 0 )) || return 2
 }
@@ -247,6 +287,15 @@ pass_once() {
   if [[ "$(cat "$DIR/$REPO.checked" 2>/dev/null)" == "$H" ]]; then
     log "main unmoved at $(s7 "$H") since its last check: nothing to build"; return 0
   fi
+  # main-green at main's head is the check's own green, whatever this machine
+  # recorded: a new disk (its VM replaced) lost its records, and checked every
+  # repository's main again on one slot (looper#295: 2026-11-29, hours behind).
+  if [[ "$H" == "$G" ]]; then
+    log "main $(s7 "$H") is main-green: checked green, nothing to build"
+    if [[ "$(own_state "$H")" == success ]]; then echo "success open: green $(s7 "$H")" > "$DIR/$REPO.state"; echo "$H" > "$DIR/$REPO.posted"
+    else set_state success "open: green $(s7 "$H")"; fi
+    echo "$H" > "$DIR/$REPO.checked"; return 0
+  fi
   if ! pins "$H"; then
     log "main $(s7 "$H") pins no build image (build.lock, tacplus.lock): nothing to check"
     echo "$H" > "$DIR/$REPO.checked"; return 0
@@ -257,7 +306,7 @@ pass_once() {
   # A closed state stays closed, on each new head, until a full check is green.
   if [[ "$st" == "failure "* ]]; then set_state failure "${st#failure }"
   else set_state pending "checking $(s7 "$H")"; fi
-  run_groups "$H" check "${CHECK_GROUPS[@]}" || return 2
+  run_groups "$H" check "${CHECK_GROUPS[@]}" || { rc=$?; (( rc == 3 )) && { pass_once; return; }; return 2; }
   if (( ${#RED[@]} == 0 )); then green "$H" "" || return 2; echo "$H" > "$DIR/$REPO.checked"; return 0; fi
   failed=("${RED[@]}")
   log "red: ${failed[*]} on main $(s7 "$H"): merging stops, and it runs again (a flake reverts nothing)"
@@ -486,9 +535,7 @@ needed() {
   local st
   refresh || { echo "origin cannot be read ($REMOTE)"; exit 2; }
   pins "$H" || { echo "not needed: main $(s7 "$H") pins no build image"; exit 1; }
-  st="$(gh api "repos/$LOOPER_ORG/$REPO/commits/$H/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "${LOOPER_CHECK_LOGIN:-}" '
-    first(.[] | select(.context == $ctx and ($l == "" or (.creator.login // "") == $l))) | .state // empty')" ||
-    { echo "the statuses of main $(s7 "$H") cannot be read"; exit 2; }
+  st="$(own_state "$H")" || { echo "the statuses of main $(s7 "$H") cannot be read"; exit 2; }
   case "$st" in
     ""|pending) echo "needed: main $(s7 "$H") has ${st:-no} verdict of the check"; exit 0 ;;
     *) echo "not needed: main $(s7 "$H") is checked ($st)"; exit 1 ;;

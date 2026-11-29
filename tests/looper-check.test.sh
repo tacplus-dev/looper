@@ -33,6 +33,13 @@ cat > "$TMP/bin/build" <<'EOF'
 set -euo pipefail
 while (( $# )); do case "$1" in --dir) dir="$2" ;; --sha) sha="$2" ;; --gates) gates="$2" ;; --log) logf="$2" ;; esac; shift 2; done
 [[ ! -e "$FIX/noverdict" ]] || { echo "build $sha $gates none" >> "$FIX/builds"; exit 3; }
+# $FIX/waiting names a sha whose build waits for a build slot (looper-vm build's line) until stopped.
+if [[ "$(cat "$FIX/waiting" 2>/dev/null)" == "$sha" ]]; then
+  trap 'echo "build $sha $gates stopped" >> "$FIX/builds"; exit 143' TERM
+  echo "waiting for a build slot: all 1 of this looper VM's (LOOPER_VM_BUILDS) are taken: beta 1234567" > "$logf"
+  echo "build $sha $gates waiting" >> "$FIX/builds"
+  while :; do sleep 0.1; done
+fi
 v=pass
 if [[ -e "$FIX/outside" ]] || git -C "$dir" ls-tree --name-only "$sha" | grep -q '^broken'; then v=fail; fi
 if grep -qx "$sha" "$FIX/flaky" 2>/dev/null && ! grep -q "^build $sha " "$FIX/builds" 2>/dev/null; then v=fail; fi
@@ -157,6 +164,57 @@ c1="$(merge "a change (#2)" a)"
 check once
 [[ "$(green_ref)" == "$c1" ]] || fail "main-green did not move on to ${c1:0:7}"
 has "$(state)" "${c1:0:7} success open: green ${c1:0:7}"
+pass
+
+# --- the check's records lost (looper#295) ---------------------------------------------
+# A check machine on a new disk (its VM replaced) has none of its records: a
+# main unmoved since main-green is checked all the same, by main-green, and
+# builds nothing; the "checking" a check cut off left on it gives way to its
+# green again, so needed says no. A main that moved since main-green builds.
+fixture records-lost
+c0="$(main_ref)"
+check once
+rm -rf "$FIX/check"
+FIX="$FIX" gh api -X POST "repos/x/alpha/statuses/$c0" -f state=pending -f context=looper/rolling-check -f "description=checking ${c0:0:7}" >/dev/null
+check once
+(( RC == 0 )) || fail "exit $RC: $OUT"
+(( $(wc -l < "$FIX/builds") == 1 )) || fail "main unmoved at main-green, built again: $(cat "$FIX/builds")"
+has "$OUT" "main ${c0:0:7} is main-green: checked green, nothing to build"
+has "$(state)" "${c0:0:7} success open: green ${c0:0:7}"
+check needed
+(( RC == 1 )) || fail "main-green's head still needed: exit $RC: $OUT"
+n="$(wc -l < "$FIX/statuses")"
+rm -rf "$FIX/check"; check once
+(( $(wc -l < "$FIX/statuses") == n )) || fail "its green posted again with the green there: $(tail -n 1 "$FIX/statuses")"
+c1="$(merge "a change (#2)" a)"
+rm -rf "$FIX/check"; check once
+has "$(cat "$FIX/builds")" "build $c1 full pass"
+[[ "$(green_ref)" == "$c1" ]] || fail "main moved since main-green, not checked"
+pass
+
+# --- a head superseded while its build waits for a slot (looper#295) --------------------
+# The check's build of main's head waits for one of the machine's build slots
+# and main moves on: the waiting build is stopped and the newer head is
+# checked instead, not the old one first. A build under way is not stopped.
+fixture superseded
+check once
+m1="$(merge "one (#81)" a)"; echo "$m1" > "$FIX/waiting"
+( check once LOOPER_CHECK_POLL=1; echo "$RC" > "$FIX/rc" ) &
+bg=$!
+for (( i = 0; i < 100; i++ )); do grep -q "^build $m1 full waiting" "$FIX/builds" && break; sleep 0.1; done
+grep -q "^build $m1 full waiting" "$FIX/builds" || { kill "$bg"; fail "its build never waited"; }
+m2="$(merge "two (#82)" b)"
+for (( i = 0; i < 100; i++ )); do [[ -s "$FIX/rc" ]] && break; sleep 0.1; done
+[[ -s "$FIX/rc" ]] || { kill "$bg"; fail "the check did not end"; }
+wait "$bg" || true
+OUT="$(cat "$FIX/out")"
+[[ "$(cat "$FIX/rc")" == 0 ]] || fail "exit $(cat "$FIX/rc"): $OUT"
+has "$(cat "$FIX/builds")" "build $m1 full stopped"
+has "$(cat "$FIX/builds")" "build $m2 full pass"
+hasnt "$(cat "$FIX/builds")" "build $m1 full pass"
+has "$OUT" "main moved to ${m2:0:7} while the build of ${m1:0:7} waited for a build slot: ${m2:0:7} instead"
+[[ "$(green_ref)" == "$m2" ]] || fail "main-green is not the newer head ${m2:0:7}"
+has "$(state)" "${m2:0:7} success open: green ${m2:0:7}"
 pass
 
 # --- a repository that pins no build image ------------------------------------------

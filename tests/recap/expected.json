@@ -311,6 +311,21 @@
    ]
   }
  },
+ "check_lag": {
+  "looper": {
+   "lag_minutes": {
+    "max": 110,
+    "n": 3,
+    "p50": 60,
+    "p90": 110
+   },
+   "main": "dddd33300000",
+   "main_green": "dddd22200000",
+   "merges": 3,
+   "oldest_unchecked_minutes": 60,
+   "unchecked": 1
+  }
+ },
  "concurrency": {
   "hours": 1.95,
   "passes": 39,
@@ -602,6 +617,17 @@
    "recovered": false,
    "summary": "3 issues waited 2.78 h for a VM (tacplus#16 97 min, kernel#4 50 min, tacplus#12 20 min); queue p90 20 min; one more t2a-standard-8 is about $7.39 a day (threshold 1 h; the scale-up is Jody's call)",
    "wait_hours": 2.78
+  },
+  {
+   "count": 3,
+   "evidence": [
+    "https://github.com/tacplus-dev/looper/commits/main"
+   ],
+   "key": "check-lag/looper",
+   "over": true,
+   "recovered": false,
+   "summary": "looper: the rolling check's lag p90 110 min over 3 merges (p50 60, max 110; threshold 30 min), 1 unchecked at the window's end: the merger's gate closes past its bound",
+   "wait_hours": 2
   },
   {
    "count": 1,
@@ -1475,6 +1501,7 @@
   "github-actions": "ok",
   "github-backports": "ok",
   "github-blockers": "ok",
+  "github-check": "ok",
   "github-main": "ok",
   "gitlab:tacplus-dev/build": "ok",
   "gitlab:tacplus-dev/cluster": "unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22",
@@ -1486,6 +1513,7 @@
   "backport_days": 2.0,
   "blockers_hours": 1.0,
   "build_ratio": 1.1,
+  "check_lag_minutes": 30,
   "control_queue_s": 600,
   "count": 3,
   "disk_pct": 85,

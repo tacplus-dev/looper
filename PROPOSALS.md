@@ -1446,3 +1446,23 @@ the looper then marks it `promoted` or `declined` here with the date.
   looper backports. The pin of the line's build image is mechanical for a tacplus project (`tacplus pin` at the line's
   tacplus release) and could be opened as the backport pull request itself by the scan, as `tacplus pin` is run on
   main by the relock (#212), leaving the issue only for a line whose build image cannot be told.
+- **The check machine's build slots sized from its measured CPU** (2026-11-29, #295): `check-tacplus-dev`
+  (t2a-standard-4) has `LOOPER_VM_BUILDS`' default of a quarter of its CPUs, one slot for every repository but tacplus.
+  #295 stops the waste (a main at `main-green` is never built again, a waiting build of a superseded head gives way),
+  but two repositories merging at once still queue one behind the other. The VM's log has each local build's wait and
+  run (#280) and the recap now each repository's check lag (`check-lag/<repo>`): if the lag stays over the merger's
+  bound with the waste gone, set `LOOPER_VM_BUILDS` on the check machine (tacplus-dev/cloud's `looper-env`, a setting)
+  from the builds' measured CPU (most of the org's full gates are a few minutes of one or two cores), or size the
+  machine up.
+- **A lighter check for a main that moved only by planning files** (2026-11-29, #295): the looper's own pushes to main
+  (`HISTORY.md: #N (looper)`, a `STATE.md` or `PROPOSALS.md` line) each move main and each get the full gates on the
+  check machine, as a merge does: on 2026-11-29 gateway's and cloud's newest heads were such pushes, waiting behind
+  the slot. The back-off already reads those three files as no move (#213). The check could build only the sets the
+  diff since `main-green` calls for in main's `gates.yaml` (docs for `*.md`) when every changed path is one of them,
+  full otherwise; a decision for the hub, as the check's full gates on every head are the decision record's
+  (agentic-dev-flow-2026-11-25.md, step 6), and a gate-map miss on such a diff is what gatemiss (#253) reads.
+- **The check machine's cache lost with its VM** (2026-11-29, #295): tacplus-dev/cloud's check machine keeps its cache
+  on its boot disk, "deleted with the VM", and a template change (a new image digest) replaces the VM: every record of
+  `looper-check` (`NAME.checked`, its clones) goes with it. Since #295 a lost record costs no build (main at
+  `main-green` is checked by it), only a clone and a status read per repository; a cache disk of its own, kept across
+  replacements, would keep the clones and the dependency caches warm too.

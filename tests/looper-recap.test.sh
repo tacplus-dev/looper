@@ -69,6 +69,12 @@ case "$1 $2" in
                  cat "$FX/gh/runs-$r.json" ;;
             esac ;;
   "api repos/tacplus-dev/looper/commits/main") cat "$FX/gh/commit-main.json" ;;
+  # The rolling check (looper#295): a repository's main-green ($FX/gh/main-green-<repo>.json; none, 404) and a
+  # commit's statuses ($FX/gh/statuses-<repo>-<sha7>.json; none, []).
+  "api repos/tacplus-dev/"*/commits/main-green) r="${2#repos/tacplus-dev/}"; r="${r%%/*}"
+    f="$FX/gh/main-green-$r.json"; [[ -f "$f" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; cat "$f" ;;
+  "api repos/tacplus-dev/"*/commits/*/statuses\?per_page=100) r="${2#repos/tacplus-dev/}"; sha="${r#*/commits/}"; sha="${sha:0:7}"; r="${r%%/*}"
+    f="$FX/gh/statuses-$r-$sha.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '[]'; fi ;;
   "api repos/tacplus-dev/"*/commits/*/status) r="${2#repos/tacplus-dev/}"; sha="${r#*/commits/}"; sha="${sha%/status}"; r="${r%%/*}"
                                              [[ -f "$FX/gh/status-$r-$sha.json" ]] || exit 1; cat "$FX/gh/status-$r-$sha.json" ;;
   "api repos/tacplus-dev/looper/compare/aaaaaaaaaaaa1111111111111111111111111111...cccccccccccc3333333333333333333333333333") cat "$FX/gh/compare.json" ;;
@@ -140,7 +146,7 @@ J="$TMP/recap.json"
 q() { jq -r "$1" "$J"; }
 [[ "$(q .window.from) $(q .window.until) $(q .night)" == "2026-11-01T03:00:00Z 2026-11-02T03:00:00Z 2026-11-02" ]] || fail "window: $(q .window)"
 # LOOPER_SUGGEST_PROJECTS' default plus tacplus-dev/cluster, which cannot be read: named, not guessed.
-[[ "$(q '.sources | to_entries | map("\(.key)=\(.value)") | join(" ")')" == "github-actions=ok github-backports=ok github-blockers=ok github-main=ok gitlab:tacplus-dev/build=ok gitlab:tacplus-dev/cluster=unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22 gitlab:tacplus-dev/looper=ok image=ok" ]] ||
+[[ "$(q '.sources | to_entries | map("\(.key)=\(.value)") | join(" ")')" == "github-actions=ok github-backports=ok github-blockers=ok github-check=ok github-main=ok gitlab:tacplus-dev/build=ok gitlab:tacplus-dev/cluster=unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22 gitlab:tacplus-dev/looper=ok image=ok" ]] ||
   fail "sources: $(q .sources)"
 [[ "$(q '.projects["tacplus-dev/looper"] | "\(.jobs) \(.status.failed) \(.failures.image_pull) \(.failures.runner_system_failure) \(.failures.timeout)"')" == "25 8 6 1 1" ]] ||
   fail "looper's jobs: $(q '.projects["tacplus-dev/looper"]')"
@@ -385,8 +391,8 @@ has "$R" "- \`scan/tacplus\`: tacplus: its nightly scan held the repository 125 
 lacks "$R" "not/a/key"; lacks "$R" nonsense
 has "$(sed -n '/^## Transient/,/^## Once/p' <<<"$R")" "- \`failures/tacplus-dev/looper/timeout\`: gitlab.com/tacplus-dev/looper: 1 job failed with timeout, 1 recovered on retry (once in 7 nights, recovered on retry)."
 has "$(sed -n '/^## Once/,$p' <<<"$R")" "- \`failures/tacplus-dev/build/gate_failure\`:"
-# One screen, with the release lines' three (looper#275) and the issues waiting on nothing (looper#276).
-(( $(wc -l < "$TMP/r.md") <= 64 )) || fail "not one screen: $(wc -l < "$TMP/r.md") lines"
+# One screen, with the release lines' three (looper#275), the issues waiting on nothing (looper#276) and the check's lag, its line and its item (looper#295).
+(( $(wc -l < "$TMP/r.md") <= 66 )) || fail "not one screen: $(wc -l < "$TMP/r.md") lines"
 pass
 
 # A variant of the fixtures (looper#92): a copy of tests/recap/ that SED edits (sed -i's script on
@@ -735,6 +741,26 @@ recap report "$J" "$TMP/classes.json" > "$TMP/bc.md" || fail "report"
 has "$(cat "$TMP/bc.md")" "Open issues with every Blocked-by closed (looper#276; oldest first): [llmproxy#14](https://github.com/tacplus-dev/llmproxy/issues/14) 31.2 days old, its blockers closed 234.96 h (tacplus#503), held: not approved; "
 has "$(cat "$TMP/bc.md")" "[registry#9](https://github.com/tacplus-dev/registry/issues/9) 2.6 days old, its blockers closed 5.48 h (tacplus#501 (pull request, merged)), not held: the kicker should have started it."
 lacks "$(sed -n '/^## Recurring/,$p' "$TMP/bc.md")" "blockers-closed/"
+pass
+
+# The rolling check's lag (looper#295: the org's check, one build slot, hours
+# behind main and the merger's gate closed), per repository with a main-green:
+# each first-parent merge of main in the window to the check's first verdict on
+# it or a later head (a pending is none, a verdict after the window's end none,
+# a merge's second parent not a head of main), or to the window's end. Its p90
+# over 30 minutes is an item; tacplus, with no main-green, is not checked.
+NAME=check-lag
+J="$TMP/recap.json"
+q() { jq -r "$1" "$J"; }
+[[ "$(q '.check_lag | keys | join(" ")')" == looper ]] || fail "repositories: $(jq -c .check_lag "$J")"
+[[ "$(q '.check_lag.looper | "\(.merges) \(.lag_minutes.p50) \(.lag_minutes.max) \(.unchecked) \(.oldest_unchecked_minutes) \(.main_green)"')" == "3 60 110 1 60 dddd22200000" ]] ||
+  fail "looper: $(jq -c .check_lag.looper "$J")"
+has "$(q '.items[] | select(.key == "check-lag/looper") | "\(.over) \(.wait_hours) \(.summary)"')" \
+  "true 2 looper: the rolling check's lag p90 110 min over 3 merges (p50 60, max 110; threshold 30 min), 1 unchecked at the window's end"
+LOOPER_RECAP_CHECK_LAG_MINUTES=111 recap collect --until "$UNTIL" > "$TMP/cl.json" 2>/dev/null || fail "collect"
+lacks "$(jq -r '.items[].key' "$TMP/cl.json")" "check-lag/"
+recap report "$J" "$TMP/classes.json" > "$TMP/cl.md" || fail "report"
+has "$(cat "$TMP/cl.md")" "Rolling check lag (looper#295; a merge on main to the check's verdict on it or a later head, the longest first): looper p50 60, p90 110, max 110 min over 3 merges, 1 unchecked (the oldest 60 min)."
 pass
 
 # act (looper#275): backport:ready on #367 (ready 12 days), not on #370 (ready 1.6), off #371 (red);

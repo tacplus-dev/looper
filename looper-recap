@@ -93,7 +93,11 @@
 #       "Backport of #n") closed, with its age and how long it has been ready,
 #       else why not. Every open issue of the org whose Blocked-by lines all
 #       name closed issues or pull requests (looper#276), with its age, how
-#       long since its last blocker closed and what else holds it. Cloud Build
+#       long since its last blocker closed and what else holds it. The rolling
+#       check's lag (looper#295), per repository with a main-green: each
+#       first-parent merge of main in the window to the check's first verdict
+#       on it or a later head (looper/rolling-check), or to TIME when it has
+#       none yet (unchecked). Cloud Build
 #       is not read: nothing builds there (looper#85). A source it
 #       cannot read is named in `sources`, never guessed. Then its `items`: what
 #       went wrong or crossed a threshold, each with a key the nights share.
@@ -140,7 +144,9 @@
 # kind's request against its pods' p90 use, looper#165), LOOPER_RECAP_REQUEST_MARGIN
 # (0.10: how far a kind's p90 may go over its request, tacplus-dev/cluster#53), LOOPER_RECAP_BACKPORT_DAYS (2:
 # a backport ready, or a line's oldest unreleased merge, that long), LOOPER_RECAP_LINE_DAYS (2: a supported
-# line's latest CI run older than that is stale). One more VM: LOOPER_RECAP_VM_MACHINE
+# line's latest CI run older than that is stale), LOOPER_RECAP_CHECK_LAG_MINUTES (30: the rolling check's
+# lag p90 in a repository, the merger's bound of one gate's age, looper#295; LOOPER_RECAP_CHECK_CONTEXT
+# its status, looper/rolling-check). One more VM: LOOPER_RECAP_VM_MACHINE
 # (t2a-standard-8) at LOOPER_RECAP_VM_USD_HOUR (0.308, its on-demand list
 # price; set it from the billing); one more node of the normal pool (looper#84):
 # LOOPER_RECAP_NODE_MACHINE (c4a-standard-2) at LOOPER_RECAP_NODE_USD_HOUR
@@ -199,6 +205,7 @@ T = {
     "backport_days": num("LOOPER_RECAP_BACKPORT_DAYS", 2),
     "line_days": num("LOOPER_RECAP_LINE_DAYS", 2),
     "blockers_hours": num("LOOPER_RECAP_BLOCKERS_HOURS", 1),
+    "check_lag_minutes": int(num("LOOPER_RECAP_CHECK_LAG_MINUTES", 30)),
 }
 # The high model (looper#162): repo-looper's LOOPER_MODEL_HIGH, whose share of
 # a day's tokens over high_share_pct the recap names.
@@ -983,6 +990,7 @@ def collect(until):
     out["backports"] = backports(until, sources, items)
     out["blockers_closed"] = blockers_closed(until, sources, items)
     out["image"] = image_check(until, sources, items)
+    out["check_lag"] = check_lag(start, until, sources, items)
 
     out["failed_jobs"].sort(key=lambda x: (x["project"], x["id"]))
     top = lambda xs: sorted(xs, key=lambda x: (-(x["s"] or 0), x["url"]))[:5]
@@ -1960,6 +1968,95 @@ def image_check(until, sources, items):
     return out
 
 
+# --- the rolling check's lag (looper#295) ---------------------------------------
+#
+# On 2026-11-29 the org's check machine, one build slot, re-checked every
+# repository's unmoved main after its disk was replaced: gateway's main waited
+# hours unchecked, the merger's gate closed (its bound: merges unchecked, the
+# oldest's age), and nothing merged.
+
+FINAL = ("success", "failure", "error")
+
+
+def check_lag(start, until, sources, items):
+    """Per repository of the org with a main-green (the rolling check's, looper#249), the check's lag:
+    for each first-parent commit of main in the window, the minutes from it to the check's first verdict
+    (LOOPER_RECAP_CHECK_CONTEXT, looper/rolling-check: success, failure or error, by until) on it or a later
+    head, or to until when none had one yet (unchecked). A repository whose lag p90 reaches
+    LOOPER_RECAP_CHECK_LAG_MINUTES (30, the merger's bound of one gate's age) is an item."""
+    org = ENV.get("LOOPER_ORG", "tacplus-dev")
+    ctx = ENV.get("LOOPER_RECAP_CHECK_CONTEXT", "looper/rolling-check")
+    try:
+        repos = org_repos(org)
+    except Unreadable as e:
+        sources["github-check"] = f"unavailable: {e}"
+        return None
+    out, bad = {}, []
+    for repo in repos:
+        try:
+            green = gh_json(f"repos/{org}/{repo}/commits/main-green")["sha"]
+        except Unreadable as e:
+            if "Not Found" not in str(e):
+                bad.append(f"{repo} ({e})")
+            continue
+        except (KeyError, TypeError):
+            bad.append(f"{repo} (main-green: no sha)")
+            continue
+        try:
+            got = gh_json("-X", "GET", f"repos/{org}/{repo}/commits", "-f", "sha=main",
+                          "-f", f"since={stamp(start)}", "-f", f"until={stamp(until)}", "-f", "per_page=100")
+            by = {c["sha"]: c for c in got}
+            line, c = [], (got[0] if got else None)
+            while c is not None:
+                line.append(c)
+                ps = c.get("parents") or []
+                c = by.get(ps[0]["sha"]) if ps else None
+            verdicts = []
+            for c in line:
+                sts = gh_json(f"repos/{org}/{repo}/commits/{c['sha']}/statuses?per_page=100")
+                ts = [when(s.get("created_at")) for s in sts if s.get("context") == ctx and s.get("state") in FINAL]
+                verdicts.append(min((t for t in ts if t and t <= until), default=None))
+        except (Unreadable, KeyError, TypeError, IndexError) as e:
+            bad.append(f"{repo} ({e})")
+            continue
+        lags, unchecked, first = [], [], None
+        # line is newest first: a commit's verdict is the first on it or on any later head.
+        for c, v in zip(line, verdicts):
+            if v is not None and (first is None or v < first):
+                first = v
+            t = when(c["commit"]["committer"]["date"])
+            if first is None:
+                unchecked.append(secs(t, until))
+            lags.append(max(0, secs(t, first or until)))
+        d = dist(lags)
+        sc = out[repo] = {"main": line[0]["sha"][:12] if line else None, "main_green": green[:12], "merges": len(line),
+                          "lag_minutes": d and {k: minutes(v) if k != "n" else v for k, v in d.items()},
+                          "unchecked": len(unchecked), "oldest_unchecked_minutes": minutes(max(unchecked)) if unchecked else None}
+        if d and d["p90"] >= T["check_lag_minutes"] * 60:
+            items.append({"key": f"check-lag/{repo}", "count": d["n"], "over": True, "recovered": False,
+                          "wait_hours": hours(sum(max(0, x - T["check_lag_minutes"] * 60) for x in lags)),
+                          "summary": f"{repo}: the rolling check's lag p90 {sc['lag_minutes']['p90']} min over {d['n']} merge{'s' * (d['n'] != 1)} "
+                                     f"(p50 {sc['lag_minutes']['p50']}, max {sc['lag_minutes']['max']}; threshold {T['check_lag_minutes']} min)"
+                                     + (f", {len(unchecked)} unchecked at the window's end" if unchecked else "")
+                                     + ": the merger's gate closes past its bound",
+                          "evidence": [f"https://github.com/{org}/{repo}/commits/main"]})
+    sources["github-check"] = "ok" if not bad else "partial: " + "; ".join(sorted(bad))[:500]
+    return out
+
+
+def check_lag_lines(night):
+    """The report's rolling check lag per repository (looper#295), the longest first."""
+    cl = night.get("check_lag")
+    if cl is None:
+        return []
+    xs = sorted(((r, x) for r, x in cl.items() if x["lag_minutes"]), key=lambda rx: (-rx[1]["lag_minutes"]["p90"], rx[0]))
+    idle = sorted(r for r, x in cl.items() if not x["lag_minutes"])
+    return ["Rolling check lag (looper#295; a merge on main to the check's verdict on it or a later head, the longest first): " + ("; ".join(
+        f"{r} p50 {x['lag_minutes']['p50']}, p90 {x['lag_minutes']['p90']}, max {x['lag_minutes']['max']} min over {x['merges']} merge{'s' * (x['merges'] != 1)}"
+        + (f", {x['unchecked']} unchecked (the oldest {x['oldest_unchecked_minutes']} min)" if x["unchecked"] else "")
+        for r, x in xs) or "no merge") + (f"; no merge: {', '.join(idle)}" if idle else "") + "."]
+
+
 # --- classify ----------------------------------------------------------------
 
 
@@ -2241,6 +2338,7 @@ def report(night, classes, sdir, cov):
                  + "; ".join(f"{x['night']} {x['high_model']} {x['high_pct']}%" + (", over" if x["over"] else "") + f" ({runs(x)})" for x in days) + ".")
     L += backports_lines(night)
     L += blockers_lines(night)
+    L += check_lag_lines(night)
     gone = [f"{k} ({v})" for k, v in sorted(night["sources"].items()) if v != "ok"]
     if gone:
         L.append("Not read: " + "; ".join(gone) + ".")
