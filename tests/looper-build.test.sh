@@ -114,6 +114,11 @@ docs:
 red:
   run: echo "red ran"; exit 4
   paths: [red/]
+# Its run needs a container runtime (looper#290), as tacplus's images set does.
+images:
+  run: 'docker version >/dev/null && echo "images ran DOCKER_HOST=${DOCKER_HOST:-none}"'
+  docker: true
+  paths: [images/]
 EOF
 git -C "$work" add -A; git -C "$work" commit -qm mapped; SHA[mapped]="$(git -C "$work" rev-parse HEAD)"
 case_commit blocktag "$PASS_GATES"; printf 'build_image: ghcr.io/tacplus-dev/looper:main\n' > "$work/build.lock"
@@ -616,6 +621,7 @@ case "\$1 \${2:-}" in
   "buildx inspect")   # amd64 once the emulators are installed
     echo "Platforms: linux/arm64*, linux/arm/v7\$( [[ -f "$TMP/emulated" ]] && echo ', linux/amd64, linux/amd64/v2' )" ;;
   "run --rm") [[ "\$*" == *binfmt*--install* ]] && touch "$TMP/emulated" ;;
+  "version "*|"info "*) [[ ! -f "$TMP/no-dockerd" ]] ;;   # the gates' dockerd, unless it is down
   "buildx build")
     meta=""; push=""
     for a in "\$@"; do
@@ -900,6 +906,55 @@ grep -qxF "  image: \"ghcr.io/tacplus-dev/looper:main@$DIGEST_A\"" "$y" || fail 
 grep -qxF '    BUILD_GATES: "docs"' "$y" && grep -qxF "    BUILD_BASE: \"${SHA[pass]}\"" "$y" || fail "the gate set is not the gates job's: $(head -16 "$y")"
 if build BUILD_SHA="${SHA[blocktag]}" -- plan 2>"$TMP/err"; then fail "planned with a tag"; fi
 verdict_is "fail: build.lock: build_image: 'ghcr.io/tacplus-dev/looper:main' must name the image by digest"
+pass
+
+# looper#290: tacplus's images set (docker build, docker run) failed in a build
+# job, which had no container runtime ("failed to connect to the docker API").
+NAME="plan: a gate set with docker: true gets a docker:dind service, on BUILD_DIND_TAGS; one without, none"
+gates_job() { sed -n '/^gates:$/,/^  script:$/p' "$OUT/build-gates.yml"; }
+for r in "" true; do
+  build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=docs+images BUILD_BASE="${SHA[pass]}" BUILD_REPORT="$r" BUILD_REPORT_TAGS="arm64, build-report" \
+    BUILD_DIND_TAGS="arm64, build-dind" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+  g="$(gates_job)"
+  grep -qxF "  tags: [arm64, build-dind]" <<<"$g" || fail "report '$r': the gates are not on BUILD_DIND_TAGS: $g"
+  grep -A3 -xF "  services:" <<<"$g" | paste -sd'|' - |
+    grep -qxF '  services:|    - name: "docker:29.10.1-dind@sha256:fbbc96e0af32cdc190aff92ba97a1281a115351a723afe21af78879cc55126b0"|      alias: docker|      command: ["--host=tcp://127.0.0.1:2375", "--tls=false"]' ||
+    fail "report '$r': no docker:dind service by digest, on the pod's loopback alone: $g"
+  for v in 'BUILD_GATES_DOCKER: "true"' 'DOCKER_HOST: "tcp://127.0.0.1:2375"' 'DOCKER_TLS_CERTDIR: ""'; do
+    grep -qxF "    $v" <<<"$g" || fail "report '$r': the gates job has no $v: $g"
+  done
+  grep -qF "plan: the gates docs+images need a container runtime (gates.yaml: images, docker: true): a docker:dind service (docker:29.10.1-dind@sha256:" "$TMP/err" ||
+    fail "the plan does not say so: $(cat "$TMP/err")"
+  sed -n '/^security-demo:$/,/^  script:$/p' "$OUT/build-gates.yml" | grep -qE 'services:|build-dind|DOCKER_HOST' && fail "the security job got the runtime"
+done
+build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=docs BUILD_BASE="${SHA[pass]}" BUILD_DIND_TAGS="arm64, build-dind" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+g="$(gates_job)"
+grep -qxF "  tags: [arm64, build]" <<<"$g" || fail "docs alone is not on the build runner: $g"
+grep -qE '^  services:|DOCKER_HOST|BUILD_GATES_DOCKER: "true"' <<<"$g" && fail "docs alone got a runtime: $g"
+! grep -q "container runtime" "$TMP/err" || fail "the plan says docs needs a runtime: $(cat "$TMP/err")"
+# No gates.yaml (just gates): none.
+build BUILD_SHA="${SHA[pass]}" BUILD_DIND_TAGS="arm64, build-dind" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+gates_job | grep -qE '^  services:|DOCKER_HOST' && fail "a commit with no gates.yaml got a runtime"
+# The service's image by digest, or no plan.
+if build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=images BUILD_DIND_IMAGE=docker:dind -- plan 2>"$TMP/err"; then fail "planned a dind by tag"; fi
+verdict_is "fail: BUILD_DIND_IMAGE 'docker:dind' must name the image by digest"
+pass
+
+NAME="gates: a set with docker: true waits for its dockerd, and is red without one"
+build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=images BUILD_GATES_DOCKER=true DOCKER_HOST=tcp://127.0.0.1:2375 -- gates 2>"$TMP/err" ||
+  fail "gates failed: $(cat "$TMP/err")"
+verdict_is pass
+grep -qxF "images ran DOCKER_HOST=tcp://127.0.0.1:2375" "$OUT/gates.log" || fail "$(cat "$OUT/gates.log")"
+grep -qF "gates: their container runtime answers (the docker:dind service, DOCKER_HOST tcp://127.0.0.1:2375)" "$TMP/err" || fail "$(cat "$TMP/err")"
+touch "$TMP/no-dockerd"
+if build BUILD_SHA="${SHA[mapped]}" BUILD_GATES=images BUILD_GATES_DOCKER=true BUILD_DIND_WAIT=2 DOCKER_HOST=tcp://127.0.0.1:2375 -- gates 2>"$TMP/err"; then
+  rm -f "$TMP/no-dockerd"; fail "gates passed with no dockerd"
+fi
+rm -f "$TMP/no-dockerd"
+verdict_is "fail: its container runtime (the docker:dind service, DOCKER_HOST tcp://127.0.0.1:2375) did not answer within 2s"
+[[ ! -s "$OUT/gates.log" ]] || fail "gates ran with no dockerd: $(cat "$OUT/gates.log")"
+if build BUILD_SHA="${SHA[mapped]}" BUILD_GATES_DOCKER=yes -- gates 2>"$TMP/err"; then fail "passed"; fi
+verdict_is "fail: BUILD_GATES_DOCKER 'yes' is not true or false"
 pass
 
 NAME="plan: a gate set or base that is not one is refused"
@@ -1780,6 +1835,8 @@ civar() { sed -n "s/^  $1: \"\(.*\)\"\$/\1/p" "$ROOT/ci/build.gitlab-ci.yml"; }
 b="$(civar BUILD_BUILDER_IMAGE)"
 [[ -z "$b" || "$b" =~ ^ghcr\.io/tacplus-dev/tacplus/build(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$ ]] ||
   fail "BUILD_BUILDER_IMAGE '$b' is no tacplus build image by digest"
+# A gate set's dockerd (looper#290) is a privileged service: its runner's tags are its own, never build's.
+[[ "$(civar BUILD_DIND_TAGS)" == "arm64, build-dind" ]] || fail "BUILD_DIND_TAGS is '$(civar BUILD_DIND_TAGS)', not 'arm64, build-dind'"
 build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 BUILD_BUILDER_IMAGE="$b" BUILD_DOCKER_TAGS="$(civar BUILD_DOCKER_TAGS)" -- plan 2>"$TMP/err" ||
   fail "plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
 # Every job but a Docker publish is on the build runner's tags; a Docker publish names build-docker, which it lacks.
