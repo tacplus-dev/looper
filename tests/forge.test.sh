@@ -30,7 +30,8 @@ TOKEN="glpat-$(printf forgetest%s token0123456789)"
 # `association`, default MEMBER. A repository's labels: $FIX/labels/<repo, /
 # as __>, a name a line (an issue's labels are its repository's): GitHub
 # refuses an edit that names a label the repository lacks, as gh does
-# (looper#80), and a label created twice; GitLab creates the labels an edit
+# (looper#80), a label created twice, and one whose description is over 100
+# characters, as GitHub's API does (looper#282); GitLab creates the labels an edit
 # adds, as its API does. Each label created is appended to
 # $FIX/labels-created as "<repo> <label>". A push's files (looper#213), both
 # forges' compare: $FIX/changed, "<path> [<old path>]" a line.
@@ -58,7 +59,7 @@ case "$cmd" in
                | sed -E 's/^([a-z0-9_]+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ issueOrPullRequest\(number: ([0-9]+)\)/\1 \2 \3 \4/')
     jq -c '{data: .}' <<<"$data"; exit "$rc" ;;
 esac
-repo=""; n=""; q="."; add=(); rm=(); body=""; has_body=""; labels=(); state=open; limit=30; owner=""; title=""
+repo=""; n=""; q="."; add=(); rm=(); body=""; has_body=""; labels=(); state=open; limit=30; owner=""; title=""; desc=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo) [[ "${2%%/*}" == "$ORG" ]] || { echo "stub gh: not $ORG: $2" >&2; exit 1; }; repo="${2#*/}"; shift 2 ;;
@@ -71,7 +72,8 @@ while [[ $# -gt 0 ]]; do
     --state) state="$2"; shift 2 ;;
     --limit) limit="$2"; shift 2 ;;
     --title) title="$2"; shift 2 ;;
-    --json|--color|--description|-H) shift 2 ;;
+    --description) desc="$2"; shift 2 ;;
+    --json|--color|-H) shift 2 ;;
     --paginate|--no-archived) shift ;;
     *) n="$1"; shift ;;
   esac
@@ -115,6 +117,7 @@ case "$cmd" in
     else jq '{number, title, body, user: {login: (.author // "jody")}, author_association: (.association // "MEMBER")}' "$f"; fi | jq -r "$q" ;;
   "label list") jq -R '{name: .}' "$FIX/labels/${repo//\//__}" 2>/dev/null | jq -s . | jq -r "$q" ;;
   "label create")
+    [[ ${#desc} -le 100 ]] || { echo "HTTP 422: Validation Failed: description is too long (maximum is 100 characters)" >&2; exit 1; }
     ! grep -qxF -- "$n" "$FIX/labels/${repo//\//__}" 2>/dev/null || { echo "label with name \"$n\" already exists; use \`--force\` to update its color and description" >&2; exit 1; }
     echo "$n" >> "$FIX/labels/${repo//\//__}"; echo "$repo $n" >> "$FIX/labels-created" ;;
   "repo list") [[ "$n" == "$ORG" ]] || exit 1; jq -R '{name: .}' "$FIX/repos" | jq -s . | jq -r "$q" ;;

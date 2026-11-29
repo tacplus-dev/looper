@@ -79,19 +79,20 @@ ISSUE_ORDER="[(if any(.labels[]; .name == \"$LABEL_PRIORITY_HIGH\") then 0
                 elif any(.labels[]; .name == \"$LABEL_PRIORITY_LOW\") then 2 else 1 end), .createdAt]"
 
 # Every label the looper sets or reads, "name|colour|description" (looper#80):
-# none is assumed to exist.
+# none is assumed to exist. A description is 100 characters at most: GitHub
+# refuses a longer one, and the label is then never created (looper#282).
 LOOPER_LABELS=(
   "$LABEL_APPROVED|0e8a16|Someone with write access approved it: the looper works it"
   "$LABEL_IN_PROGRESS|fbca04|A looper holds it"
   "$LABEL_LANDING|fbca04|Its commits are queued with the manager, which merges them and gives its verdict here"
-  "$LABEL_MR|fbca04|Its report opened a merge request with its evidence; the issue is worked again once that is merged or closed"
+  "$LABEL_MR|fbca04|Its report opened a merge request with its evidence; worked again once that is merged or closed"
   "$LABEL_WORKFLOWS|5319e7|Its report's token may push a change under .github/workflows/ (set by someone with write access)"
   "$LABEL_MODEL_HIGH|5319e7|Its report runs on the high model, LOOPER_MODEL_HIGH (set by someone with write access)"
   "$LABEL_STUCK|d93f0b|A run ended without finishing, for no known reason; a person looks"
-  "$LABEL_HOLD|ededed|The looper's hold: the account's usage limit is reached, and nothing starts until the reset its body names"
+  "$LABEL_HOLD|ededed|The looper's hold: the account's usage limit is reached; nothing starts until the reset it names"
   "$LABEL_MAIN_CHECK|b60205|Filed by the rolling check of main: main is red (looper-check)"
   "$LABEL_REVERT|b60205|A revert the rolling check of main proposes: the merger takes it while main is red"
-  "$LABEL_HUB_COPY|d93f0b|Merged, but a file it changed is not live until the hub copies it (looper#277); the hub removes it once copied"
+  "$LABEL_HUB_COPY|d93f0b|Merged, but a file it changed is not live until the hub copies it (looper#277), which removes it"
   "$LABEL_DECISION|5319e7|The looper needs a decision it may not make"
   "$LABEL_BUG|d73a4a|The code does not do what it already promises: fixed, and released as a patch"
   "$LABEL_FEATURE|a2eeef|New behaviour: needs design, approval and a ROADMAP.md entry; ships in a minor"
