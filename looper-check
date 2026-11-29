@@ -212,7 +212,7 @@ culprit_issue() { # sha
 
 # --- builds ---------------------------------------------------------------------
 
-BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER=""
+BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH=""
 # Whether a build's log says it has its build slot (looper-vm build's take_slot).
 slotted() { grep -qE '^(took )?build slot [0-9]+ of' "$1" 2>/dev/null; } # log
 # A check's builds of sha, watched while they wait for the machine's build
@@ -234,7 +234,7 @@ watch_main() { # sha pid... -- log...
 # log. Fails (2) when one gave no verdict, and (3) for a check's builds (why
 # check) stopped for a newer head of main before they had a slot (NEWER).
 run_groups() { # sha why group...
-  local sha="$1" why="$2" gr rc none=0 f w=""; shift 2
+  local sha="$1" why="$2" gr rc none=0 f; shift 2
   local -A pid=() lg=()
   RED=(); RED_LOG=""; NEWER=""
   mkdir -p "$DIR/logs/$REPO"; rm -f "$DIR/$REPO.newer"
@@ -244,7 +244,7 @@ run_groups() { # sha why group...
     "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" < /dev/null > /dev/null 2>&1 &
     pid[$gr]=$!; lg[$gr]="$f"; BUILD_PIDS+=("$!")
   done
-  if [[ "$why" == check ]]; then watch_main "$sha" "${pid[@]}" -- "${lg[@]}" & w=$!; fi
+  if [[ "$why" == check ]]; then watch_main "$sha" "${pid[@]}" -- "${lg[@]}" & WATCH=$!; fi
   for gr in "$@"; do
     rc=0; wait "${pid[$gr]}" || rc=$?
     [[ -s "$DIR/$REPO.newer" ]] && continue
@@ -255,7 +255,7 @@ run_groups() { # sha why group...
     esac
   done
   BUILD_PIDS=()
-  if [[ -n "$w" ]]; then kill "$w" 2>/dev/null || true; wait "$w" 2>/dev/null || true; fi
+  if [[ -n "$WATCH" ]]; then kill "$WATCH" 2>/dev/null || true; wait "$WATCH" 2>/dev/null || true; WATCH=""; fi
   if [[ -s "$DIR/$REPO.newer" ]]; then
     NEWER="$(cat "$DIR/$REPO.newer")"; rm -f "$DIR/$REPO.newer"; RED=()
     log "main moved to $(s7 "$NEWER") while the build of $(s7 "$sha") waited for a build slot: $(s7 "$NEWER") instead"
@@ -429,7 +429,7 @@ $(tail_of "$RED_LOG")")" || n="?"
 }
 
 check_loop() {
-  trap '[[ ${#BUILD_PIDS[@]} -eq 0 ]] || kill -TERM "${BUILD_PIDS[@]}" 2>/dev/null; log "SIGTERM: stopped"; exit 0' TERM INT
+  trap '[[ ${#BUILD_PIDS[@]} -eq 0 ]] || kill -TERM "${BUILD_PIDS[@]}" ${WATCH:+"$WATCH"} 2>/dev/null; log "SIGTERM: stopped"; exit 0' TERM INT
   log "the rolling check of $LOOPER_ORG/$REPO: groups ${CHECK_GROUPS[*]}, $( ((UNTIL_IDLE)) && echo "until main is unmoved" || echo "a look every ${POLL}s while main is unmoved")"
   local z rc st
   while :; do
