@@ -6309,7 +6309,7 @@ VM; never an autoscaling change. A manager's red main or revert names the merges
 the night's $SUGGEST_MAX, ranked with the rest, Security first, then the hours of waiting removed. When an open
 issue already covers a cause, file nothing for it: write the line \`<the item's key> <owner/repo#n> <why it covers
 it>\` to $1/covered instead. The release lines' items (\`backports/\`, \`unreleased/\`, \`line-red/\`, \`line-stale/\`,
-tacplus-dev/looper#275) get no advice: they are the hub's to merge, cut and mend, the looper labels and files them
+\`unpinned/\`, tacplus-dev/looper#275, #282) get no advice: they are the hub's to merge, cut and mend, the looper labels and files them
 itself. The looper writes the recap file itself (suggestions/recap/$night.md, for Jody's daily
 report): do not write it.
 PR

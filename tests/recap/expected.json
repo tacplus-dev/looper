@@ -39,6 +39,7 @@
     {
      "ci": null,
      "line": "release/2.5",
+     "pinned": false,
      "released": "2025-10-01T00:00:00Z",
      "supported": false,
      "tag": "v2.5.3",
@@ -55,6 +56,7 @@
       "workflow": "ci.yml"
      },
      "line": "release/2.6",
+     "pinned": true,
      "released": "2026-09-01T00:00:00Z",
      "supported": true,
      "tag": "v2.6.10",

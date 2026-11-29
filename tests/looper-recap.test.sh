@@ -79,12 +79,16 @@ case "$1 $2" in
   "api repos/tacplus-dev/"*/commits/v*|"api repos/tacplus-dev/"*/compare/v*|"api repos/tacplus-dev/"*/issues/*|"api repos/tacplus-dev/"*/pulls/*)
     r="${2#repos/tacplus-dev/}"; rest="${r#*/}"; r="${r%%/*}"; kind="${rest%%/*}"; kind="${kind%s}"; rest="${rest#*/}"
     f="$FX/gh/$kind-$r-${rest//\//_}.json"; [[ -f "$f" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; cat "$f" ;;
+  # A line's pin (looper#282): $FX/gh/contents-<repo>-<file>@<ref, / as _>.json; none, 404.
+  "api repos/tacplus-dev/"*/contents/*) r="${2#repos/tacplus-dev/}"; f="${r#*/contents/}"; r="${r%%/*}"; ref="${f#*\?ref=}"; f="${f%%\?*}"
+    f="$FX/gh/contents-$r-$f@${ref//%2F/_}.json"; [[ -e "$f" ]] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; cat "$f" ;;
   "pr list") [[ "$3 $5 $6 $7 $8 $9" == "--repo --state open --limit 300 --json" ]] || exit 1
              f="$FX/gh/prs-${4#tacplus-dev/}.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '[]'; fi ;;
   # act's writes: each logged; one whose arguments match $GH_FAIL fails.
   "label create"|"pr edit"|"issue create"|"issue close"|"workflow run")
     [[ -z "${GH_FAIL:-}" || "$*" != *"$GH_FAIL"* ]] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; } ;;
-  "issue list") f="$FX/gh/red-issues-${4#tacplus-dev/}.json"; if [[ -f "$f" ]]; then cat "$f"; else echo '[]'; fi ;;
+  "issue list") f="$FX/gh/red-issues-${4#tacplus-dev/}.json"; [[ "$*" != *"has no build.lock"* ]] || f="$FX/gh/relock-issues-${4#tacplus-dev/}.json"
+                if [[ -f "$f" ]]; then cat "$f"; else echo '[]'; fi ;;
   # The open issues with a Blocked-by line (looper#276): $FX/gh/search-blockers.json.
   "search issues") [[ "$*" == "search issues Blocked-by in:body --owner tacplus-dev --state open --limit 1000 --json repository,number,title,url,body,createdAt,labels" ]] || exit 1
                    cat "$FX/gh/search-blockers.json" ;;
@@ -678,6 +682,36 @@ FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/v.json" 2>/dev/null || fail 
 [[ "$(v '"\(.backports) \(.sources["github-backports"])"')" == "{} partial: tacplus (gh exit 1: gh: Not Found (HTTP 404))" ]] || fail "unreadable: $(v -c '.backports, .sources')"
 pass
 
+# A line's own pin (looper#282: tacplus release/2.0 to 2.5, cut before the pin rule, red 'no pin' on
+# every branch release): release/2.6 pins its build image (build.lock), release/2.5 none. A supported
+# line with no pin is an item and the report's "unpinned, skipped"; an unsupported one is neither.
+NAME=lines-pins
+J="$TMP/recap.json"
+q() { jq -r "$1" "$J"; }
+[[ "$(q '[.backports.tacplus.lines[] | "\(.line) \(.pinned)"] | join(", ")')" == "release/2.5 false, release/2.6 true" ]] || fail "pins: $(q -c .backports.tacplus.lines)"
+has "$(cat "$TMP/calls")" "gh api repos/tacplus-dev/tacplus/contents/build.lock?ref=release%2F2.6"
+lacks "$(q '.items[].key')" "unpinned/"
+lacks "$(cat "$TMP/br.md")" "unpinned"
+rm -rf "$TMP/fx"; cp -r "$FX" "$TMP/fx"; rm "$TMP/fx/gh/contents-tacplus-build.lock@release_2.6.json"
+FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/up.json" 2>/dev/null || fail "collect"
+[[ "$(jq -r '[.backports.tacplus.lines[] | "\(.line) \(.pinned)"] | join(", ")' "$TMP/up.json")" == "release/2.5 false, release/2.6 false" ]] || fail "pins: $(jq -c .backports "$TMP/up.json")"
+has "$(jq -r '.items[] | select(.key == "unpinned/tacplus/release/2.6") | "\(.over) \(.summary)"' "$TMP/up.json")" \
+  "true tacplus release/2.6: unpinned, skipped: no build.lock nor tacplus.lock at its head, so the branch release starts no job for it (looper#282)"
+lacks "$(jq -r '.items[].key' "$TMP/up.json")" "unpinned/tacplus/release/2.5"
+recap classify "$TMP/up.json" > "$TMP/up-classes.json" 2>/dev/null || fail "classify"
+recap report "$TMP/up.json" "$TMP/up-classes.json" > "$TMP/up.md" || fail "report"
+has "$(cat "$TMP/up.md")" "With no pin (looper#282; the branch release starts no job for them, each one's relock filed): tacplus release/2.6: unpinned, skipped."
+lacks "$(sed -n '/^## Recurring/,$p' "$TMP/up.md")" "unpinned/"
+(( $(wc -l < "$TMP/up.md") <= $(wc -l < "$TMP/br.md") )) || fail "the pins took a line of the screen"
+# A line whose pin cannot be read (another answer than a 404: its fixture a directory) leaves the
+# repository out, named, never guessed.
+mkdir "$TMP/fx/gh/contents-tacplus-build.lock@release_2.6.json"
+FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/v.json" 2>/dev/null || fail "collect"
+[[ "$(jq -r '.backports | keys | join(" ")' "$TMP/v.json")" == "" ]] && has "$(jq -r '.sources["github-backports"]' "$TMP/v.json")" "partial: tacplus" ||
+  fail "unreadable pin: $(jq -c '.backports, .sources' "$TMP/v.json")"
+rmdir "$TMP/fx/gh/contents-tacplus-build.lock@release_2.6.json"
+pass
+
 # The open issues whose every Blocked-by is closed (looper#276: on 2026-11-28
 # seventeen, ten behind a merged pull request the kicker never read as closed),
 # oldest first, with their age, how long since their last blocker closed, and
@@ -713,7 +747,7 @@ recap act "$J" > "$TMP/act.out" 2> "$TMP/act.err" || fail "act: $(cat "$TMP/act.
 w="$(grep -E '^gh (label|pr edit|issue|workflow)' "$TMP/calls")"
 [[ "$(cut -c1-60 <<<"$w")" == "$(printf '%s\n' "gh label create backport:ready --repo tacplus-dev/tacplus --co" "gh pr edit 367 --repo tacplus-dev/tacplus --add-label backport:" \
     "gh pr edit 371 --repo tacplus-dev/tacplus --remove-label backpor" "gh issue list --repo tacplus-dev/tacplus --state open --limit 1" \
-    "gh issue create --repo tacplus-dev/tacplus --title release/2.6: " "gh workflow run ci.yml --repo tacplus-dev/tacplus --ref release/" | cut -c1-60)" ]] || fail "writes: $w"
+    "gh issue list --repo tacplus-dev/tacplus --state open --limit 1" "gh issue create --repo tacplus-dev/tacplus --title release/2.6: " "gh workflow run ci.yml --repo tacplus-dev/tacplus --ref release/" | cut -c1-60)" ]] || fail "writes: $w"
 has "$w" "gh workflow run ci.yml --repo tacplus-dev/tacplus --ref release/2.6"; lacks "$w" "release/2.5"
 has "$w" "--title release/2.6: its CI is red --label bug --body The latest \`ci.yml\` run on \`release/2.6\` failed: https://github.com/tacplus-dev/tacplus/actions/runs/30 (2026-11-01T06:00:00Z). Its last green run: 2026-10-25T06:00:00Z."
 has "$(cat "$TMP/calls")" "files one issue per red line (tacplus-dev/looper#275)"
@@ -732,6 +766,20 @@ lacks "$(cat "$TMP/calls")" "issue close 78"; has "$(cat "$TMP/act.out")" "tacpl
 [[ "$rc" == 1 ]] || fail "act with a refused write: exit $rc"
 has "$(cat "$TMP/act.err")" "looper-recap: act: tacplus-dev/tacplus#367: backport:ready (ready 12 days): gh exit 1: HTTP 403: Resource not accessible by integration"
 has "$(cat "$TMP/calls")" "gh workflow run ci.yml"
+lacks "$(cat "$TMP/calls")" "has no build.lock: pin it"
+# A supported line with no pin gets its relock (looper#282), labelled bug and approved, once; the
+# unsupported release/2.5 none; a line pinned since closes its open one.
+: > "$TMP/calls"; recap act "$TMP/up.json" > "$TMP/act.out" 2> "$TMP/act.err" || fail "act unpinned: $(cat "$TMP/act.err")"
+has "$(cat "$TMP/calls")" "gh issue list --repo tacplus-dev/tacplus --state open --limit 100 --search in:title \"has no build.lock\" --json number,title"
+has "$(cat "$TMP/calls")" "gh issue create --repo tacplus-dev/tacplus --title release/2.6 has no build.lock: pin it to the line's build image --label bug --label approved --body \`release/2.6\` has no \`build.lock\` (nor \`tacplus.lock\`) at its head: the build pipeline's branch release skips it (\`release/2.6: unpinned, skipped\`, tacplus-dev/looper#282)"
+lacks "$(cat "$TMP/calls")" "release/2.5 has no build.lock"
+has "$(cat "$TMP/act.out")" "tacplus-dev/tacplus: release/2.6: unpinned: its relock filed"
+echo '[{"number": 90, "title": "release/2.6 has no build.lock: pin it to the line'"'"'s build image"}, {"number": 91, "title": "release/2.5 has no build.lock: pin it to the line'"'"'s build image"}]' > "$TMP/fx/gh/relock-issues-tacplus.json"
+: > "$TMP/calls"; FX="$TMP/fx" recap act "$TMP/up.json" > /dev/null 2>&1 || fail "act with an open relock"
+lacks "$(cat "$TMP/calls")" "has no build.lock: pin it to the line's build image --label"; lacks "$(cat "$TMP/calls")" "gh issue close 9"
+: > "$TMP/calls"; FX="$TMP/fx" recap act "$J" > "$TMP/act.out" 2>/dev/null || fail "act pinned"
+has "$(cat "$TMP/calls")" "gh issue close 90 --repo tacplus-dev/tacplus --comment \`release/2.6\` pins its build image now"
+lacks "$(cat "$TMP/calls")" "issue close 91"; has "$(cat "$TMP/act.out")" "tacplus-dev/tacplus#90: release/2.6 pinned: closed"
 pass
 
 NAME=collect-without-credentials

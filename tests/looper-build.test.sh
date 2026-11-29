@@ -420,8 +420,10 @@ Counterexample: port = 65536
 git -C "$work" branch -q main scanclean
 # Branch releases (looper#252): main-green, the commit of main the rolling
 # check found green (the release commit, a Dockerfile and a pin), behind main's
-# head; release/1.2, a commit after it.
+# head; release/1.2, a commit after it; release/1.1, a line cut before the pin
+# rule, its head no pin (looper#282).
 git -C "$work" branch -q main-green "${SHA[release]}"
+git -C "$work" branch -q release/1.1 "${SHA[nopin]}"
 git -C "$work" checkout -q -b release/1.2 "${SHA[release]}"; echo next > "$work/next.txt"
 git -C "$work" add next.txt; git -C "$work" commit -qm "a fix on 1.2"; SHA[relnext]="$(git -C "$work" rev-parse HEAD)"
 git clone -q --bare "$work" "$SRV/repos/github.com/tacplus-dev/demo.git"
@@ -489,6 +491,12 @@ case "\$method \$url" in
     p="\${url#https://api.github.com/repos/tacplus-dev/}"; p="\${p%%\?*}"; r="\${p%%/*}"; f="\${p##*/}"
     echo "contents \$auth \$r \$f" >> "$TMP/api.log"
     code="\$(cat "$TMP/pins/\$r/\$f" 2>/dev/null || echo 404)"
+    [[ -z "\$w" ]] || printf '%s' "\$code" ;;
+  # A pin on a commit (a release line's head, looper#282): the file in the served repository's commit.
+  "GET https://api.github.com/repos/tacplus-dev/"*"/contents/"*"?ref="*)
+    p="\${url#https://api.github.com/repos/tacplus-dev/}"; ref="\${p#*\?ref=}"; p="\${p%%\?*}"; r="\${p%%/*}"; f="\${p##*/}"
+    echo "contents \$auth \$r \$f \$ref" >> "$TMP/api.log"
+    if git -C "$SRV/repos/github.com/tacplus-dev/\$r.git" cat-file -e "\$ref:\$f" 2>/dev/null; then code=200; else code=404; fi
     [[ -z "\$w" ]] || printf '%s' "\$code" ;;
   "GET https://api.github.com/repos/tacplus-dev/demo")   # its visibility: CodeQL's terms (looper#49)
     echo "repo \$auth" >> "$TMP/api.log"; [[ -f "$TMP/private" ]] && echo '{"private": true}' || echo '{"private": false}' ;;
@@ -3506,12 +3514,21 @@ done
 rm -rf "$TMP/pins" "$TMP/installation-"*
 pass
 
-NAME="plan: release branches, each release/X.Y whose head is not its record's"
+# A line is released by its own pin, not its repository's main's (looper#282:
+# tacplus release/2.0 to 2.5, cut before the pin rule, red 'no pin' on every
+# schedule): release/1.1's head pins nothing, so it starts no job, said so.
+NAME="plan: release branches, each release/X.Y whose head is not its record's; an unpinned line beside it is skipped, no job (looper#282)"
 rm -rf "$TMP/pkg"
 build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
 jobs="$(grep -oE '^[A-Za-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -)"
 [[ "$jobs" == "default: stages: release-plan-demo-release-1.2: release-demo-release-1.2:" ]] || fail "jobs: $jobs"
 grep -qxF '    BUILD_RELEASE: "release/1.2"' "$OUT/build-gates.yml" || fail "$(grep BUILD_RELEASE "$OUT/build-gates.yml")"
+! grep -q 'release/1.1' "$OUT/build-gates.yml" || fail "an unpinned line is released: $(grep -n 'release/1.1' "$OUT/build-gates.yml")"
+grep -qF "release: demo release/1.1: unpinned, skipped (no build.lock nor tacplus.lock at ${SHA[nopin]:0:7}:" "$TMP/err" || fail "the unpinned line is not said: $(cat "$TMP/err")"
+grep -qF "plan: the release of 1 branches of tacplus-dev" "$TMP/err" && grep -qF "; unpinned, skipped: demo release/1.1" "$TMP/err" || fail "the plan's line: $(grep 'plan: the release' "$TMP/err")"
+grep -qxF "contents Bearer $READ_TOKEN demo build.lock ${SHA[relnext]}" "$TMP/api.log" || grep -qxF "contents Bearer $READ_TOKEN demo tacplus.lock ${SHA[relnext]}" "$TMP/api.log" ||
+  fail "the line's pin is not read at its head: $(grep '^contents' "$TMP/api.log")"
+"$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
 mkdir -p "$TMP/pkg/release-demo/release-1.2"; printf 'commit %s\n' "${SHA[relnext]}" > "$TMP/pkg/release-demo/release-1.2/record"
 build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
 grep -q '^nothing-new:$' "$OUT/build-gates.yml" || fail "a branch with nothing new is built: $(grep -oE '^[a-z][^:]*:' "$OUT/build-gates.yml")"

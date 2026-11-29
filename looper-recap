@@ -84,7 +84,9 @@
 #       lines and backports of every such repository with release/X.Y branches
 #       (looper#275), as they stand when read: each line's newest patch tag, the
 #       commits past it (its unreleased merges), whether it is supported (its
-#       .0 under twelve months old) and a supported line's CI, the latest run of
+#       .0 under twelve months old), whether its head pins its build image (a
+#       build.lock or tacplus.lock: the branch release skips one with neither,
+#       "unpinned, skipped", looper#282) and a supported line's CI, the latest run of
 #       LOOPER_RECAP_LINE_WORKFLOW (ci.yml) on it; and every open pull request
 #       against a line, oldest first, ready to merge when it is CLEAN, its
 #       checks green and its main issue (its branch's, or its description's
@@ -116,7 +118,10 @@
 #       LOOPER_RECAP_BACKPORT_LABEL (backport:ready) on every backport ready
 #       for over LOOPER_RECAP_BACKPORT_DAYS (2) days, and off every other; one
 #       issue (labelled bug) per supported line whose CI is red, "release/X.Y:
-#       its CI is red", closed once it is green; and the line's workflow
+#       its CI is red", closed once it is green; one relock (labelled bug and
+#       approved) per supported line with no pin, "release/X.Y has no
+#       build.lock: pin it to the line's build image", closed once it has one
+#       (looper#282); and the line's workflow
 #       dispatched on every supported line, which the next night reads. One
 #       line per action; exit 1 if any failed, the rest still done.
 #
@@ -159,6 +164,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.parse
 
 DAY = dt.timedelta(days=1)
 ENV = os.environ
@@ -1508,8 +1514,11 @@ BACKPORT_LABEL = ENV.get("LOOPER_RECAP_BACKPORT_LABEL", "backport:ready")
 LINE_WORKFLOW = ENV.get("LOOPER_RECAP_LINE_WORKFLOW", "ci.yml")
 RED = ("failure", "timed_out", "startup_failure")
 RED_TITLE = re.compile(r"(release/\d+\.\d+): its CI is red")
+# A line's pin, as looper-build's plan reads it (looper#282): a head with neither is skipped by the branch release.
+PINS = ("build.lock", "tacplus.lock")
+RELOCK_TITLE = re.compile(r"(release/\d+\.\d+) has no build\.lock: pin it to the line's build image")
 # Their items: the hub's to act on (merge, cut the patch, mend the line), not the recap's advice.
-HUB_ITEMS = ("backports/", "unreleased/", "line-red/", "line-stale/", "blockers-closed/")
+HUB_ITEMS = ("backports/", "unreleased/", "line-red/", "line-stale/", "unpinned/", "blockers-closed/")
 
 
 def days(a, b):
@@ -1542,12 +1551,27 @@ def checks_green(rollup):
     return True, last
 
 
+def pinned_at(org, repo, ref):
+    """Whether a ref pins its build image (a build.lock or a tacplus.lock, looper-build's pin), as GitHub's
+    contents say: a 404 for each is none; any other answer is unreadable, never guessed."""
+    for f in PINS:
+        try:
+            gh_json(f"repos/{org}/{repo}/contents/{f}?ref={urllib.parse.quote(ref, safe='')}")
+            return True
+        except Unreadable as e:
+            if "HTTP 404" not in str(e):
+                raise
+    return False
+
+
 def line_of(org, repo, line, x, y, until):
     """A release line: its newest patch tag, whether it is supported (its .0 under twelve months old,
-    tacplus docs/VERSIONING.md), its commits past that tag, and its CI: the latest run of LINE_WORKFLOW."""
+    tacplus docs/VERSIONING.md), whether its head pins its build image (looper#282: the branch release
+    skips a line with no pin), its commits past that tag, and its CI: the latest run of LINE_WORKFLOW."""
     tags = [t["ref"].removeprefix("refs/tags/") for t in gh_json(f"repos/{org}/{repo}/git/matching-refs/tags/v{x}.{y}.")]
     patches = sorted(int(t.rsplit(".", 1)[1]) for t in tags if re.fullmatch(rf"v{x}\.{y}\.\d+", t))
-    ln = {"line": line, "tag": None, "released": None, "supported": False, "unreleased": 0, "unreleased_days": None, "ci": None}
+    ln = {"line": line, "tag": None, "released": None, "supported": False, "pinned": pinned_at(org, repo, line),
+          "unreleased": 0, "unreleased_days": None, "ci": None}
     if not patches:
         return ln
     ln["tag"] = f"v{x}.{y}.{patches[-1]}"
@@ -1654,6 +1678,11 @@ def backports(until, sources, items):
                                          + (f", the oldest {ln['unreleased_days']} days" if ln["unreleased_days"] is not None else "")
                                          + ": its next patch is not cut",
                               "evidence": [f"https://github.com/{org}/{repo}/compare/{ln['tag']}...{ln['line']}"]})
+            if ln["supported"] and not ln["pinned"]:
+                items.append({"key": f"unpinned/{repo}/{ln['line']}", "count": 1, "over": True, "recovered": False,
+                              "summary": f"{repo} {ln['line']}: unpinned, skipped: no build.lock nor tacplus.lock at its head, so the branch "
+                                         f"release starts no job for it (looper#282) until its relock pins it",
+                              "evidence": [f"https://github.com/{org}/{repo}/tree/{ln['line']}"]})
             ci = ln["ci"]
             if not ci:
                 continue
@@ -1769,10 +1798,43 @@ def blockers_lines(night):
         for x in bc) or "none") + "."]
 
 
+def relock_lines(rp, lines, do):
+    """A repository's relocks (looper#282): an issue per supported line whose head pins no build image,
+    which the branch release skips, and one closed once its line has a pin. Its writes are do's; 1 when
+    its open relocks cannot be read (nothing filed or closed), else 0."""
+    if not any(ln.get("pinned") is not None for ln in lines):
+        return 0
+    try:
+        open_ = {m.group(1): i["number"] for i in json.loads(run(["gh", "issue", "list", "--repo", rp, "--state", "open", "--limit", "100",
+                                                                  "--search", 'in:title "has no build.lock"', "--json", "number,title"]))
+                 if (m := RELOCK_TITLE.fullmatch(i.get("title") or ""))}
+    except (Unreadable, ValueError, TypeError) as e:
+        warn(f"act: {rp}: its open relocks not read: {e}")
+        return 1
+    for ln in lines:
+        line = ln["line"]
+        if ln["supported"] and ln.get("pinned") is False and line not in open_:
+            do(f"{rp}: {line}: unpinned: its relock filed", "issue", "create", "--repo", rp, "--title",
+               f"{line} has no build.lock: pin it to the line's build image", "--label", "bug", "--label", "approved",
+               "--body", f"`{line}` has no `build.lock` (nor `tacplus.lock`) at its head: the build pipeline's branch release "
+                         f"skips it (`{line}: unpinned, skipped`, tacplus-dev/looper#282), so the line has no pipeline release. "
+                         f"It was cut before the pin rule; the repository's main pins its build image.\n\n"
+                         f"Pin it to the line's build image: commit the pin on `{line}` (a tacplus project's `tacplus.lock`, "
+                         f"`tacplus pin` at the line's own tacplus release; any other repository's `build.lock`, the build image by "
+                         f"digest, as main's), as a backport pull request against `{line}`, landed like any other backport. The "
+                         f"next scheduled branch release then releases the line through the pipeline; until then its releases stay "
+                         f"on its own tag workflow, if it has one. The nightly closes this issue once the line has a pin.")
+        elif ln.get("pinned") and line in open_:
+            do(f"{rp}#{open_[line]}: {line} pinned: closed", "issue", "close", str(open_[line]), "--repo", rp,
+               "--comment", f"`{line}` pins its build image now: the next scheduled branch release releases it (tacplus-dev/looper#282).")
+    return 0
+
+
 def act(night):
     """What the night's backports and lines call for on GitHub (looper#275): `backport:ready` on each
     backport ready over LOOPER_RECAP_BACKPORT_DAYS (off any other), one issue per supported line whose
-    CI is red (closed once it is green), and each supported line's CI dispatched for the next night.
+    CI is red (closed once it is green), one relock (labelled bug and approved) per supported line with
+    no pin (closed once it has one, looper#282), and each supported line's CI dispatched for the next night.
     One line per action on stdout; a failed one on stderr, the rest still done. Exit 1 if any failed."""
     org, failed = ENV.get("LOOPER_ORG", "tacplus-dev"), 0
 
@@ -1798,6 +1860,7 @@ def act(night):
             if p["labelled"] and p["number"] not in want:
                 do(f"{rp}#{p['number']}: {BACKPORT_LABEL} off (" + ("; ".join(p["why"]) or f"ready {p['ready_days']} days") + ")",
                    "pr", "edit", str(p["number"]), "--repo", rp, "--remove-label", BACKPORT_LABEL)
+        failed += relock_lines(rp, b["lines"], do)
         sup = [ln for ln in b["lines"] if ln["supported"] and ln["ci"]]
         if not sup:
             continue
@@ -2046,6 +2109,11 @@ def backports_lines(night):
     L.append("Supported lines' CI (dispatched nightly): " + ("; ".join(
         f"{r} {ln['line']} " + (f"[{ln['ci']['state']}]({ln['ci']['run']}) {ln['ci']['at'][:10]}" if ln["ci"]["run"] else ln["ci"]["state"])
         + (f" (last green {(ln['ci']['last_green'] or 'none read')[:10]})" if ln["ci"]["state"] == "red" else "") for r, ln in ci) or "none") + ".")
+    # Their pins, on the same line (one screen): a line with none is skipped by the branch release (looper#282).
+    up = [(r, ln) for r, b in sorted(bp.items()) for ln in b["lines"] if ln["supported"] and ln.get("pinned") is False]
+    if up:
+        L[-1] += " With no pin (looper#282; the branch release starts no job for them, each one's relock filed): " + "; ".join(
+            f"{r} {ln['line']}: unpinned, skipped" for r, ln in up) + "."
     return L
 
 

@@ -657,17 +657,18 @@ org_repos() { # token
   return "${PIPESTATUS[0]}"
 }
 
-# Whether the repository's main pins its build image: GitHub's 200 for a pin
-# file, 404 for none; any other answer fails the plan rather than drop it.
-pins_build_image() { # token repo
+# Whether the repository's main (or the commit given: a release line's head,
+# looper#282) pins its build image: GitHub's 200 for a pin file, 404 for none;
+# any other answer fails the plan rather than drop it.
+pins_build_image() { # token repo [commit]
   local f code
   for f in tacplus.lock build.lock; do
     code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Accept: application/vnd.github+json' \
-              "$BUILD_GITHUB_API/repos/$BUILD_ORG/$2/contents/$f?ref=main")" || code="${code:-000}"
+              "$BUILD_GITHUB_API/repos/$BUILD_ORG/$2/contents/$f?ref=${3:-main}")" || code="${code:-000}"
     case "$code" in
       200) return 0 ;;
       404) ;;
-      *) verdict fail "cannot tell whether $BUILD_ORG/$2 pins its build image: GitHub answered $code for $f" ;;
+      *) verdict fail "cannot tell whether $BUILD_ORG/$2${3:+ at ${3:0:7}} pins its build image: GitHub answered $code for $f" ;;
     esac
   done
   return 1
@@ -754,14 +755,19 @@ release_field() { # repo branch file key
 # pinned repository's main (BUILD_REPO empty), or branches, each release/X.Y
 # branch of BUILD_REPO or of every pinned repository. A branch is built when it
 # has something new: its commit (main-green's, a release branch's head) not
-# its record's. A main with no main-green yet is no release, said so. Each
+# its record's. A main with no main-green yet is no release, said so. A
+# release line is built by its own pin, not its repository's (looper#282: lines
+# cut before the pin rule, tacplus 2.0 to 2.5, were red 'no pin' on every
+# schedule): a head with no tacplus.lock nor build.lock starts no job, said
+# "unpinned, skipped"; the recap names it and its act files the line's relock
+# (looper-recap). Each
 # one's plan and trigger, as the nightly's, on BUILD_NIGHTLY_TAGS, but in
 # slots of its own, BUILD_RELEASE_SLOTS (looper#281: on 2026-11-28 the first
 # branch release's 17 jobs waited four hours on nightly-slot-0 behind a stale
 # nightly); a release waits on nobody: the lands' builds never wait behind it.
 plan_release_fanout() {
   mkdir -p "$BUILD_OUT"
-  local token list r b br c had scratch="$BUILD_OUT/plan-src" pairs=() skipped=()
+  local token list r b br c had scratch="$BUILD_OUT/plan-src" pairs=() skipped=() unpinned=()
   [[ "$BUILD_RELEASE" == branches || "$BUILD_RELEASE" =~ $RELEASE_BRANCH ]] ||
     verdict fail "BUILD_RELEASE '$BUILD_RELEASE' is not a release branch (main, release/X.Y) or branches"
   [[ -z "${BUILD_SHA:-}${BUILD_TAG:-}" && "${BUILD_NIGHTLY:-}" != true && "${BUILD_VERIFY:-}" != true ]] ||
@@ -790,12 +796,16 @@ plan_release_fanout() {
       if ! c="$(release_head "$scratch" "$r" "$br")"; then skipped+=("$r $br (no $(release_ref "$br" | sed 's:^refs/heads/::'))"); continue; fi
       had="$(release_field "$r" "$br" record commit)"
       if [[ "$had" == "$c" ]]; then skipped+=("$r $br (nothing new: ${c:0:7} is its release)"); continue; fi
+      if [[ "$br" != main ]] && ! pins_build_image "$token" "$r" "$c"; then
+        log "release: $r $br: unpinned, skipped (no build.lock nor tacplus.lock at ${c:0:7}: its relock pins it, looper#282)"
+        unpinned+=("$r $br"); continue
+      fi
       pairs+=("$r $br")
     done
   done
   rm -rf "$scratch"
   write_release_fanout_pipeline "${pairs[@]}" > "$BUILD_OUT/build-gates.yml"
-  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_RELEASE_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none)"
+  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_RELEASE_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none); unpinned, skipped: $( ((${#unpinned[@]})) && printf '%s, ' "${unpinned[@]}" | sed 's/, $//' || echo none)"
 }
 
 write_release_fanout_pipeline() { # "repo branch"...

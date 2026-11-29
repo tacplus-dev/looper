@@ -1418,3 +1418,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   say), `PUT /projects/:id/resource_groups/release-slot-0` with `process_mode=oldest_first` (a token with `api`
   scope, the hub's one-time step per group) sets it: a setting of the project, not of the CI file, as the
   kicker's `newest_first` (#104).
+- **Release jobs still `waiting_for_resource` hours after the slots were freed** (2026-11-29, #282): in the branch
+  release of 2026-11-28 (tacplus-dev/build child pipeline 3126974860), tacplus release/2.2, 2.3 and 2.6, operator 0.1,
+  kernel 0.1 and gateway 0.2 were still `waiting_for_resource` at 00:55Z 11-29, over 4 h after they were unstuck at
+  20:3xZ (#281). That pipeline was written before #281 gave a release its own `release-slot-<n>`, so it may be the old
+  `nightly-slot-0` queue still draining; #282 also takes the five unpinned lines' red jobs out of the slot. The next
+  schedule's pipeline tells: if its jobs wait on `release-slot-<n>` with no job of that group running, read the
+  group's holder (`GET /projects/:id/resource_groups/release-slot-0/current_job` or its `upcoming_jobs`) for the one
+  that never let it go (a trigger whose `strategy: depend` child never ended, say) and file it as a bug.
+- **A line's relock by the scan, opened as a backport pull request** (2026-11-29, #282): the recap's `act` files one
+  relock per supported line with no pin (`release/X.Y has no build.lock: pin it to the line's build image`), which a
+  looper backports. The pin of the line's build image is mechanical for a tacplus project (`tacplus pin` at the line's
+  tacplus release) and could be opened as the backport pull request itself by the scan, as `tacplus pin` is run on
+  main by the relock (#212), leaving the issue only for a line whose build image cannot be told.
