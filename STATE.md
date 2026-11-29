@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by looper (#285).
+Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by looper (#295).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -237,7 +237,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   pass, the hours ready issues waited at it, how often all reports were busy (and running) and the merge backlog, with advice to
   raise or lower it after two nights running, a raise only for waits while all its reports ran, else the pool's item
   `capacity/<pool>` (#92); a scan holds a queued report only in its resource group (#92); the capacity: queue p90, issues waiting for a VM and one more VM's cost
-  a day, for Jody's manual scale-up, #72; the runs and tokens per model and the refused models, #136; every repository whose nightly published no report, and why, an item `nightly/no_report` always over, #220; the release lines and backports, #275: every open backport ready to merge (green, CLEAN, its main issue closed) with its age, oldest first, the lines with unreleased merges and the supported lines' CI, and `looper-recap act` labels a backport ready over 2 days `backport:ready`, files one `bug` per red supported line and dispatches each supported line's `ci.yml` nightly, which needs the looper's app to hold Actions: write; every open issue whose blockers are all closed, with its age and what else holds it, an item when nothing does, #276) and classifies its items against the 7 nights (recurring: advice, ranked by the hours of waiting it
+  a day, for Jody's manual scale-up, #72; the runs and tokens per model and the refused models, #136; every repository whose nightly published no report, and why, an item `nightly/no_report` always over, #220; the release lines and backports, #275: every open backport ready to merge (green, CLEAN, its main issue closed) with its age, oldest first, the lines with unreleased merges and the supported lines' CI, and `looper-recap act` labels a backport ready over 2 days `backport:ready`, files one `bug` per red supported line and dispatches each supported line's `ci.yml` nightly, which needs the looper's app to hold Actions: write; every open issue whose blockers are all closed, with its age and what else holds it, an item when nothing does, #276; the rolling check's lag per repository with a main-green, each merge on main to the check's verdict on it or a later head, an item `check-lag/<repo>` over 30 minutes, #295) and classifies its items against the 7 nights (recurring: advice, ranked by the hours of waiting it
   would remove; transient and once: one line); the model writes the advice as Performance, Operability or Cost
   suggestions with cause, change, gain and numbers (`looper-suggest check` refuses advice without numbers), and the
   looper commits `suggestions/recap/<night>.md` and `.json` with them, for Jody's daily report. Trace propagation
@@ -337,7 +337,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   the reserved machines' mode, a check per repository until all are idle, then exit 0 so the machine sizes to 0,
   `looper-check needed` the orchestrator's question for starting it, as the check's app, `looper-token`'s role
   `check`: `tacplus-check` once configured, else `tacplus-manager`):
-  main's head on the full gates whenever main moved, back to back, green moving `main-green` (a VM's report starts
+  main's head on the full gates whenever main moved since main-green (a head at main-green never built again,
+  its records lost or not, and a build waiting for a slot stopped once main moves on, the newer head checked
+  instead, #295), back to back, green moving `main-green` (a VM's report starts
   its branch there), red the fixed procedure (run again for a flake; red on main-green too reverts and freezes
   nothing; else bisect the merges since main-green, propose the culprit's revert once the failed groups are green on
   the reverted tree, its issue ready again with the failure; else one "fix main" issue), its state
