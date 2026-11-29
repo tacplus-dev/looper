@@ -213,3 +213,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-28 looper issue Branch releases share the nightly's one resource slot: a stuck nightly blocks every release (#281)
 - 2026-11-29 looper issue Branch releases: a release/X.Y line with no pin of its own fails 'no pin' on every schedule (tacplus 2.0-2.5, deploymentproxy 0.2) (#282)
 - 2026-11-29 looper issue Pinned images behind their lines: relock (build.lock: ghcr.io/tacplus-dev/looper:main → ghcr.io/tacplus-dev/looper:main, and 1 more) (#286)
+- 2026-11-29 looper issue roadmap's and fleetbox's looper jobs still run on tacplus-ci's shared runner pool (arm64, autoscale): cloud#113 cannot retire the pools, and cloud's ci stack cannot plan (#274)
