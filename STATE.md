@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-27 by looper (#249).
+Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by looper (#285).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -306,15 +306,22 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-27 by lo
   verdict, the log on the run's checkpoint); red, no verdict or a conflict opens nothing; the issue
   `looper:merge-request` while it is open, freed by the VM's list and the kicker once merged or closed, its next run
   told which; the kicker (while `LOOPER_VM_REPOS` names a VM) starts each open one's build status in the build project,
-  on its merge base and the set main's map gives its diff (`repo-looper --gate-set`), never the report's own; one run
+  on its merge base and the set main's map gives its diff (`repo-looper --gate-set`), never the report's own, with the
+  build project's input `context` `looper/gates` (#285): its status is the merger's context, by the reader app, which
+  the build project refuses to a report's build (`report`), a release, a nightly or a verify run, and `repo-looper`
+  never asks for (a report's `--build` sets `tacplus-dev/build`); once per `LOOPER_BUILD_START` across the kick's passes;
+  the kicker finds them by `looper:merge-request`, which no repository had until #282 (its description, and
+  `looper:hold`'s and `looper:hub-copy`'s, were over GitHub's 100 characters: never created, so on 2026-11-29 four
+  merge requests' issues were not held and none was built); one run
   per issue by a forge claim, `looper/claim-NAME-N`, compare-and-swap, renewed, given up at the end and on SIGTERM (on a
   VM, and for a VM project's fallback report here); `LOOPER_VM_MR=0` in the VM's environment keeps its reports
   queueing with the manager (the hub's switch until the merger, #251); the merger reads its issue from
   `looper/mr-NAME-N` and takes `looper:merge-request` off on a merge or a send-back (left open: its next run is
-  told so); the kicker's status (`tacplus-dev/build`) is not yet the merger's (`looper/gates`, PROPOSALS.md);
+  told so); live once the hub copies `ci/build.gitlab-ci.yml` and both CI files pin a looper image built from #285's
+  merge (PROPOSALS.md, "The merge request's context live");
   `looper-merger pass --repo NAME` (#251, the agentic flow's step 5), a fixed program that reads and writes the forge
-  alone: a merge request with a trusted login's green `looper/gates` status on its head (not yet set by the kicker's
-  build, PROPOSALS.md) merged at once, unbuilt, as one merge commit at that head, while the rolling check's gate (`looper-check gate`,
+  alone: a merge request with a trusted login's green `looper/gates` status on its head (the kicker's build's, #285)
+  merged at once, unbuilt, as one merge commit at that head, while the rolling check's gate (`looper-check gate`,
   #249) is open, asked for each merge, a gate that cannot be asked closed; a conflicting one sent back to its issue
   once per head; an optional shadow compile measured, never required. `looper-vm merger --org ORG` is its machine's
   process (tacplus-dev/cloud#111: no socket, no model): a pass per repository with a merge request, as looper-token's
