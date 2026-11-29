@@ -696,7 +696,8 @@ tool_trivy() { # tree label prefix
   if ((rc != 0)); then tool_error trivy "$1" "$1" "exited $rc: $(tool_cause "$SCAN_OUT/raw/trivy-$2.log")"
   else norm "$SCAN_OUT/norm/trivy-$2.json" "$JQ_TRIVY" "$raw" --arg where "$3"; fi
   # The Dockerfiles' base images (by name: a private one it cannot read is not
-  # analyzed); a CI image's, only Dockerfiles under ci/ building on it, is CI tooling (looper#225).
+  # analyzed); a CI image's, only Dockerfiles under ci/ building on it, is CI tooling (looper#225),
+  # and a builder stage's, which the last stage only copies from (looper#289).
   while read -r ref scope; do
     i=$((i + 1)); raw="$SCAN_OUT/raw/trivy-$2-image-$i.json"; rc=0
     trivy image -q --scanners vuln --format json -o "$raw" "$ref" 2>"$raw.log" || rc=$?
@@ -729,15 +730,20 @@ tool_jars() { # tree label prefix
 }
 
 # The images a tree's Dockerfiles build FROM: by name, not a stage, not
-# scratch; each "<ref> <scope>", tooling when only Dockerfiles under ci/ (CI
-# images) build on it, else shipped (looper#225).
+# scratch; each "<ref> <scope>", shipped when the last stage of a Dockerfile
+# outside ci/ is built on it (FROM it, or FROM a stage built on it), else
+# tooling: a CI image's (a Dockerfile under ci/, looper#225), or a builder
+# stage's, which the image ships nothing of but what a later stage copies
+# from it (looper#289).
 base_images() { # tree
   local f
   while read -r f; do
     awk -v scope="$([[ "${f#"$1"/}" == ci/* ]] && echo tooling || echo shipped)" \
-        'toupper($1) == "FROM" { r = ""; for (i = 2; i <= NF; i++) if ($i !~ /^--/) { r = $i; break }
-           for (j = i + 1; j < NF; j++) if (toupper($j) == "AS") stage[tolower($(j + 1))] = 1
-           if (r != "" && r != "scratch" && r !~ /\$/ && !(tolower(r) in stage)) print r, scope }' "$f"
+        'toupper($1) == "FROM" { n++; r = ""; for (i = 2; i <= NF; i++) if ($i !~ /^--/) { r = $i; break }
+           if (tolower(r) in stage) parent[n] = stage[tolower(r)]; else ref[n] = r
+           for (j = i + 1; j < NF; j++) if (toupper($j) == "AS") stage[tolower($(j + 1))] = n }
+         END { for (k = n; k > 0; k = (k in parent) ? parent[k] : 0) last[k] = 1
+           for (k = 1; k <= n; k++) if ((r = ref[k]) != "" && r != "scratch" && r !~ /\$/) print r, (scope == "shipped" && (k in last)) ? "shipped" : "tooling" }' "$f"
   done < <(find "$1" \( -name .git -o -name node_modules -o -name target \) -prune -o -type f \( -name Dockerfile -o -name '*.Dockerfile' -o -name 'Dockerfile.*' \) -print) |
     LC_ALL=C sort -u | awk '!($1 in s) || $2 == "shipped" { s[$1] = $2 } END { for (r in s) print r, s[r] }' | LC_ALL=C sort
 }

@@ -210,6 +210,21 @@ scan_commit scanbadkey "${VULN[@]}" security-exceptions.yaml "$(exceptions 2099-
 TOOLING=(); for ((i = 0; i < ${#VULN[@]}; i += 2)); do TOOLING+=("ci/tools/${VULN[i]}" "${VULN[i + 1]}"); done
 scan_commit scantooling "${TOOLING[@]}" ci/Dockerfile 'FROM debian:12'
 scan_commit scanshippedimage Dockerfile 'FROM debian:12'
+# A release Dockerfile building its binary in a stage on the build image
+# (looper#289, llmproxy#85): the image ships only what the last stage copies
+# from it, so the build image is tooling and the last stage's base shipped; a
+# stage a later stage is built FROM is shipped with it.
+scan_commit scanbuilder Dockerfile "FROM scratch AS launcher
+ADD --checksum=$DIGEST_A https://example.com/launcher-linux-amd64 /launcher-amd64
+FROM ghcr.io/tacplus-dev/tacplus/build:2.6.14@$DIGEST_A AS build
+RUN cargo build --release --locked
+FROM debian:trixie-slim@$DIGEST_A
+COPY --from=build /src/target/release/llmproxy /usr/local/bin/llmproxy
+COPY --from=launcher /launcher-\${TARGETARCH} /usr/local/bin/launcher" \
+  svc/Dockerfile "FROM alpine:3.24@$DIGEST_A AS base
+FROM base AS app
+FROM app" ci/Dockerfile "FROM debian:12 AS base
+FROM base"
 # Unpinned FROMs (looper#234): a release Dockerfile's builder stage at a tag, a
 # stage by digest, a base through a global ARG's default, a stage of its own;
 # a CI image's and a test's Dockerfiles, never a release's.
@@ -2645,6 +2660,17 @@ jq -e '.[] | select(.id == "CVE-2026-40001") | .scope == "tooling" and .blocking
 if scan BUILD_SHA="${SHA[scanshippedimage]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "a shipped image's finding passed"; fi
 scan_verdict_is "fail: "
 blocking | grep -qxF 'trivy CVE-2026-40001 libkrb5-3@1.20.1-2+deb12u3 (image debian:12: debian:12 (debian 12.11))' || fail "$(blocking)"
+pass
+
+NAME="security: a builder stage only COPY --from'd is tooling, the last stage's base shipped (looper#289)"
+if scan BUILD_SHA="${SHA[scanbuilder]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "the shipped base's finding passed"; fi
+scan_verdict_is "fail: "
+got="$(jq -r '[.[] | select(.id == "CVE-2026-40001") | (.where | capture("[(]image (?<r>[^ ]+): ").r) + " " + .scope + " " + (.blocking | tostring)] | sort | join("\n")' "$OUT/security/findings.json")"
+want="alpine:3.24@$DIGEST_A shipped true
+debian:12 tooling false
+debian:trixie-slim@$DIGEST_A shipped true
+ghcr.io/tacplus-dev/tacplus/build:2.6.14@$DIGEST_A tooling false"
+[[ "$got" == "$want" ]] || fail "$got"
 pass
 
 NAME="security: code the gates generated is scanned too; a build's gitleaks reads the commit's templates, not it, a nightly's reads it (looper#207)"
