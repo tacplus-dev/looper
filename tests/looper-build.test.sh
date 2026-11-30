@@ -3789,6 +3789,29 @@ for e in CI_COMMIT_REF_PROTECTED=false "CI_COMMIT_REF_NAME=demo/v1.2.3 CI_COMMIT
 done
 pass
 
+NAME="publish: a branch release of a repository with no Dockerfile publishes no image, green, said so, and no SBOM; a tag's release of one is red (looper#302)"
+# ${SHA[pass]} has no Dockerfile (tacplus, the compiler, has none); ${SHA[release]}'s, above, publishes as it did.
+build "${RBP[@]}" "${BK[@]}" BUILD_SHA="${SHA[pass]}" -- publish 2>"$TMP/err" || fail "publish failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+[[ "$(cat "$OUT/image")" == "none: no Dockerfile" && ! -e "$OUT/image.tar" ]] || fail "image '$(cat "$OUT/image")': $(ls "$OUT")"
+grep -qF "publish: demo has no Dockerfile at ${SHA[pass]}: no image to publish" "$TMP/err" || fail "publish does not say so: $(cat "$TMP/err")"
+! grep -q "^buildctl .* build " "$TMP/buildctl.log" && [[ ! -s "$TMP/gcloud.log" ]] || fail "built or federated: $(cat "$TMP/buildctl.log" "$TMP/gcloud.log")"
+NP="$OUT"   # the publish job's artifacts, as the sbom job gets them
+build BUILD_RELEASE=main BUILD_SHA="${SHA[pass]}" CI_API_V4_URL=https://gitlab.example/api/v4 CI_PROJECT_ID=42 BUILD_OUT="$NP" -- sbom 2>"$TMP/err" ||
+  fail "sbom failed: $(cat "$TMP/err")"
+grep -q "sbom: publish published no image" "$TMP/err" || fail "sbom does not say so: $(cat "$TMP/err")"
+[[ ! -s "$TMP/syft.log" ]] && ! grep -q '^package-put' "$TMP/api.log" || fail "an SBOM of no image: $(cat "$TMP/syft.log" "$TMP/api.log")"
+[[ "$(cat "$NP/image")" == "none: no Dockerfile" ]] || fail "the sbom job's image artifact: $(cat "$NP/image")"
+# A tag's release is its image: none is red, as before; its SBOM too.
+bare="$SRV/repos/github.com/tacplus-dev/demo.git"; git -C "$bare" tag -a v0.9.0 -m v0.9.0 "${SHA[pass]}"
+if build BUILD_SHA="${SHA[pass]}" BUILD_TAG=v0.9.0 CI_COMMIT_TAG=demo/v0.9.0 CI_COMMIT_REF_NAME=demo/v0.9.0 "${BK[@]}" -- publish 2>"$TMP/err"; then
+  fail "a tag's release published no image, green"
+fi
+verdict_is "fail: demo has no Dockerfile at ${SHA[pass]}: nothing to publish"
+git -C "$bare" tag -d v0.9.0 >/dev/null
+if build BUILD_SHA="${SHA[pass]}" BUILD_TAG=v0.9.0 BUILD_OUT="$NP" -- sbom 2>"$TMP/err"; then fail "a tag's SBOM of no image passed"; fi
+OUT="$NP" verdict_is "fail: no image.tar"
+pass
+
 # release-report's inputs from its plan (looper#262): the tacplus a release is built with.
 PIN="us-docker.pkg.dev/tags-example/tacplus/build:2.6.1@$DIGEST_A"
 RT=("${RB[@]}" BUILD_TACPLUS_COMMIT="$TPC" BUILD_PIN_IMAGE="$PIN")
@@ -3809,6 +3832,24 @@ grep -q "^status Bearer $READ_TOKEN ${SHA[release]} {\"state\":\"success\",\"con
 grep -qxF 'token {"permissions":{"statuses":"write","contents":"read","metadata":"read"},"repositories":["demo"]}' "$TMP/api.log" ||
   fail "the token is not the repository's statuses and read: $(grep '^token' "$TMP/api.log")"
 cmp -s "$r" "$A/release/record" || fail "the record is not the job's artifact"
+pass
+
+NAME="release-report: a branch release with no image (no Dockerfile) is green: its record moves, with no image line, and its status says so (looper#302)"
+rm -rf "$TMP/pkg" "$TMP/put"; H="$TMP/rr-h"; mkdir -p "$H"; echo "none: no Dockerfile" > "$H/image"
+build "${RT[@]}" BUILD_SHA="${SHA[pass]}" BUILD_OUT="$H" -- release-report 2>"$TMP/err" || fail "release-report failed: $(cat "$TMP/err")"
+r="$TMP/put/release-demo/main/record"
+[[ "$(cut -d' ' -f1 "$r" 2>/dev/null | paste -sd' ')" == "repo branch commit tacplus run at" ]] || fail "not a record with no image: $(cat "$r" 2>&1)"
+grep -qxF "commit ${SHA[pass]}" "$r" && grep -qxF "tacplus $TPC $PIN" "$r" || fail "$(cat "$r")"
+[[ ! -e "$TMP/put/release-demo/main/red" ]] || fail "a red record of a green release"
+grep -qF "\"state\":\"success\",\"context\":\"tacplus-dev/release/main\",\"description\":\"released: demo:main-${SHA[pass]:0:12}, no image (no Dockerfile)\"" "$TMP/api.log" ||
+  fail "not the release's green status saying no image: $(grep '^status' "$TMP/api.log")"
+grep -qF "released demo main: no image (no Dockerfile at ${SHA[pass]})" "$TMP/err" || fail "$(cat "$TMP/err")"
+# Its tacplus that cannot be told is red, as an image's is.
+rm -rf "$TMP/put"
+if build "${RB[@]}" BUILD_SHA="${SHA[pass]}" BUILD_OUT="$H" -- release-report 2>"$TMP/err"; then fail "released with no tacplus"; fi
+[[ ! -e "$TMP/put/release-demo/main/record" ]] && grep -q "^why the tacplus demo is built with cannot be told" "$TMP/put/release-demo/main/red" ||
+  fail "$(cat "$TMP/put/release-demo/main/red" 2>&1)"
+rm -rf "$TMP/pkg" "$TMP/put"
 pass
 
 NAME="release-report: an older build never takes a newer release's place; a newer one does"

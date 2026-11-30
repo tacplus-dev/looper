@@ -1441,7 +1441,13 @@ release (`vX.Y.Z`) goes through `GCP_WIF_PROVIDER` to the build project's `BUILD
 project that held it is being deleted, tacplus-dev/cloud#15): a tag's release with none is refused in its plan and its
 publish, and where tags publish (the path `tacplus.lock`s' `build_image` pins) is tacplus-dev/tacplus#223's to move.
 
-- **green** (the SBOM job left the image by digest): the release's **record**, the build project's generic package
+A branch release of a commit with **no root `Dockerfile`** (looper#302: tacplus, the compiler, publishes its images
+through its own workflow and has none) publishes **no image**: its publish job passes, saying `publish: <repo> has no
+Dockerfile at <commit>: no image to publish`, and leaves the `image` artifact `none: no Dockerfile`; its SBOM job makes
+no SBOM, said so. Its gates, security checks and formal verification are its release. A tag's release (`vX.Y.Z`) is its
+image: one with no `Dockerfile` is red, as before (`<repo> has no Dockerfile at <commit>: nothing to publish`).
+
+- **green** (the SBOM job left the image by digest, or `none: no Dockerfile`): the release's **record**, the build project's generic package
   `release-<repo>`, version `main` or `release-X.Y`, file `record` (`repo`, `branch`, `commit`, `image` by digest,
   `tacplus <commit> <build image by digest>`, `run`, `at`), moves to this commit when the commit it names is this one
   or an ancestor of it; **an older build never moves it back**, whichever finishes last (one whose ancestry cannot be
@@ -1461,7 +1467,8 @@ publish, and where tags publish (the path `tacplus.lock`s' `build_image` pins) i
   which main's `release-report` alone declares, and unset before a repository's code too. None set, or a trigger
   GitLab refuses, is logged (`seatrials not started: ...; it rolls at its daily schedule`) and never fails the
   release. The release's own commit status, context `tacplus-dev/release/<branch>`, is green
-  (`released: <repo>:<version>@sha256:...`, or `green, not released: the release of main is <newer>, newer`): a release
+  (`released: <repo>:<version>@sha256:...`; `released: <repo>:<version>, no image (no Dockerfile)` for a release with no
+  image, whose record has no `image` line; or `green, not released: the release of main is <newer>, newer`): a release
   branch has a green status of its own, apart from a land's `tacplus-dev/build`.
 - **red** (a job failed, or the plan did: its verdict's reason): nothing is published, the record stays, a **red
   record** (`red`: `repo`, `branch`, `commit`, `why`, `run`, `at`) and the status red. The build holds no credential

@@ -324,6 +324,8 @@ check_release_registry() {
 
 # A release: a tag's (vX.Y.Z) or a branch's (looper#252).
 is_release() { [[ -n "${BUILD_TAG:-}" || -n "${BUILD_RELEASE:-}" ]]; }
+# What publish leaves as its image when a branch release has none (looper#302).
+NO_IMAGE="none: no Dockerfile"
 # A branch's name as a tag and a package version have it: main, release-1.2.
 release_slug() { echo "${1//\//-}"; } # branch
 # What a release publishes as: X.Y.Z, or <branch>-<commit, 12 hex> (main-0123456789ab).
@@ -1187,7 +1189,7 @@ EOF
 
 # A branch release's verdict (looper#252), after every other job of its
 # pipeline (.post, whatever they did): green when the SBOM job, the last of
-# them, passed and so left the image published; else red. One at a time per
+# them, passed and so left the image published (or none, looper#302); else red. One at a time per
 # branch (its resource group), so two releases of one branch never both read
 # the record before either writes it. It has no source (GIT_STRATEGY none):
 # the tacplus the release is built with, the plan's (looper#262). Main's
@@ -2010,7 +2012,14 @@ cmd_publish() {
   local src="$BUILD_OUT/publish-src" tmp name built pushed existing
   fetch_commit "$src"
   check_release "$src"
-  [[ -f "$src/Dockerfile" ]] || verdict fail "$BUILD_REPO has no Dockerfile at $BUILD_SHA: nothing to publish"
+  # A branch release of a repository with no image (tacplus, the compiler:
+  # looper#302) publishes none, green: its gates, checks and verification are
+  # its release. A tag's release is its image.
+  if [[ ! -f "$src/Dockerfile" ]]; then
+    [[ -z "${BUILD_TAG:-}" ]] || verdict fail "$BUILD_REPO has no Dockerfile at $BUILD_SHA: nothing to publish"
+    rm -f "$BUILD_OUT/image.tar"; echo "$NO_IMAGE" > "$BUILD_OUT/image"
+    log "publish: $BUILD_REPO has no Dockerfile at $BUILD_SHA: no image to publish"; return 0
+  fi
   # The checkout as the gates built it (looper#287): what the Dockerfile COPYs.
   if [[ -d "$BUILD_OUT/context" ]]; then
     cp -a "$BUILD_OUT/context/." "$src/"
@@ -2063,6 +2072,9 @@ cmd_sbom() {
   refuse_write_credentials
   check_inputs
   is_release || verdict fail "an SBOM is a release's (BUILD_TAG vX.Y.Z, or BUILD_RELEASE a branch)"
+  if [[ -z "${BUILD_TAG:-}" && "$(head -n 1 "$BUILD_OUT/image" 2>/dev/null)" == "$NO_IMAGE" ]]; then
+    log "sbom: publish published no image (no Dockerfile at $BUILD_SHA): no SBOM"; return 0
+  fi
   [[ -s "$BUILD_OUT/image.tar" ]] || verdict fail "no image.tar: the publish job kept no image archive"
   release_sbom "$BUILD_OUT/image.tar"
 }
@@ -2089,7 +2101,8 @@ release_sbom() { # oci-archive
 
 # A branch release's verdict (looper#252), the last job of its pipeline, or
 # its plan's when the plan failed: green when publish and the SBOM left the
-# image (BUILD_OUT/image, by digest), else red. Green, its record (release_url)
+# image (BUILD_OUT/image, by digest), or said there is none (NO_IMAGE: no
+# Dockerfile, looper#302; its record has no image line), else red. Green, its record (release_url)
 # moves to this commit when the one it names is this commit or an ancestor of
 # it: an older build never moves it back, whichever finishes last, so a
 # deployment that rolls to the record never deploys it after a newer one; the
@@ -2104,25 +2117,27 @@ cmd_release_report() {
   [[ -n "${BUILD_SHA:-}" ]] || { log "release-report: no commit of $BUILD_RELEASE was resolved (the plan said why): nothing to record"; return 0; }
   check_inputs
   : "${CI_JOB_TOKEN:?no job token: the record is published with it}" "${CI_API_V4_URL:?}" "${CI_PROJECT_ID:?}"
-  local d="$BUILD_OUT/release" image="" why text v old token now
+  local d="$BUILD_OUT/release" image="" none="" why text v old token now released
   mkdir -p "$d"; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   image="$(head -n 1 "$BUILD_OUT/image" 2>/dev/null || true)"
-  [[ "$image" =~ ^[^@[:space:]]+:$(release_version)@sha256:[0-9a-f]{64}$ ]] || image=""
+  # A repository with no Dockerfile (looper#302): publish passed, no image.
+  if [[ "$image" == "$NO_IMAGE" ]]; then none=1; image=""
+  elif ! [[ "$image" =~ ^[^@[:space:]]+:$(release_version)@sha256:[0-9a-f]{64}$ ]]; then image=""; fi
   # The tacplus it was built with (looper#262), the plan's: a tacplus
   # project's commit and the build image by digest; a build.lock's none.
   local tp="" bad=""
   if [[ "${BUILD_TACPLUS_COMMIT:-}" =~ ^[0-9a-f]{40}$ && "${BUILD_PIN_IMAGE:-}" =~ $PIN_IMAGE ]]; then
     tp="tacplus $BUILD_TACPLUS_COMMIT $BUILD_PIN_IMAGE"
   elif [[ "${BUILD_TACPLUS_COMMIT:-}" != none ]]; then
-    bad="the tacplus $BUILD_REPO is built with cannot be told (BUILD_TACPLUS_COMMIT '${BUILD_TACPLUS_COMMIT:-}', BUILD_PIN_IMAGE '${BUILD_PIN_IMAGE:-}'): ${image:-its image} is published, not released"
+    bad="the tacplus $BUILD_REPO is built with cannot be told (BUILD_TACPLUS_COMMIT '${BUILD_TACPLUS_COMMIT:-}', BUILD_PIN_IMAGE '${BUILD_PIN_IMAGE:-}'): ${image:-its image} is ${none:+not }published, not released"
   fi
   token="$(reader_token '"statuses":"write","contents":"read","metadata":"read"' "$BUILD_REPO")" ||
     verdict fail "no token for the release's commit status (the tacplus-reader app)"
-  if [[ -z "$image" || -n "$bad" ]]; then
+  if [[ ( -z "$image" && -z "$none" ) || -n "$bad" ]]; then
     v="$(head -n 1 "$BUILD_OUT/build-verdict" 2>/dev/null || true)"
     # With no reason of its own (a later job failed), the status keeps the one
     # its gates' or security checks' job set on this pipeline (cmd_status).
-    if [[ -n "$image" ]]; then why="$bad"; text="release: $why"
+    if [[ -n "$image$none" ]]; then why="$bad"; text="release: $why"
     elif [[ "$v" == fail:* ]]; then why="${v#fail: }"; text="release: $why"
     else why="a job of the release failed (its gates, security checks, formal verification, publish or SBOM: the run and the commit status tacplus-dev/release/$BUILD_RELEASE say which); nothing was published"; text="the build failed"; fi
     { printf 'repo %s\nbranch %s\ncommit %s\nwhy %s\nrun %s\nat %s\n' "$BUILD_REPO" "$BUILD_RELEASE" "$BUILD_SHA" "$why" "${BUILD_STATUS_URL:-${CI_PIPELINE_URL:-}}" "$now"; } > "$d/red"
@@ -2140,14 +2155,17 @@ cmd_release_report() {
       log "release-report: the commit status was not set"
     return 0
   fi
-  { printf 'repo %s\nbranch %s\ncommit %s\nimage %s\n' "$BUILD_REPO" "$BUILD_RELEASE" "$BUILD_SHA" "$image"
+  # No image, no image line: nothing to deploy.
+  { printf 'repo %s\nbranch %s\ncommit %s\n' "$BUILD_REPO" "$BUILD_RELEASE" "$BUILD_SHA"
+    [[ -z "$image" ]] || printf 'image %s\n' "$image"
     [[ -z "$tp" ]] || printf '%s\n' "$tp"
     printf 'run %s\nat %s\n' "${BUILD_STATUS_URL:-${CI_PIPELINE_URL:-}}" "$now"; } > "$d/record"
   cat "$d/record" >&2
   curl -fsS -o /dev/null -H "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$d/record" "$(release_url "$BUILD_REPO" "$BUILD_RELEASE" record)" ||
-    verdict fail "the package registry refused the release's record: $image is published, not released"
-  BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" "$SELF" status success "released: ${image##*/}" || log "release-report: the commit status was not set"
-  log "release-report: released $BUILD_REPO $BUILD_RELEASE: $image, as release-$BUILD_REPO/$(release_slug "$BUILD_RELEASE")/record"
+    verdict fail "the package registry refused the release's record: ${image:+$image is published, }not released"
+  if [[ -n "$image" ]]; then released="${image##*/}"; else released="$BUILD_REPO:$(release_version), no image (no Dockerfile)"; fi
+  BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" "$SELF" status success "released: $released" || log "release-report: the commit status was not set"
+  log "release-report: released $BUILD_REPO $BUILD_RELEASE: ${image:-no image (no Dockerfile at $BUILD_SHA)}, as release-$BUILD_REPO/$(release_slug "$BUILD_RELEASE")/record"
   [[ "$BUILD_RELEASE" != main ]] || seatrials_trigger
 }
 
