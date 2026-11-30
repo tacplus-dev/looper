@@ -5764,6 +5764,7 @@ docs:
   paths: ["*.md", docs/**, /LICENSE]
 images:
   run: "echo images >> \"$FIX/ran\""
+  docker: true
   paths:
     - images/
     - 'build/Dockerfile.?'
@@ -5837,6 +5838,17 @@ echo 'echo more >> README.md' > "$FIX/claude.sh"
 land_map
 run
 has "$(cat "$FIX/land-4")" "nothing landed: gates.yaml cannot be read: line 4: not a gate set"
+main_unchanged
+pass
+
+# A set's docker: is true or false (looper#290): a build gives its gates a container runtime by it.
+scenario gates-map-docker
+printf 'full:\n  run: true\ndocs:\n  run: true\n  docker: yes\n  paths: ["*.md"]\n' > "$FIX/seed/gates.yaml"
+git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "a bad docker:" && git -C "$FIX/seed" push -q origin main
+echo 'echo more >> README.md' > "$FIX/claude.sh"
+land_map
+run
+has "$(cat "$FIX/land-4")" "nothing landed: gates.yaml cannot be read: docs: docker: 'yes' is not true or false"
 main_unchanged
 pass
 

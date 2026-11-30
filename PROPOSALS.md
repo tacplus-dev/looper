@@ -1243,6 +1243,25 @@ the looper then marks it `promoted` or `declined` here with the date.
   main's commits, and how many days, it is behind main's attested image, past a threshold (a week, say). It could
   also trivy-scan the pinned image under the image build's policy, so a stale pin is a finding instead of a scanner's
   chance discovery. The same holds for `ci/`'s pins.
+- **A build job's dockerd, checked in the cluster** (2026-11-29, #290): a gate set with `docker: true` gets a
+  privileged `docker:dind` service in its gates job, on `BUILD_DIND_TAGS` (`arm64, build-dind`), tested here with a
+  stub docker only. Unchecked until tacplus-dev/cluster's runner of that tag exists and tacplus's `images` set
+  declares the key (the halves filed from #290): whether that runner's services share the job's build directory
+  (`just images` runs `docker run -v "$PWD:/src:ro"`, a path of the job's container that dind must see at the same
+  path), and whether the service's resources (the `docker build` of tacplus's base and build images runs in dind,
+  not in the gates container) are sized for it. Until then such a build pends on that tag, and the manager's
+  "no runner" (`LOOPER_BUILD_START`) leaves its land queued.
+- **The dind runner's priority** (2026-11-29, #290): every gates job with `docker: true` runs on the one
+  `build-dind` runner, a land's, a report's and a nightly's alike, so a report build's images gates are not
+  preemptible by a land's as `build-report`'s are (#209). A `build-dind-report` entry (BUILD_DIND_REPORT_TAGS) would
+  restore it, if image sets come to fill the pool.
+- **`BUILD_DOCKER_TAGS` names a pool that is gone** (2026-11-29, #290): `build-docker` was the VM build pool's tag
+  (tacplus-dev/cloud#70), and tacplus-dev/cloud#11 (closed 2026-11-27) removed every VM outside GKE; no in-cluster
+  runner holds it (tacplus-dev/cluster's gitlab-runner/runners). So a release's publish while `BUILD_BUILDER_IMAGE`
+  is empty has no runner. #172's builder image, or publish on `BUILD_DIND_TAGS` with the same dind service, would
+  give it one.
+- **A looper VM's local build could spare the sidecar** (2026-11-29, #290): #267 starts a dockerd for every local
+  build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
 ## Promoted / declined
 - **Retire looper-docker, its broker and the host socket's path** (2026-11-03, #71): done in #73 (2026-11-26): `looper-docker`, `looper-docker-broker`, their

@@ -90,6 +90,18 @@ BUILD_SCAN_IMAGE="${BUILD_SCAN_IMAGE:-${CI_JOB_IMAGE:-ghcr.io/tacplus-dev/looper
 # BUILD_DOCKER_TAGS, the runners that still mount the Docker socket.
 BUILD_BUILDER_IMAGE="${BUILD_BUILDER_IMAGE:-}"
 BUILD_DOCKER_TAGS="${BUILD_DOCKER_TAGS:-$BUILD_RUNNER_TAGS}"
+# A gate set whose run needs a container runtime (gates.yaml's docker: true,
+# looper#290: tacplus's images set, docker build and docker run) gets one in
+# its gates job: a docker:dind service, by digest, its dockerd on the pod's
+# loopback alone (no TLS: no other pod reaches it) as the gates' DOCKER_HOST,
+# answering within BUILD_DIND_WAIT seconds or the gates are red. The service is
+# privileged, which the build runner's pods never are: such a gates job runs on
+# BUILD_DIND_TAGS, a runner that allows it (tacplus-dev/cluster), whichever
+# build it is; the rest of the build stays on its own tags.
+BUILD_DIND_IMAGE="${BUILD_DIND_IMAGE:-docker:29.10.1-dind@sha256:fbbc96e0af32cdc190aff92ba97a1281a115351a723afe21af78879cc55126b0}"
+BUILD_DIND_TAGS="${BUILD_DIND_TAGS:-$BUILD_RUNNER_TAGS}"
+BUILD_DIND_WAIT="${BUILD_DIND_WAIT:-120}"
+DIND_HOST="tcp://127.0.0.1:2375"
 # A nightly's jobs (looper#185), the fan-out's and each repository's: a nightly
 # waits on nobody, a land's build waits on a run and blocks a queue, so the
 # nightly never takes every build slot. It runs on BUILD_NIGHTLY_TAGS (a
@@ -179,7 +191,9 @@ record's verified commit, its result and run, which the plan reads), BUILD_GATES
 (the commit's gates.yaml sets to run, joined by +; empty: its full, else just gates) and BUILD_BASE (their
 LOOPER_GATES_BASE, a full hash), BUILD_CONTEXT (a merge request's build, the kicker's: looper/gates, the merger's
 status, set instead of tacplus-dev/build; no report's, release's, nightly's or verify run's, looper#285), BUILD_BUILDER_IMAGE (the build image a release's publish runs in, with
-rootless BuildKit; empty: the looper image, host Docker, on BUILD_DOCKER_TAGS), BUILD_WAIT (the requester's wait, in seconds: a gates job whose pipeline
+rootless BuildKit; empty: the looper image, host Docker, on BUILD_DOCKER_TAGS), BUILD_DIND_IMAGE, BUILD_DIND_TAGS
+and BUILD_DIND_WAIT (a gate set with docker: true: its gates job's docker:dind service by digest, the tags of the
+runner that allows it, default the build runner's, and the seconds its dockerd has to answer, default 120), BUILD_WAIT (the requester's wait, in seconds: a gates job whose pipeline
 is older runs no gates, and gates running longer are stopped, red), BUILD_GATES_IDLE (gates silent this many seconds are stopped, red; default 3600),
 BUILD_GATES_REQUESTS_<repo> (the gates job's "<cpu> <memory> <cpu limit> <memory limit>"; unset, the runner's
 defaults), BUILD_SCAN_REQUESTS_<repo> (a build's security job's, in the same form; unset,
@@ -252,6 +266,9 @@ check_inputs() {
   [[ "${BUILD_WAIT:-}" =~ ^[0-9]*$ ]] || verdict fail "BUILD_WAIT '$BUILD_WAIT' is not a number of seconds"
   [[ "$BUILD_GATES_IDLE" =~ ^[0-9]{1,9}$ ]] && ((10#$BUILD_GATES_IDLE >= 1)) ||
     verdict fail "BUILD_GATES_IDLE '$BUILD_GATES_IDLE' is not a number of seconds (1 or more)"
+  [[ "${BUILD_GATES_DOCKER:-}" =~ ^(true|false)?$ ]] || verdict fail "BUILD_GATES_DOCKER '$BUILD_GATES_DOCKER' is not true or false"
+  [[ "$BUILD_DIND_WAIT" =~ ^[0-9]{1,9}$ ]] && ((10#$BUILD_DIND_WAIT >= 1)) ||
+    verdict fail "BUILD_DIND_WAIT '$BUILD_DIND_WAIT' is not a number of seconds (1 or more)"
   [[ "${BUILD_REPORT:-}" =~ ^(true|false)?$ ]] || verdict fail "BUILD_REPORT '$BUILD_REPORT' is not true or false"
   if [[ "${BUILD_REPORT:-}" == true ]]; then
     [[ -z "${BUILD_TAG:-}" && "${BUILD_NIGHTLY:-}" != true && "${BUILD_VERIFY:-}" != true ]] ||
@@ -581,6 +598,15 @@ cmd_plan() {
       log "release: $BUILD_REPO is built with tacplus $version, ${BUILD_TACPLUS_COMMIT:0:12}, in $image"
     fi
   fi
+  # The sets that need a container runtime (looper#290), from the commit's own map.
+  BUILD_GATES_DOCKER=""; local docker=""
+  if [[ "${BUILD_VERIFY:-}" != true && -f "$src/gates.yaml" ]]; then
+    docker="$(gate_docker "$src/gates.yaml" "${BUILD_GATES:-full}")"
+    if [[ -n "$docker" ]]; then
+      [[ "$BUILD_DIND_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || verdict fail "BUILD_DIND_IMAGE '$BUILD_DIND_IMAGE' must name the image by digest"
+      BUILD_GATES_DOCKER=true
+    fi
+  fi
   rm -rf "$src"
   write_gates_pipeline "$image" > "$BUILD_OUT/build-gates.yml"
   if [[ "${BUILD_VERIFY:-}" == true ]]; then
@@ -588,6 +614,8 @@ cmd_plan() {
   else
     log "plan: $BUILD_REPO $BUILD_SHA${BUILD_TAG:+ ($BUILD_TAG)}${BUILD_RELEASE:+ (a release of $BUILD_RELEASE, as $(release_version))} gates in $image, security checks ($(scan_kind)) in $BUILD_SCAN_IMAGE$(! is_release || echo ", the formal verification")"
   fi
+  [[ "$BUILD_GATES_DOCKER" != true ]] ||
+    log "plan: the gates ${BUILD_GATES:-full} need a container runtime (gates.yaml: ${docker// /, }, docker: true): a docker:dind service ($BUILD_DIND_IMAGE, privileged) as their DOCKER_HOST, on $BUILD_DIND_TAGS"
   ! report_slotted ||
     log "plan: $(if [[ "${BUILD_NIGHTLY:-}" == true ]]; then echo "a nightly"; else echo "a report's build"; fi): its gates in $(report_slot), $(report_slots) report builds at a time$(report_bound), its jobs on $BUILD_RUNNER_TAGS; a land's build holds no slot"
   if is_release && [[ -n "$BUILD_BUILDER_IMAGE" ]]; then
@@ -959,10 +987,25 @@ gates_jobs() { # image
   # and so does a nightly's (looper#209).
   local slot=""; ! report_slotted || slot="
   resource_group: $(report_slot)"
+  # A set that needs a container runtime (looper#290): the dockerd of a
+  # docker:dind service, on a runner that allows a privileged one.
+  local tags="$BUILD_RUNNER_TAGS" dind="" docker=""
+  if [[ "${BUILD_GATES_DOCKER:-}" == true ]]; then
+    tags="$BUILD_DIND_TAGS"
+    dind="
+  services:
+    - name: \"$BUILD_DIND_IMAGE\"
+      alias: docker
+      command: [\"--host=$DIND_HOST\", \"--tls=false\"]"
+    docker="
+    BUILD_GATES_DOCKER: \"true\"
+    DOCKER_HOST: \"$DIND_HOST\"
+    DOCKER_TLS_CERTDIR: \"\""
+  fi
   cat <<EOF
 gates:
   image: "$1"
-  tags: [$BUILD_RUNNER_TAGS]$slot
+  tags: [$tags]$slot$dind
   timeout: 11h
   variables:
     GIT_STRATEGY: none
@@ -974,7 +1017,7 @@ gates:
     BUILD_GATES: "${BUILD_GATES:-}"
     BUILD_BASE: "${BUILD_BASE:-}"
     BUILD_CONTEXT: "${BUILD_CONTEXT:-}"
-    BUILD_WAIT: "$([[ -n "${BUILD_TAG:-}" || "${BUILD_NIGHTLY:-}" == true ]] || echo "${BUILD_WAIT:-}")"
+    BUILD_WAIT: "$([[ -n "${BUILD_TAG:-}" || "${BUILD_NIGHTLY:-}" == true ]] || echo "${BUILD_WAIT:-}")"$docker
 EOF
   gates_requests
   embedded_script gates
@@ -1296,6 +1339,7 @@ cmd_gates() {
   local src="$BUILD_OUT/src"
   fetch_commit "$src"
   refuse_push_credential "$src"
+  [[ "${BUILD_GATES_DOCKER:-}" != true ]] || dind_ready
   gates_of "$src" fetch
   built "$src"
   generated "$src"
@@ -1334,6 +1378,20 @@ gates_of() { # src [fetch]
   [[ -z "$changed" ]] || verdict fail "the build changed tracked files: $(echo "$changed" | head -20 | tr '\n' ' ')"
   [[ "$(git -C "$src" rev-parse HEAD)" == "$BUILD_SHA" ]] || verdict fail "the build moved HEAD off $BUILD_SHA"
   ((rc == 0)) || verdict fail "$what exited $rc: $(log_tail "$BUILD_OUT/gates.log")"
+}
+
+# The gates' container runtime (looper#290): the dockerd of the job's
+# docker:dind service, at DOCKER_HOST, answering within BUILD_DIND_WAIT
+# seconds; else red before any gate runs, rather than at a gate's first docker.
+dind_ready() {
+  local t0 what="the docker:dind service, DOCKER_HOST ${DOCKER_HOST:-unset}"
+  command -v docker >/dev/null || verdict fail "the gates ${BUILD_GATES:-full} need a container runtime (gates.yaml: docker: true) and the build image has no docker"
+  t0="$(date +%s)"
+  until docker version >/dev/null 2>&1; do
+    (( $(date +%s) - t0 < 10#$BUILD_DIND_WAIT )) || verdict fail "its container runtime ($what) did not answer within $(span "$((10#$BUILD_DIND_WAIT))")"
+    sleep 1
+  done
+  log "gates: their container runtime answers ($what)"
 }
 
 # A looper VM's local build (looper#238; looper-vm build): the gates of a
@@ -1390,6 +1448,19 @@ gate_run() { # gates.yaml sets
     cmd+="${cmd:+ && }( $r )"
   done
   echo "$cmd"
+}
+
+# The gate sets named (a+b) whose docker: is true in a gate map (looper#290),
+# space-separated: their run needs a container runtime. None, nothing.
+gate_docker() { # gates.yaml sets
+  local s out=()
+  for s in ${2//+/ }; do
+    awk -v want="$s" '
+      /^[A-Za-z0-9_-]+:[ \t]*$/ { set = $0; sub(/:.*/, "", set); next }
+      set == want && /^[ \t]+docker:[ \t]*true[ \t]*$/ { found = 1; exit }
+      END { exit !found }' "$1" && out+=("$s")
+  done
+  echo "${out[*]}"
 }
 
 # A top-level scalar of a YAML file, unquoted, without its comment.

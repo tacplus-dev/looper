@@ -804,7 +804,9 @@ land_gates() {
 # The gate map (looper#48): a repository's gates.yaml names its gate sets, each
 # the command it runs, its expected minutes, the memory in GB it needs
 # (looper#74; read, and sized a report's containers until looper#73 took the
-# model's container runtime away) and the paths that call for it:
+# model's container runtime away), whether its run needs a container runtime
+# (docker: true, looper#290: a build gives its gates job one, looper-build) and
+# the paths that call for it:
 #
 #   full:                      # required: the full gates
 #     run: just gates
@@ -814,6 +816,11 @@ land_gates() {
 #     run: just docs
 #     minutes: 5
 #     paths: ["*.md", "docs/**"]
+#   images:
+#     run: just images
+#     minutes: 60
+#     docker: true
+#     paths: [images/]
 #
 # A pattern without a slash matches a file's name at any depth, one with a
 # slash (a leading one too: /LICENSE) the path from the root; `*` and `?` stay
@@ -859,7 +866,7 @@ read_sets() { # file: GM_SETS, GM_RUN, GM_MIN, GM_MEM, GM_PATHS
     /^[ \t]*(#.*)?$/ { next }
     /^[A-Za-z0-9_-]+:[ \t]*$/ { set = $0; sub(/:.*/, "", set); list = 0; if (seen[set]++) bad("gate set " set " twice"); print set "\tset\t"; next }
     /^[ \t]+- / { if (!list) bad("a list item outside paths:"); v = $0; sub(/^[ \t]+- /, "", v); print set "\tpath\t" unq(v); next }
-    /^[ \t]+(run|minutes|memory|paths):/ {
+    /^[ \t]+(run|minutes|memory|docker|paths):/ {
       if (set == "") bad("a key outside a gate set")
       k = $0; sub(/^[ \t]+/, "", k); v = k; sub(/:.*/, "", k); sub(/^[a-z]+:/, "", v); sub(/^[ \t]+/, "", v); list = 0
       if (k != "paths") { print set "\t" k "\t" unq(v); next }
@@ -869,7 +876,7 @@ read_sets() { # file: GM_SETS, GM_RUN, GM_MIN, GM_MEM, GM_PATHS
       for (i = 1; i <= n; i++) if (unq(items[i]) != "") print set "\tpath\t" unq(items[i])
       next
     }
-    { bad("not a gate set, run:, minutes:, memory: or paths: " $0) }' "$1")" || return 1
+    { bad("not a gate set, run:, minutes:, memory:, docker: or paths: " $0) }' "$1")" || return 1
   while IFS=$'\t' read -r s k v; do
     [[ -n "$s" ]] || continue
     case "$k" in
@@ -877,6 +884,7 @@ read_sets() { # file: GM_SETS, GM_RUN, GM_MIN, GM_MEM, GM_PATHS
       run) GM_RUN[$s]="$v" ;;
       minutes) [[ "$v" =~ ^[0-9]+$ ]] || { echo "$s: minutes: '$v' is not a whole number" >&2; return 1; }; GM_MIN[$s]="$v" ;;
       memory) [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "$s: memory: '$v' is not a number of GB" >&2; return 1; }; GM_MEM[$s]="$v" ;;
+      docker) [[ "$v" =~ ^(true|false)$ ]] || { echo "$s: docker: '$v' is not true or false" >&2; return 1; } ;;
       path) GM_PATHS[$s]+="$v"$'\n' ;;
     esac
   done <<<"$rows"

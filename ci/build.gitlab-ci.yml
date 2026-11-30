@@ -259,6 +259,13 @@ variables:
   # lacks.
   BUILD_BUILDER_IMAGE: ""
   BUILD_DOCKER_TAGS: "arm64, build-docker"
+  # A gate set with docker: true in its gates.yaml (looper#290: tacplus's
+  # images, docker build and docker run) gets a privileged docker:dind service
+  # in its gates job, which the build runner, unprivileged, refuses: that job
+  # alone runs on BUILD_DIND_TAGS, the tags of tacplus-dev/cluster's runner
+  # that allows the service its privilege (build-dind: no other runner holds
+  # it), whichever build it is.
+  BUILD_DIND_TAGS: "arm64, build-dind"
   # A branch release's publish (looper#265): the release registry in
   # tacplus-ci, written by its one account, which only this project's
   # protected main, in its environment registry, may become (tacplus-dev/cloud
