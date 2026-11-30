@@ -220,3 +220,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-30 looper issue Build jobs' gates have no container runtime: tacplus's images set fails at docker build in tacplus-dev/build (manager pre-land of tacplus#947) (#290)
 - 2026-11-30 looper issue Branch releases still publish without the gates' outputs: ci/ pins the looper image of b7830b3, before #287's fix (#297)
 - 2026-11-30 looper issue Pinned images behind their lines: relock (build.lock: ghcr.io/tacplus-dev/looper:main → ghcr.io/tacplus-dev/looper:main, and 1 more) (#301)
+- 2026-11-30 looper issue The merger merges nothing: the org's rolling check (one machine, one build slot) lags hours behind main, so its gate stays closed (operator 3 h pending, gateway never checked) (#295)
