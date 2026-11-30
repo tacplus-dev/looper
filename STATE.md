@@ -297,7 +297,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   `<repo>:<branch>-<commit12>` by digest to the release registry `us-central1-docker.pkg.dev/tacplus-ci/releases` as
   `release-publish@tacplus-ci` (#265; a tag's release to the build project's `BUILD_REGISTRY`, no default, refused
   without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
-  older build never takes a newer one's place), sets `tacplus-dev/release/<branch>`, and records a red one, which the
+  older build never takes a newer one's place; a commit with no root `Dockerfile`, tacplus's, publishes no image and
+  is green, its record with no `image` line, #302), sets `tacplus-dev/release/<branch>`, and records a red one, which the
   nightly scan files as an approved bug; `ci/build.gitlab-ci.yml` pins main-7c1dc4d's image (#261), whose
   `looper-build` has them (main-1fca965's, pinned before, ignored `release`); the green record names the tacplus it
   was built with (#262: `tacplus <commit> <build image>`, the pin's release tag's commit, unreadable red, none for
