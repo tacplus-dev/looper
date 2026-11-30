@@ -1273,6 +1273,17 @@ the looper then marks it `promoted` or `declined` here with the date.
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
 ## Promoted / declined
+- **Retire the managers, then the merge train and the GitLab land builds** (2026-11-30, #273; step 6 of
+  tacplus-dev/roadmap decisions/agentic-dev-flow-2026-11-25.md): promoted 2026-11-30 (ROADMAP.md 2ac6521, Jody: "yes to
+  both", the merger verified live), design on #273, not built. The managers cost about 1,500 job-minutes a day
+  beside the VMs, the merger and the rolling check. They still do things nothing else does, so these must be moved or
+  dropped first. Moved: every closed issue's HISTORY.md line is queued with the manager even on a VM
+  (`queue_history`), and so are the releases' lines and the planning templates; the proposal moves all three into a
+  nightly merge request. The nightly scan's relock and maintenance lands move to merge requests. Dropped: a VM
+  repository's GitLab fallback report, which queues with the manager. Moved too: the ROADMAP.md check at merge. The
+  merger does not have it (a green merge request changing ROADMAP.md merges unchecked today) and would get it.
+  Dropped: gatemiss's and the recap's manager readers. Step 2 must keep the `looper/gates` status build, the merger's
+  trust anchor, which is a build-project job, somewhere once the `build` runner and spot pool go (cloud#114, cluster#74).
 - **Retire looper-docker, its broker and the host socket's path** (2026-11-03, #71): done in #73 (2026-11-26): `looper-docker`, `looper-docker-broker`, their
   test and the `looper-docker` user are gone; no model has a container runtime; an unpinned repository's report
   holds its issue stuck and its land is sent back, each saying to pin it first. The socket-gid guard (#68, #69)
