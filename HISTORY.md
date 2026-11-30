@@ -222,3 +222,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-30 looper issue Pinned images behind their lines: relock (build.lock: ghcr.io/tacplus-dev/looper:main → ghcr.io/tacplus-dev/looper:main, and 1 more) (#301)
 - 2026-11-30 looper issue The merger merges nothing: the org's rolling check (one machine, one build slot) lags hours behind main, so its gate stays closed (operator 3 h pending, gateway never checked) (#295)
 - 2026-11-30 looper issue Merge requests get no trusted status: the merger reads looper/gates, the kicker's MR builds set tacplus-dev/build (and none started); needed before LOOPER_VM_MR on (#285)
+- 2026-11-30 looper issue A branch release of a repository with no root Dockerfile is always red at publish ('no Dockerfile: nothing to publish'): every tacplus release line (#302)
