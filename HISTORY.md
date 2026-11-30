@@ -217,3 +217,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-29 looper issue Branch releases cannot publish: publish builds the Dockerfile on a fresh checkout, without the gates' outputs its COPYs need (every release/0.1 red) (#287)
 - 2026-11-29 looper issue looper-scan: a builder stage only COPY --from'd is scanned as shipped (llmproxy release/0.1 red on the build image's libzstd) (#289)
 - 2026-11-29 looper issue looper VMs still run the looper-vm from before #267: an images-set build on tacplus's VM has no dockerd (#268)
+- 2026-11-30 looper issue Build jobs' gates have no container runtime: tacplus's images set fails at docker build in tacplus-dev/build (manager pre-land of tacplus#947) (#290)
