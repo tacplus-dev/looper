@@ -70,6 +70,7 @@ Done (moved from Next on 2026-11-05):
 - A follow-up issue the looper files as the stated half of an approved, roadmapped parent inherits the parent's approval and ROADMAP link (#264). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-26.
 - Branch releases publish to the release registry in tacplus-ci as the release account (#265; tacplus-dev/cloud#115). Hub, on its recommendation with Jody's standing agreement (tp-act-on-recommendations), 2026-11-26.
 - Looper VMs take a 1 h kernel token by their GCE identity and reach the model through llmproxy; the static looper-model-token goes (#283; tacplus-dev/kernel#80; tacplus-dev/roadmap:decisions/offcluster-tokens-2026-11-28.md; Jody 2026-11-28)
+- Scan each commit's content once: main reuses its merge request's security result, the nightly always scans (#309; tacplus-dev/cloud#134). Jody, 2026-11-30: "yes to both" (the hub's run-count cuts).
 
 ## Later
 - A protected release line with review, instead of pushing to main (README)
