@@ -506,15 +506,24 @@ check_parent() {
 
 # --- the merger's machine (looper#251) ------------------------------------------
 
-# The repositories a merger's pass takes, one a line: --repo's, or (--org) the
-# org's with an open merge request into main (one search), less --except's.
+# The repositories a merger's pass may take, "NAME OPEN" a line: --repo's
+# (OPEN -, each passed), or (--org) each the org's that its token sees, less
+# --except's, OPEN its open merge requests into main. One GraphQL query, not a
+# search: tacplus-merger's installation token's `gh search prs` answered none
+# while there were (looper#295). A list that fails, or that sees no repository
+# at all, is no "none": it fails, GitHub's words (or its own) on stdout.
 merger_repos() {
-  if [[ -z "$ORG" ]]; then printf '%s\n' "${REPOS[@]}"; return 0; fi
-  local names skip=(-e '') x
-  names="$(timeout -k 5 60 gh search prs --owner "$ORG" --state open --base main --limit 1000 \
-    --json repository --jq '.[].repository.name' < /dev/null)" || return 1
-  for x in ${EXCEPT//,/ }; do skip+=(-e "$x"); done
-  sort -u <<<"$names" | grep -vxF "${skip[@]}" || true
+  if [[ -z "$ORG" ]]; then printf '%s -\n' "${REPOS[@]}"; return 0; fi
+  local names
+  # shellcheck disable=SC2016 # GraphQL's variables, not the shell's
+  names="$(timeout -k 5 60 gh api graphql --paginate -f org="$ORG" -f query='query($org: String!, $endCursor: String) {
+    organization(login: $org) { repositories(first: 100, after: $endCursor, isArchived: false) {
+      nodes { name pullRequests(states: OPEN, baseRefName: "main") { totalCount } } pageInfo { hasNextPage endCursor } } } }' \
+    --jq '.data.organization.repositories.nodes[] | "\(.name) \(.pullRequests.totalCount)"' < /dev/null 2>&1)" ||
+    { tail -n 1 <<<"$names" | cut -c1-300; return 1; }
+  names="$(awk 'NF == 2 && $2 ~ /^[0-9]+$/' <<<"$names" | sort -u)"
+  [[ -n "$names" ]] || { echo "its token sees no repository of $ORG"; return 1; }
+  awk -v skip=",$EXCEPT," 'index(skip, "," $1 ",") == 0' <<<"$names"
 }
 
 # An exit the merger did not choose (set -e's) says so, its last command with
@@ -541,7 +550,7 @@ merger_stop() {
 }
 
 merger_machine() {
-  local r rs rc z poll="${LOOPER_MERGER_POLL:-60}" limit="${LOOPER_MERGER_TIMEOUT:-900}"
+  local r rs all seen rc z poll="${LOOPER_MERGER_POLL:-60}" limit="${LOOPER_MERGER_TIMEOUT:-900}"
   targets
   for v in poll limit; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "LOOPER_MERGER_${v^^} '${!v}' is not a number of seconds"; done
   PASS="" PASS_OF=""
@@ -558,9 +567,11 @@ merger_machine() {
   vm_identity merger
   log "the merger of $WHAT: a pass every ${poll}s as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, green the status of $LOOPER_MERGER_TRUSTED, the rolling check $LOOPER_CHECK_LOGIN's"
   while :; do
-    rs="$(merger_repos)" || { log "the repositories of $ORG with a merge request could not be read (gh search): none this pass"; rs=""; }
-    if [[ -n "$rs" ]]; then log "a pass of $(tr '\n' ' ' <<<"$rs" | sed 's/ *$//; s/ /, /g')"
-    else log "no repository of ${ORG:-$WHAT} has an open merge request into main"; fi
+    if all="$(merger_repos)"; then
+      rs="$(awk '$2 != "0" {print $1}' <<<"$all")" seen="$(grep -c . <<<"$all" || true)"
+      if [[ -n "$rs" ]]; then log "a pass of $(tr '\n' ' ' <<<"$rs" | sed 's/ *$//; s/ /, /g')${ORG:+ (of the $seen repositories it read)}"
+      else log "no repository of ${ORG:-$WHAT} has an open merge request into main (of the $seen repositories it read)"; fi
+    else log "the repositories of $ORG with a merge request could not be read: ${all:-no reason given}: none this pass"; rs=""; fi
     for r in $rs; do
       [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
       rc=0; PASS_OF="$r"

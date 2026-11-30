@@ -2100,7 +2100,11 @@ label, then oldest:
   never required.
 - **Its machine** (tacplus-dev/cloud#111): `merger`, a VM of its own, never spot, with no container socket, runs
   `looper-vm merger --org tacplus-dev`: every `LOOPER_MERGER_POLL` seconds (60) one pass per repository with an open
-  merge request into main, one at a time, until SIGTERM. It holds no model token. The machine is given only its cache,
+  merge request into main, one at a time, until SIGTERM. It finds them with one GraphQL query of the org's
+  repositories and their open merge requests into main, not a search (#295: tacplus-merger's installation token's
+  `gh search prs` answered none while there were), and each pass says how many repositories it read; a query that
+  fails, or that sees no repository, says so with GitHub's words, never "no repository has a merge request". It holds
+  no model token. The machine is given only its cache,
   so `looper-vm` defaults the rest, each a setting: the app it merges as (`LOOPER_MERGER_KEY`, `LOOPER_MERGER_APP_ID`:
   the manager's, `tacplus-manager` and 5632100, until the merger's own exists), whose green it reads
   (`LOOPER_MERGER_TRUSTED`) and whose state of the check its gate reads (`LOOPER_CHECK_LOGIN`, `tacplus-check[bot]`,
