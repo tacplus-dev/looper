@@ -2089,8 +2089,8 @@ label, then oldest:
   merge request into main, one at a time, until SIGTERM. It holds no model token. The machine is given only its cache,
   so `looper-vm` defaults the rest, each a setting: the app it merges as (`LOOPER_MERGER_KEY`, `LOOPER_MERGER_APP_ID`:
   the manager's, `tacplus-manager` and 5632100, until the merger's own exists), whose green it reads
-  (`LOOPER_MERGER_TRUSTED`) and whose state of the check its gate reads (`LOOPER_CHECK_LOGIN`, `tacplus-manager[bot]`
-  until `tacplus-check` exists).
+  (`LOOPER_MERGER_TRUSTED`) and whose state of the check its gate reads (`LOOPER_CHECK_LOGIN`, `tacplus-check[bot]`,
+  the check machines' App: #295; a gate closed for no state by it names the logins whose state it found instead).
 - **Its identity**: `looper-token`'s role `merger`, signed through KMS as the VM's own account (the key
   `LOOPER_MERGER_KEY`; the installation looked up with the app's JWT unless `LOOPER_MERGER_INSTALLATION_ID` is set).
   Its App, `tacplus-merger` once Jody makes it, needs the repository permissions **Contents: write** (the merge),
@@ -2164,7 +2164,8 @@ before an idle check ends, so `needed` does not stay true for a head already che
   --dir CLONE`, which the merger asks before each clean merge (`LOOPER_MERGER_GATE`), on its own machine with its own
   token: exit 0 open, 1 closed, its one line why. Closed with no `main-green`, `main-green` off main's first-parent
   line, or no state of the check by `LOOPER_CHECK_LOGIN` (the check's login, which a report cannot be:
-  `tacplus-manager[bot]` until `tacplus-check` exists) on that line down to `main-green`: the check is down, so the
+  `tacplus-check[bot]` on the merger's machine, #295) on that line down to `main-green`, its line naming the logins
+  whose state it found instead: the check is down, so the
   merger is live only with it. Closed while the check is red, but for the branch its state allows, which merges past
   the bound too: the recovery is what reopens merging. Closed at `LOOPER_CHECK_MAX_UNCHECKED` (4) merges on main after
   `main-green`, or the oldest of them `LOOPER_CHECK_MAX_AGE` minutes old (one gate's age: full's `minutes` in main's

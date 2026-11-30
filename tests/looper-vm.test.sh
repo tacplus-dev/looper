@@ -191,7 +191,7 @@ until_true "two passes each of beta and gamma" eval '(( $(passes beta) >= 2 && $
 c="$(cat "$FIX/calls")"
 has "$c" "gh search prs --owner tacplus-dev --state open --base main"
 has "$c" "token merger $FIX/cache/vm/gh"
-has "$c" "merger pass --repo gamma gh=$FIX/cache/vm/gh org=tacplus-dev key=tacplus-manager app=5632100 trusted=tacplus-reader[bot] check=tacplus-manager[bot] dir=$FIX/cache/merger model=none"
+has "$c" "merger pass --repo gamma gh=$FIX/cache/vm/gh org=tacplus-dev key=tacplus-manager app=5632100 trusted=tacplus-reader[bot] check=tacplus-check[bot] dir=$FIX/cache/merger model=none"
 has "$(cat "$FIX/vm.out")" "beta: the merger's pass failed (exit 2): could not read beta"
 grep -q "token report" <<<"$c" && fail "the merger minted a report's token"
 kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
