@@ -85,6 +85,10 @@ CODEQL_RAM="${BUILD_CODEQL_RAM:-}"
 CODEQL_THREADS="${BUILD_CODEQL_THREADS:-}"
 # The job's cgroup, whose limits size SpotBugs and CodeQL.
 SCAN_CGROUP="${BUILD_SCAN_CGROUP:-/sys/fs/cgroup}"
+# How many hours a build's stored scan is reused for (looper#309): the
+# databases it was checked against have no identity known before a run, so a
+# scan is reused only this young (the nightly's period); 0, never.
+SCAN_REUSE_HOURS="${BUILD_SCAN_REUSE_HOURS:-24}"
 # The exceptions a repository accepts, at its root.
 EXCEPTIONS_FILE=security-exceptions.yaml
 # The findings a repository accepts as its starting point, at its root (looper#146).
@@ -989,6 +993,8 @@ cmd_run() {
       rm -f "$SCAN_WORK/$SEMGREP_READ.base"
     fi
   fi
+  # A stored scan of what this build scans (looper#309), while the job's token is still here.
+  scan_reuse_fetch
   drop_job_credentials
   export GOPRIVATE="${GOPRIVATE:-github.com/$BUILD_ORG/*}" GOFLAGS="${GOFLAGS:--mod=mod}"
   local src="$SCAN_WORK/src"
@@ -1008,7 +1014,16 @@ cmd_run() {
 scan_tree() { # src previous-findings started [base-findings]
   local src="$1" previous="$2" started="$3" base="${4:-/nonexistent}"
   log "security ($SCAN_KIND): $BUILD_REPO $BUILD_SHA"
+  scan_restore "$src" || scan_scanners "$src" "$started"
+  scan_policy "$src" "$previous" "$started" "$base"
+}
 
+# The scanners on the trees, before the policy: their reports in security/,
+# and what was scanned with what (tools.json, databases.json), stored for a
+# build of the same key (looper#309) when every tool ran.
+scan_scanners() { # src started
+  local src="$1" started="$2"
+  [[ -z "$SCAN_REUSE_WHY" ]] || log "security: scanned, not reused: $SCAN_REUSE_WHY"
   # The trees: the commit, and the code its gates generated.
   local trees=("$src|source|") t tree label prefix t0
   [[ -n "$(ls -A "$BUILD_OUT/generated" 2>/dev/null)" ]] && trees+=("$BUILD_OUT/generated|generated|generated/")
@@ -1026,8 +1041,137 @@ scan_tree() { # src previous-findings started [base-findings]
     durations+=("syft|source|$(($(date +%s) - t0))")
   fi
   write_durations > "$SCAN_OUT/durations.json"
+  if [[ -n "$SCAN_TOOLS" ]]; then printf '%s\n' "$SCAN_TOOLS" > "$SCAN_OUT/tools.json"; else tool_versions > "$SCAN_OUT/tools.json"; fi
+  databases "$started" > "$SCAN_OUT/databases.json"
+  scan_save "$started"
+}
 
-  scan_policy "$src" "$previous" "$started" "$base"
+# --- reuse (looper#309) ---------------------------------------------------------------
+# The same content was scanned at its merge request's gate, again on main and
+# again by the nightly. What the scanners report depends on what was scanned
+# and what scanned it, the key: the commit's tree (a merge commit whose tree is
+# its head's is the same), the gates' built/ and generated/, the tools'
+# versions, the rules, looper-scan itself and the kind. The verdict depends on
+# more (a land's base, the last nightly, today's date against an exception's
+# expiry): a build reuses the scanners' output, and the policy runs again. Only
+# a build's scan is stored and reused; the nightly and a release always scan
+# (the nightly is what sees a new advisory against old code).
+SCAN_KEY=""         # the key, canonical JSON: a build's whose scan may be stored
+SCAN_KEY_HASH=""
+SCAN_TOOLS=""       # tool_versions, read once for the key
+SCAN_REUSE_WHY=""   # why a build scanned, not reused
+SCAN_REUSED=""      # the summary's line, when it reused
+# What a stored scan holds: the scanners' reports and what they were checked against.
+SCAN_STORED=(raw norm sbom.cdx.json sbom.spdx.json durations.json generated.json "$SEMGREP_READ" tools.json databases.json scan/state.json)
+
+# A directory's files, by path and bytes, and its links' targets, as one
+# hash; none when it is empty or not there.
+content_hash() { # dir
+  [[ -n "$(ls -A "$1" 2>/dev/null)" ]] || { echo none; return 0; }
+  { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum)
+    (cd "$1" && find . -type l -printf '%p -> %l\n' | LC_ALL=C sort); } | sha256sum | cut -c1-64
+}
+
+scan_key() { # tree
+  jq -cnS --arg tree "$1" --arg built "$(content_hash "$BUILD_OUT/built")" --arg generated "$(content_hash "$BUILD_OUT/generated")" \
+    --argjson tools "$SCAN_TOOLS" --arg semgrep "$SEMGREP_CONFIG" --arg clippy "$CLIPPY_LINTS" --arg kind "$SCAN_KIND" --arg repo "$BUILD_REPO" \
+    --arg self "$(cat "${BASH_SOURCE[0]}" "${LOOPER_BUILD:-$SCAN_SELF_DIR/looper-build}" | sha256sum | cut -c1-64)" \
+    '{format: 1, repo: $repo, kind: $kind, tree: $tree, built: $built, generated: $generated, tools: $tools,
+      semgrep_config: $semgrep, clippy_lints: $clippy, looper_scan: $self}'
+}
+
+# The key of a build's scan, and its stored scan if there is one young
+# enough, into $SCAN_WORK/reuse: read with the job's token, before the
+# commit's code is checked out. The tree is the commit's object's, alone.
+scan_reuse_fetch() {
+  local d="$SCAN_WORK/reuse" head="$SCAN_WORK/head" tree at age
+  if [[ "$SCAN_KIND" != build ]]; then log "security ($SCAN_KIND): always scanned, never a stored scan reused (looper#309)"; return 0; fi
+  [[ "$SCAN_REUSE_HOURS" =~ ^[0-9]+$ ]] ||
+    { problems+=("BUILD_SCAN_REUSE_HOURS '$SCAN_REUSE_HOURS' is not a number of hours"); SCAN_REUSE_WHY="BUILD_SCAN_REUSE_HOURS is not a number"; return 0; }
+  ((SCAN_REUSE_HOURS > 0)) || { SCAN_REUSE_WHY="BUILD_SCAN_REUSE_HOURS is 0"; return 0; }
+  [[ -n "${CI_JOB_TOKEN:-}" && -n "${CI_API_V4_URL:-}" && -n "${CI_PROJECT_ID:-}" ]] || { SCAN_REUSE_WHY="no package registry"; return 0; }
+  git init -q "$head"
+  tree="$(git -C "$head" fetch -q --depth 1 --filter=tree:0 "$(repo_url)" "$BUILD_SHA" 2>/dev/null && git -C "$head" show -s --format=%T FETCH_HEAD)" || tree=""
+  rm -rf "$head"
+  [[ "$tree" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || { SCAN_REUSE_WHY="the commit's tree cannot be read"; return 0; }
+  SCAN_TOOLS="$(tool_versions)"
+  SCAN_KEY="$(scan_key "$tree")"
+  SCAN_KEY_HASH="$(printf '%s' "$SCAN_KEY" | sha256sum | cut -c1-64)"
+  mkdir -p "$d"
+  if ! curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" -o "$d/key.json" "$(package_url "scan-$SCAN_KEY_HASH" key.json)" 2>/dev/null; then
+    SCAN_REUSE_WHY="no stored scan of this tree and these tools (scan-${SCAN_KEY_HASH:0:12})"; rm -rf "$d"; return 0
+  fi
+  # The stored key is this one, field by field: a wrong upload is never reused.
+  if ! jq -e --argjson k "$SCAN_KEY" '.key == $k' "$d/key.json" >/dev/null 2>&1; then
+    SCAN_REUSE_WHY="its stored key cannot be read or is not this scan's (scan-${SCAN_KEY_HASH:0:12})"; rm -rf "$d"; return 0
+  fi
+  at="$(date -u -d "$(jq -r '.scanned_at // ""' "$d/key.json")" +%s 2>/dev/null)" || at=""
+  age=$(( $(date +%s) - ${at:-0} ))
+  if [[ -z "$at" ]] || ((age < 0 || age >= SCAN_REUSE_HOURS * 3600)); then
+    SCAN_REUSE_WHY="it is $( [[ -n "$at" ]] && echo "$((age / 3600))h" || echo "of no known") old, past BUILD_SCAN_REUSE_HOURS ($SCAN_REUSE_HOURS)"; rm -rf "$d"; return 0
+  fi
+  if ! curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" -o "$d/scan.tgz" "$(package_url "scan-$SCAN_KEY_HASH" scan.tgz)" 2>/dev/null; then
+    SCAN_REUSE_WHY="its scan.tgz cannot be read (scan-${SCAN_KEY_HASH:0:12})"; rm -rf "$d"; return 0
+  fi
+}
+
+# The stored scan of this build's key, restored into security/ in place of the
+# scanners': 0 when it was, else why not is in SCAN_REUSE_WHY.
+scan_restore() { # src
+  local d="$SCAN_WORK/reuse" by age f
+  [[ -f "$d/scan.tgz" ]] || return 1
+  if [[ "$(git -C "$1" rev-parse 'HEAD^{tree}')" != "$(jq -r .tree <<<"$SCAN_KEY")" ]]; then
+    SCAN_REUSE_WHY="the checkout's tree is not the commit's"; return 1
+  fi
+  mkdir -p "$d/out"
+  if ! tar -xzf "$d/scan.tgz" -C "$d/out" 2>/dev/null || [[ ! -d "$d/out/norm" || ! -d "$d/out/raw" ]] ||
+     ! jq -e '(.notes, .peaks, .generated_trees) | type == "array"' "$d/out/scan/state.json" >/dev/null 2>&1 ||
+     ! jq -e 'type == "object"' "$d/out/tools.json" "$d/out/databases.json" "$d/out/durations.json" >/dev/null 2>&1; then
+    SCAN_REUSE_WHY="its scan.tgz is not a whole scan (scan-${SCAN_KEY_HASH:0:12})"; return 1
+  fi
+  for f in "${SCAN_STORED[@]}"; do [[ ! -e "$d/out/$f" || "$f" == scan/* ]] || { rm -rf "${SCAN_OUT:?}/$f"; cp -a "$d/out/$f" "$SCAN_OUT/$f"; }; done
+  mapfile -d '' -t notes < <(jq -j '.notes[] | . + "\u0000"' "$d/out/scan/state.json")
+  mapfile -d '' -t peaks < <(jq -j '.peaks[] | . + "\u0000"' "$d/out/scan/state.json")
+  mapfile -d '' -t SCAN_GEN < <(jq -j '.generated_trees[] | . + "\u0000"' "$d/out/scan/state.json")
+  by="$(jq -r '.job // .pipeline // "a run with no pipeline"' "$d/key.json")"
+  age="$(span $(( $(date +%s) - $(date -u -d "$(jq -r .scanned_at "$d/key.json")" +%s) )))"
+  SCAN_REUSED="Reused (looper#309): the scan of $by, $age ago, of $(jq -r '.sha // "?"' "$d/key.json"): the same tree $(jq -r .tree <<<"$SCAN_KEY"), the same gates' output, tools and rules; the policy ran again, with this build's base, last nightly and exceptions."
+  log "security: reused the result of $by ($age old, scan-${SCAN_KEY_HASH:0:12}): the scanners did not run; the policy runs again"
+}
+
+# A build's scan, for its report to store under its key: only one every tool
+# ran in (a scan with a problem is never reused).
+scan_save() { # started
+  [[ -n "$SCAN_KEY" ]] && ((${#problems[@]} == 0)) || return 0
+  mkdir -p "$SCAN_OUT/scan"
+  jq -n --argjson key "$SCAN_KEY" --arg v "scan-$SCAN_KEY_HASH" --arg at "$1" --arg sha "$BUILD_SHA" \
+        --arg pipeline "${CI_PIPELINE_URL:-}" --arg job "${CI_JOB_URL:-}" \
+    '{version: $v, key: $key, scanned_at: $at, sha: $sha} + (if $pipeline != "" then {pipeline: $pipeline} else {} end)
+     + (if $job != "" then {job: $job} else {} end)' > "$SCAN_OUT/scan/key.json"
+  { ((${#notes[@]} == 0)) || printf '%s\n' "${notes[@]}"; } | jq -Rn '[inputs]' > "$SCAN_WORK/notes.json"
+  { ((${#peaks[@]} == 0)) || printf '%s\n' "${peaks[@]}"; } | jq -Rn '[inputs]' > "$SCAN_WORK/peaks.json"
+  { ((${#SCAN_GEN[@]} == 0)) || printf '%s\n' "${SCAN_GEN[@]}"; } | jq -Rn '[inputs]' > "$SCAN_WORK/gen.json"
+  jq -n --slurpfile n "$SCAN_WORK/notes.json" --slurpfile p "$SCAN_WORK/peaks.json" --slurpfile g "$SCAN_WORK/gen.json" \
+    '{notes: $n[0], peaks: $p[0], generated_trees: $g[0]}' > "$SCAN_OUT/scan/state.json"
+}
+
+# The report's: a build's scan, stored under its key (security-<repo>/scan-<hash>):
+# its reports, then its key, which a later build reads first.
+store_scan() {
+  local k="$SCAN_OUT/scan/key.json" v f files=() tgz
+  [[ -f "$k" ]] || return 0
+  v="$(jq -r '.version // ""' "$k")"
+  [[ "$v" =~ ^scan-[0-9a-f]{64}$ ]] || { log "security/scan/key.json names no stored scan: not stored"; return 0; }
+  for f in "${SCAN_STORED[@]}"; do [[ ! -e "$SCAN_OUT/$f" ]] || files+=("$f"); done
+  tgz="$(mktemp)"
+  if tar -czf "$tgz" -C "$SCAN_OUT" "${files[@]}" &&
+     curl -fsS -o /dev/null -H "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$tgz" "$(package_url "$v" scan.tgz)" &&
+     curl -fsS -o /dev/null -H "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$k" "$(package_url "$v" key.json)"; then
+    log "stored the scan as security-$BUILD_REPO/$v: a build of the same tree, gates' output and tools within ${SCAN_REUSE_HOURS}h reuses it (looper#309)"
+  else
+    log "the scan was not stored (security-$BUILD_REPO/$v): a build of the same tree scans again"
+  fi
+  rm -f "$tgz"
 }
 
 # The scanners side by side (looper#207: one after another, tacplus's took 49
@@ -1245,8 +1389,9 @@ scan_policy() { # dir previous-findings started [base-findings]
     | sort_by(if .blocking then 0 else 1 end, {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}[.severity] // 4, .tool, .id, file_of, line_of)' \
     "${norms[@]}" > "$SCAN_OUT/findings.json" || scan_verdict fail "the findings could not be read together (a tool's report)"
 
-  tool_versions > "$SCAN_OUT/tools.json"
-  databases "$started" > "$SCAN_OUT/databases.json"
+  # A run's scanners wrote them (looper#309: a reused scan's are its own); an image's run, here.
+  [[ -f "$SCAN_OUT/tools.json" ]] || tool_versions > "$SCAN_OUT/tools.json"
+  [[ -f "$SCAN_OUT/databases.json" ]] || databases "$started" > "$SCAN_OUT/databases.json"
   write_sarif > "$SCAN_OUT/findings.sarif"
   local blocking failing
   blocking="$(jq '[.[] | select(.blocking)] | length' "$SCAN_OUT/findings.json")"
@@ -1449,6 +1594,7 @@ write_summary() { # blocking started
   echo "## Security checks: $BUILD_REPO $BUILD_SHA ($SCAN_KIND)"
   # Its run (looper#210): the commit is main's night after night, the pipeline and the time are not.
   echo; echo "$(run_of) started $2."
+  [[ -z "$SCAN_REUSED" ]] || { echo; echo "$SCAN_REUSED"; }
   echo
   jq -r '"\(length) finding(s): \([.[] | select(.blocking)] | length) failing the policy, \([.[] | select(.new)] | length) new since the last nightly, \([.[] | select(.baselined)] | length) baselined (security-baseline.json), \([.[] | select(.excepted)] | length) accepted by an exception, \([.[] | select(.test)] | length) SAST in test code (listed, never failing), \([.[] | select(.scope == "tooling")] | length) in CI tooling (reported, never failing)."' "$f"
   if [[ -n "$SCAN_BASE_READ" ]]; then
@@ -1584,6 +1730,7 @@ cmd_report() {
         { log "the package registry refused $f ($v)"; exit 1; }
     done
   done
+  store_scan
   log "published as security-$BUILD_REPO/latest (what the nightly scan reads) and security-$BUILD_REPO/$BUILD_SHA (a land on it compares with it)$([[ "$SCAN_KIND" != nightly ]] || echo ", and as security-$BUILD_REPO/nightly (what the next run's new is measured against)")"
 }
 

@@ -4,15 +4,6 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
-- **A security scan reused by what it scanned** (2026-11-30, #309; tacplus-dev/cloud#134, the bill): 197
-  `security-*` jobs (2,039 run-minutes) for 35 merges, the same content scanned at its merge request's gate, again
-  on main and again by the nightly. `looper-scan run` would key the scanners' output (raw/, norm/, SBOMs) by the
-  tree hash, the content of the gates' `built/` and `generated/`, the tools' versions and `looper-scan`'s own hash,
-  and the kind's tool set; store it in `security-<repo>` as `scan-<key hash>`; and a build or release of the same key
-  within `BUILD_SCAN_REUSE_HOURS` (24: the databases have no identity known before a run) restores it and runs the
-  policy again (a land's base, the last nightly and an exception's expiry differ between the two), saying whose scan
-  it reused. The nightly always scans; anything missing, unreadable, mismatched or stale scans. Needs a decision:
-  minutes or the job count (a plan-time skip, larger), the bound, and whether a release may reuse.
 - **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136, whose
   approval it does not inherit): cloud#136's Cloud Run proxy reaches the looper container as `LOOPER_CRATES_MIRROR`.
   `looper-vm build`, the one path behind every report's build, pre-land gate and check-machine build, would probe its
@@ -1281,6 +1272,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
 ## Promoted / declined
+- **A security scan reused by what it scanned** (2026-11-30, #309; tacplus-dev/cloud#134, the bill): promoted
+  2026-11-30 (ROADMAP.md b077510, Jody: "yes to both"), built in #309: a build's scanners' output stored in
+  `security-<repo>` as `scan-<key hash>`, keyed by the tree, the gates' `built/` and `generated/`, the tools, the rules
+  and `looper-scan`; a build of the same key within `BUILD_SCAN_REUSE_HOURS` (24) reuses it and runs the policy again.
+  Where it differs from the proposal: only a build's scan is stored and reused (a release always scans, as the nightly
+  does, and the nightly stores nothing a build would reuse, its tool set being another); the job count stays (each
+  build keeps its now short security job: run-minutes fall, not jobs; a plan-time skip, the follow-up if jobs are what is
+  billed). Left: the hub's census before and after.
 - **Retire the managers, then the merge train and the GitLab land builds** (2026-11-30, #273; step 6 of
   tacplus-dev/roadmap decisions/agentic-dev-flow-2026-11-25.md): promoted 2026-11-30 (ROADMAP.md 2ac6521, Jody: "yes to
   both", the merger verified live), design on #273, not built. The managers cost about 1,500 job-minutes a day
