@@ -61,7 +61,7 @@ the looper then marks it `promoted` or `declined` here with the date.
   orchestrator, the merger's always-on machine, starts it on a `looper-check needed` (cloud's side), and it sizes
   itself to 0 when `looper-vm check` exits 0. The order matters: the check first, green once on each repository (so `main-green`
   exists), then the merger (#251), whose gate (`looper-check gate`) reads the state of `LOOPER_CHECK_LOGIN`
-  (`tacplus-manager[bot]` until `tacplus-check[bot]`); the merge train's manager retired the same day. Before `main-green` exists a red main files a
+  (`tacplus-check[bot]`, #295); the merge train's manager retired the same day. Before `main-green` exists a red main files a
   fix main issue the merger cannot merge (it holds everything with no `main-green`): the first fix lands by the
   manager, as today.
 - **The check's machines right-sized from a measured run** (2026-11-26, #249): cloud#111 asked for the CPU, memory and
@@ -161,8 +161,8 @@ the looper then marks it `promoted` or `declined` here with the date.
   permissions, installed org-wide, a bypass actor of main's ruleset), three settings change: `looper-vm`'s defaults
   `LOOPER_MERGER_KEY=tacplus-merger` and `LOOPER_MERGER_APP_ID`, and `looper-ruleset apply` with
   `LOOPER_MERGER_APP_ID`. Its token could then ask for pull requests read too, which a private repository's merge
-  requests need (the manager's App holds none, so the token does not ask for it today). Likewise
-  `LOOPER_CHECK_LOGIN` becomes `tacplus-check[bot]` once the check has its own App (#249).
+  requests need (the manager's App holds none, so the token does not ask for it today). (`LOOPER_CHECK_LOGIN` is
+  `tacplus-check[bot]` already, the check machines' App since 2026-11-29: #295.)
 - **The shadow compile's verdict** (2026-11-26, #251; decision D1): `LOOPER_MERGER_SHADOW`'s measurements
   (`shadow.tsv`: exit and seconds per merge commit) are to be read beside the rolling check's verdict on the same
   commits: how often a red compile foretold a red check, and what it cost. Requiring it is Jody's decision on those

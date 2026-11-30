@@ -118,8 +118,8 @@
 # looks at an unmoved main, default 60), LOOPER_ROLLING_CONTEXT and
 # LOOPER_MERGER_CONTEXT (the merger's: default looper/rolling-check and
 # looper/gates); LOOPER_CHECK_LOGIN (the check's login, whose statuses alone
-# the gate reads, and needed (unset, any): tacplus-manager[bot] until
-# tacplus-check exists), LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE.
+# the gate reads, and needed (unset, any): tacplus-check[bot] on the merger's
+# machine, looper#295), LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE.
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -490,6 +490,17 @@ read_state() { # sha...
   done
 }
 
+# The logins other than LOOPER_CHECK_LOGIN with a status CTX on those commits,
+# comma-separated, or nothing: what a gate closed for no state names, so a
+# login that is not the check's shows (looper#295).
+others_of() { # sha...
+  local c
+  for c in "$@"; do
+    gh api "repos/$LOOPER_ORG/$REPO/commits/$c/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "$LOOPER_CHECK_LOGIN" '
+      .[] | select(.context == $ctx and (.creator.login // "") != $l) | .creator.login // empty' || true
+  done | sort -u | paste -sd, -
+}
+
 gate() {
   local why walk=() st desc allow unchecked max_u max_a age
   refresh || closed "origin cannot be read"
@@ -506,7 +517,10 @@ gate() {
   fi
   unchecked=${#walk[@]}
   st="$(read_state "${walk[@]}" "$G")" || closed "the statuses of main cannot be read"
-  [[ -n "$st" ]] || closed "no $CTX status by $LOOPER_CHECK_LOGIN on main since main-green $(s7 "$G"): the rolling check is down"
+  if [[ -z "$st" ]]; then
+    why="$(others_of "${walk[@]}" "$G")"
+    closed "no $CTX status by $LOOPER_CHECK_LOGIN on main since main-green $(s7 "$G")${why:+ (its statuses there are ${why//,/, }'s: LOOPER_CHECK_LOGIN is not the check's login)}: the rolling check is down"
+  fi
   desc="${st#* }"; st="${st%% *}"
   case "$st" in
     success|pending) ;;

@@ -345,7 +345,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   the reverted tree, its issue ready again with the failure; else one "fix main" issue), its state
   `looper/rolling-check`, red on each new head until a green, naming the recovery's branch; `looper-check gate`, the
   merger's question before each clean merge, closed while the check is down (no `main-green`, off main's
-  first-parent line, no state by `LOOPER_CHECK_LOGIN`), red but for the recovery's branch, at 4 merges unchecked or
+  first-parent line, no state by `LOOPER_CHECK_LOGIN`, on the merger's machine `tacplus-check[bot]`, the check
+  machines' App, the logins whose state it found named in its line: it read `tacplus-manager[bot]`'s and held every
+  clean merge, #295), red but for the recovery's branch, at 4 merges unchecked or
   the oldest one gate's age old, and for a reverted change until it reverts the revert
 - **Released / deployed:** `main` runs as the GitLab pipeline gitlab.com/tacplus-dev/looper, its kicker and plan as
   pods of the in-cluster `kick` runner (59685138, `arm64, kick`, tacplus-dev/cluster#39, #222: never behind the

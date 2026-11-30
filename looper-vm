@@ -126,8 +126,8 @@
 # and LOOPER_MERGER_APP_ID (the app it merges as: the manager's, tacplus-manager,
 # until tacplus-merger exists), LOOPER_MERGER_TRUSTED (whose green it reads:
 # tacplus-reader[bot], the build off the VM's, looper#250), LOOPER_CHECK_LOGIN
-# (whose state of the rolling check its gate reads: tacplus-manager[bot], the
-# check machine's app until tacplus-check exists), LOOPER_MERGER_DIR (the gate's
+# (whose state of the rolling check its gate reads: tacplus-check[bot], the
+# check machines' app, looper#295), LOOPER_MERGER_DIR (the gate's
 # clones, $LOOPER_CACHE/merger), LOOPER_MERGER_POLL, LOOPER_MERGER_TIMEOUT.
 set -euo pipefail
 
@@ -530,7 +530,7 @@ merger_machine() {
   export LOOPER_ORG="${ORG:-${LOOPER_ORG:-tacplus-dev}}" LOOPER_FORGE=github
   export LOOPER_KMS_KEYRING="${LOOPER_KMS_KEYRING:-projects/tacplus-ci/locations/us-central1/keyRings/looper}"
   export LOOPER_MERGER_KEY="${LOOPER_MERGER_KEY:-tacplus-manager}" LOOPER_MERGER_APP_ID="${LOOPER_MERGER_APP_ID:-5632100}"
-  export LOOPER_MERGER_TRUSTED="${LOOPER_MERGER_TRUSTED:-tacplus-reader[bot]}" LOOPER_CHECK_LOGIN="${LOOPER_CHECK_LOGIN:-tacplus-manager[bot]}"
+  export LOOPER_MERGER_TRUSTED="${LOOPER_MERGER_TRUSTED:-tacplus-reader[bot]}" LOOPER_CHECK_LOGIN="${LOOPER_CHECK_LOGIN:-tacplus-check[bot]}"
   export LOOPER_MERGER_DIR="${LOOPER_MERGER_DIR:-$CACHE/merger}"
   mkdir -p "$LOOPER_MERGER_DIR"
   vm_identity merger

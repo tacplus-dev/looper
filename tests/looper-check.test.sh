@@ -403,6 +403,9 @@ has "$OUT" "open: 0 merge(s) unchecked (at most 4), the check's state: open: gre
 check gate --branch looper/alpha-1 --sha "$h" LOOPER_CHECK_LOGIN="tacplus-looper[bot]"
 (( RC == 1 )) || fail "a state by another login counted: $OUT"
 has "$OUT" "no looper/rolling-check status by tacplus-looper[bot] on main since main-green"
+# The login it read is not the check's (looper#295: the merger read tacplus-manager[bot]'s
+# while the check posted as tacplus-check[bot], and held every merge): the gate names whose it found.
+has "$OUT" "its statuses there are looper-check[bot]'s: LOOPER_CHECK_LOGIN is not the check's login"
 m1="$(merge "one (#71)" a)"; m2="$(merge "two (#72)" b)"; m3="$(merge "three (#73)" c)"
 check gate --branch looper/alpha-1 --sha "$h"
 (( RC == 0 )) || fail "closed at 3 unchecked: $OUT"
