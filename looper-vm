@@ -38,7 +38,10 @@
 #                             merge request into main, less --except's), one at a time, each
 #                             at most LOOPER_MERGER_TIMEOUT seconds (default 900), as the
 #                             merger's identity (looper-token's merger role); until SIGTERM
-#                             (exit 0 at once: a pass holds no state, the next one starts over)
+#                             (exit 0 at once: a pass holds no state, the next one starts over).
+#                             Every line it writes, its passes' too, is "[time] merger: ...":
+#                             each pass the repositories it takes (or none), and any exit
+#                             but SIGTERM's with its reason (looper#295)
 #   looper-vm --self-test     its tools, the container socket and the cache, checked
 #
 # The parent never blocks (decision point 2): its loop only schedules and
@@ -157,7 +160,9 @@ DIND_WAIT="${LOOPER_VM_DIND_WAIT:-60}"
 STAMP="looper-vm cache 1"
 
 usage() { sed -n '5,/^set -euo pipefail$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
-log() { printf '[%s] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+# AS, the merger's "merger: " (looper#295): its machine's log is grepped for it.
+AS=""
+log() { printf '[%s] %s%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$AS" "$*"; }
 die() { log "FATAL $*" >&2; exit 2; }
 
 # --- the cache ----------------------------------------------------------------
@@ -512,6 +517,22 @@ merger_repos() {
   sort -u <<<"$names" | grep -vxF "${skip[@]}" || true
 }
 
+# An exit the merger did not choose (set -e's) says so, its last command with
+# it; die's and SIGTERM's said theirs.
+merger_exit() {
+  local rc=$? cmd="$BASH_COMMAND"
+  (( rc == 0 )) || [[ "$cmd" == exit* ]] || log "FATAL the merger exits $rc: ${cmd:0:200}" >&2
+}
+
+# The pass's output, each line the merger's, its own time kept.
+merger_said() {
+  local l
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    if [[ "$l" =~ ^(\[[0-9TZ:-]+\]\ )(.*)$ ]]; then printf '%s%s%s\n' "${BASH_REMATCH[1]}" "$AS" "${BASH_REMATCH[2]}"
+    else log "$l"; fi
+  done
+}
+
 merger_stop() {
   log "SIGTERM: the merger stops${PASS:+ (its pass of $PASS_OF with it)}"
   # shellcheck disable=SC2046
@@ -525,6 +546,7 @@ merger_machine() {
   for v in poll limit; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "LOOPER_MERGER_${v^^} '${!v}' is not a number of seconds"; done
   PASS="" PASS_OF=""
   trap merger_stop TERM INT
+  trap merger_exit EXIT
   cache_ready
   STATE="$CACHE/vm"; mkdir -p "$STATE"
   export LOOPER_ORG="${ORG:-${LOOPER_ORG:-tacplus-dev}}" LOOPER_FORGE=github
@@ -537,13 +559,15 @@ merger_machine() {
   log "the merger of $WHAT: a pass every ${poll}s as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, green the status of $LOOPER_MERGER_TRUSTED, the rolling check $LOOPER_CHECK_LOGIN's"
   while :; do
     rs="$(merger_repos)" || { log "the repositories of $ORG with a merge request could not be read (gh search): none this pass"; rs=""; }
+    if [[ -n "$rs" ]]; then log "a pass of $(tr '\n' ' ' <<<"$rs" | sed 's/ *$//; s/ /, /g')"
+    else log "no repository of ${ORG:-$WHAT} has an open merge request into main"; fi
     for r in $rs; do
       [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
       rc=0; PASS_OF="$r"
       timeout -k 10 "$limit" "$MERGER" pass --repo "$r" < /dev/null > "$STATE/merger-pass.log" 2>&1 & PASS=$!
       wait "$PASS" || rc=$?
       PASS=""
-      cat "$STATE/merger-pass.log"
+      merger_said < "$STATE/merger-pass.log"
       (( rc == 0 )) || log "$r: the merger's pass failed (exit $rc): $(tail -n 2 "$STATE/merger-pass.log" | tr '\n' ' ' | cut -c1-300)"
     done
     sleep "$poll" & z=$!
@@ -851,7 +875,7 @@ case "${1:-}" in
     done
     check_parent ;;
   merger)
-    shift
+    shift; AS="merger: "
     while (( $# )); do
       case "$1" in
         --repo) REPOS+=("${2:-}"); shift 2 || die "--repo needs a name" ;;

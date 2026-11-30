@@ -166,6 +166,7 @@ pass
 cat > "$TMP/bin/looper-merger" <<'EOF'
 #!/usr/bin/env bash
 echo "merger $* gh=${GH_CONFIG_DIR:-none} org=$LOOPER_ORG key=$LOOPER_MERGER_KEY app=$LOOPER_MERGER_APP_ID trusted=$LOOPER_MERGER_TRUSTED check=$LOOPER_CHECK_LOGIN dir=$LOOPER_MERGER_DIR model=${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$FIX/calls"
+echo "[2026-11-30T04:30:00Z] tacplus-dev/$3: a merger's pass"
 [[ ! -e "$FIX/merger-hang-$3" ]] || { echo $$ > "$FIX/merger-pid"; sleep 1000 & wait; }
 [[ ! -e "$FIX/merger-fails-$3" ]] || { echo "could not read $3" >&2; exit 2; }
 EOF
@@ -192,10 +193,37 @@ c="$(cat "$FIX/calls")"
 has "$c" "gh search prs --owner tacplus-dev --state open --base main"
 has "$c" "token merger $FIX/cache/vm/gh"
 has "$c" "merger pass --repo gamma gh=$FIX/cache/vm/gh org=tacplus-dev key=tacplus-manager app=5632100 trusted=tacplus-reader[bot] check=tacplus-check[bot] dir=$FIX/cache/merger model=none"
-has "$(cat "$FIX/vm.out")" "beta: the merger's pass failed (exit 2): could not read beta"
+grep -q "\] merger: beta: the merger's pass failed (exit 2): .*could not read beta" "$FIX/vm.out" || fail "beta's failure not said"
 grep -q "token report" <<<"$c" && fail "the merger minted a report's token"
 kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
 (( rc == 0 )) || fail "SIGTERM: exited $rc"
+# Every line it writes, its passes' too, is the merger's (looper#295: the
+# machine's log is grepped for it beside the VM's other containers'), and each
+# pass says what it takes.
+o="$(cat "$FIX/vm.out")"
+has "$o" "] merger: a pass of beta, gamma"
+has "$o" "[2026-11-30T04:30:00Z] merger: tacplus-dev/gamma: a merger's pass"
+bad="$(grep -v '^\[[0-9TZ:-]*\] merger: ' <<<"$o" || true)"
+[[ -z "$bad" ]] || fail "lines not the merger's: $bad"
+pass
+
+# A search that finds no merge request says so, each pass.
+fixture merger-none
+: > "$FIX/prs"; ARGS=(--org tacplus-dev)
+merger_vm
+until_true "two searches" eval '(( $(grep -c "^gh search prs" "$FIX/calls") >= 2 ))'
+kill -TERM "$VM"; wait "$VM" || true; VM=""
+has "$(cat "$FIX/vm.out")" "merger: no repository of tacplus-dev has an open merge request into main"
+pass
+
+# An exit it did not choose (here its gate's clones' directory cannot be made)
+# says so, with its exit and the command, as the merger's.
+fixture merger-dies
+ARGS=(--repo alpha)
+merger_vm LOOPER_MERGER_DIR=/dev/null/merger
+rc=0; wait "$VM" || rc=$?; VM=""
+(( rc != 0 )) || fail "exited 0"
+has "$(cat "$FIX/vm.out")" "merger: FATAL the merger exits $rc: mkdir -p"
 pass
 
 # Its settings are the deployment's to change; --repo passes only those named, with no search.
@@ -225,7 +253,7 @@ merger_vm
 rc=0; wait "$VM" || rc=$?; VM=""
 (( rc == 2 )) || fail "exited $rc with no token"
 grep -q "^merger " "$FIX/calls" && fail "passed with no identity"
-has "$(cat "$FIX/vm.out")" "no merger token"
+has "$(cat "$FIX/vm.out")" "merger: FATAL no merger token"
 ARGS=(--repo alpha)
 pass
 
