@@ -13,6 +13,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   policy again (a land's base, the last nightly and an exception's expiry differ between the two), saying whose scan
   it reused. The nightly always scans; anything missing, unreadable, mismatched or stale scans. Needs a decision:
   minutes or the job count (a plan-time skip, larger), the bound, and whether a release may reuse.
+- **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136, whose
+  approval it does not inherit): cloud#136's Cloud Run proxy reaches the looper container as `LOOPER_CRATES_MIRROR`.
+  `looper-vm build`, the one path behind every report's build, pre-land gate and check-machine build, would probe its
+  `config.json` (~10 s) once per build. On a 200 it writes crates-io's source replacement into `.cargo/config.toml`
+  above the build's checkout (no new mount, the tree untouched, Cargo.lock unchanged); on anything else it writes
+  none and logs `crates.io proxy … unreachable: crates from crates.io`. Why: NAT data processing is 40% of the bill
+  (cloud#134), and every crate a VM's Rust build fetches crosses it. A cargo run inside a gate's `docker build`
+  is not covered.
 - **The branch releases' context/ live** (2026-11-30, #297): `ci/` pins main-15d4fba
   (`sha256:ce9321d4…`), which has #287's gates keeping `context/` and publish laying it over the checkout; it takes
   the hub's copy of `ci/build.gitlab-ci.yml` into gitlab.com/tacplus-dev/build (no looper has a token for it), then a
