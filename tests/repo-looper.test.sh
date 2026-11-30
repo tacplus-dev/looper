@@ -6576,8 +6576,7 @@ lacks "$(labels alpha 4)" "looper:landing"
 has "$OUT" "#4: HISTORY.md's line is on looper/alpha-4 for the nightly scan (looper#273)"
 main_unchanged
 # An old release (before the retirement, the managers') and a new one.
-git -C "$FIX/seed" commit -q --allow-empty -m old --date=2026-01-01T00:00:00Z
-GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git -C "$FIX/seed" commit -q --amend --no-edit --date=2026-01-01T00:00:00Z
+GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git -C "$FIX/seed" commit -q --allow-empty -m old --date=2026-01-01T00:00:00Z
 git -C "$FIX/seed" tag v0.9.0 && git -C "$FIX/seed" push -q origin main v0.9.0
 git -C "$FIX/seed" commit -q --allow-empty -m new && git -C "$FIX/seed" tag v1.2.3 && git -C "$FIX/seed" push -q origin main v1.2.3
 OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
@@ -6667,6 +6666,7 @@ pass
 scenario retired-propose-vm
 templates; pin_seed; vm_stub
 issue alpha 4 OPEN approved,feature "Add a thing."
+platform "- Nothing here"
 cat > "$FIX/propose.sh" <<'EOS'
 gh issue comment 4 --repo tacplus-dev/alpha --body "Design: do it this way."
 echo "- **A thing** (#4)" >> PROPOSALS.md && git add PROPOSALS.md && git commit -qm "PROPOSALS.md: #4" && "$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
