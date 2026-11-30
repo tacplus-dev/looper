@@ -32,6 +32,7 @@ while [[ $# -gt 0 ]]; do
     -X) method="$2"; shift 2 ;;
     --jq) jq="$2"; shift 2 ;;
     -H) shift 2 ;;
+    --paginate) shift ;;
     -f) fields+=("$2"); shift 2 ;;
     *) path="$1"; shift ;;
   esac
@@ -96,9 +97,10 @@ mr() { # n issue [mergeable [state [labels-json [created]]]]
   local n="$1"
   jq -c --argjson n "$n" --arg ref "looper/alpha-$2" --argjson labels "${5:-[]}" --arg at "${6:-2026-11-26T00:00:0${n}Z}" \
     '. + [{number: $n, title: "t\($n)", draft: false, created_at: $at, labels: $labels, body: "",
-           head: {sha: "h\($n)", ref: $ref, repo: {full_name: "tacplus-dev/alpha"}}}]' "$FIX/api/pulls" > "$FIX/api/pulls.new"
+           head: {sha: "h\($n)", ref: $ref, repo: {full_name: "tacplus-dev/alpha"}}, base: {sha: "b\($n)"}}]' "$FIX/api/pulls" > "$FIX/api/pulls.new"
   mv "$FIX/api/pulls.new" "$FIX/api/pulls"
   echo "{\"mergeable\": ${3:-true}}" > "$FIX/api/pulls_$n"
+  echo '[{"filename": "notes.md"}]' > "$FIX/api/pulls_${n}_files"
   echo '[]' > "$FIX/api/issues_${n}_comments"
   [[ "${4:-success}" == none ]] || status "h$n" looper/gates "${4:-success}"
 }
@@ -274,6 +276,80 @@ has "$FIX/calls" "shadow alpha merge-of-pulls_2_merge"
 [[ "$(cut -f2- "$FIX/home/looper-merger/shadow.tsv" | cut -f1-5)" == "alpha	1	h1	merge-of-pulls_1_merge	1
 alpha	2	h2	merge-of-pulls_2_merge	1" ]] || fail "shadow.tsv: $(cat "$FIX/home/looper-merger/shadow.tsv")"
 has "$FIX/out" "#1: shadow compile of merge-o: exit 1"
+pass
+
+# --- ROADMAP.md is Jody's: merged only as repo-looper --roadmap-allowed says (looper#273)
+# The check: records its arguments; $FIX/roadmap holds "EXIT LINE" (default 0).
+cat > "$TMP/bin/roadmap" <<'EOF'
+#!/usr/bin/env bash
+echo "roadmap $*" >> "$FIX/calls"
+read -r rc line < "$FIX/roadmap" 2>/dev/null || rc=0
+[[ -z "${line:-}" ]] || echo "$line"
+exit "$rc"
+EOF
+chmod +x "$TMP/bin/roadmap"
+roadmap_mr() { mr "$@"; echo '[{"filename": "notes.md"}, {"filename": "ROADMAP.md"}]' > "$FIX/api/pulls_${1}_files"; }
+RM=(LOOPER_MERGER_ROADMAP="$TMP/bin/roadmap")
+
+# A merge request that does not change ROADMAP.md is not asked about.
+fixture roadmap-untouched
+mr 7 41
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "roadmap "; has "$FIX/calls" "merge pulls_7_merge sha=h7"
+pass
+
+# Allowed (its issue at Jody's request, or its inherited line): merged.
+fixture roadmap-allowed
+roadmap_mr 7 41
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+has "$FIX/calls" "roadmap --repo alpha --roadmap-allowed 41 b7 h7"
+has "$FIX/calls" "merge pulls_7_merge sha=h7"; has "$FIX/out" "#7: changes ROADMAP.md, as #41 may"
+pass
+
+# Refused: held, said on the merge request and the issue once per head, the
+# issue needs-decision; never merged, and the gate not asked.
+fixture roadmap-refused
+roadmap_mr 7 41; mr 8 42
+echo "1 #41's text does not say it is at Jody's request" > "$FIX/roadmap"
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "merge pulls_7_merge"; has "$FIX/calls" "merge pulls_8_merge"
+hasnt "$FIX/calls" "--branch looper/alpha-41"
+has "$FIX/calls" "comment 7 The merger holds this: it changes ROADMAP.md, which only Jody changes, through an agent at his request, and #41's text does not say it is at Jody's request"
+has "$FIX/calls" "mark 7 <!-- looper-merger: ROADMAP.md held h7 -->"
+has "$FIX/calls" "comment 41 The merger holds #7: it changes ROADMAP.md, and #41's text does not say it is at Jody's request (looper#273)."
+has "$FIX/calls" "edit 41 --add-label needs-decision"
+has "$FIX/out" "#7: held: it changes ROADMAP.md, refused (#41's text does not say it is at Jody's request)"
+# The next pass: held already, said once.
+echo '[{"body": "The merger holds this.\n<!-- looper-merger: ROADMAP.md held h7 -->"}]' > "$FIX/api/issues_7_comments"
+: > "$FIX/calls"
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "comment 7"; hasnt "$FIX/calls" "edit 41"; hasnt "$FIX/calls" "merge pulls_7_merge"
+has "$FIX/out" "#7: changes ROADMAP.md, refused (#41's text does not say it is at Jody's request): held already at h7"
+pass
+
+# Not told (GitHub unreadable): it waits, nothing said; one naming no issue is held.
+fixture roadmap-untold
+roadmap_mr 7 41
+echo "2" > "$FIX/roadmap"
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "merge pulls_7_merge"; hasnt "$FIX/calls" "comment "; hasnt "$FIX/calls" "edit "
+has "$FIX/out" "#7: changes ROADMAP.md, and whether #41 may could not be told (exit 2): the next pass"
+pass
+fixture roadmap-no-issue
+roadmap_mr 7 41
+jq '.[0].head.ref = "feature"' "$FIX/api/pulls" > "$FIX/x" && mv "$FIX/x" "$FIX/api/pulls"
+[[ "$(merger "${RM[@]}")" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "roadmap "; hasnt "$FIX/calls" "merge pulls_7_merge"; hasnt "$FIX/calls" "edit "
+has "$FIX/calls" "comment 7 The merger holds this: it changes ROADMAP.md, which only Jody changes, through an agent at his request, and it names no issue whose text could ask for it"
+pass
+
+# A dry run says it would hold, and writes nothing.
+fixture roadmap-dry-run
+roadmap_mr 7 41
+echo "1 no" > "$FIX/roadmap"
+[[ "$(merger "${RM[@]}" -- --dry-run)" == 0 ]] || fail "exit"
+! grep -qvE '^(gate|roadmap) ' "$FIX/calls" || fail "a dry run wrote"
+has "$FIX/out" "#7: would hold: it changes ROADMAP.md, refused (no)"
 pass
 
 echo "looper-merger: all passed"

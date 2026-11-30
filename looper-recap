@@ -2257,7 +2257,7 @@ def report(night, classes, sdir, cov):
                    + f", redone {len(m['redone'])}" + (f" ({', '.join('#%d' % i for i in m['redone'])})" if m["redone"] else "")
                    + (f", {m['deferred']} left for the next" if m["deferred"] else "")
                    + build_times(m))
-    L.append("Managers: " + ("; ".join(mgs) or "none") + ".")
+    L.append("Managers: " + ("; ".join(mgs) or "none: they are retired (looper#273)") + ".")
     cc = night.get("concurrency")
     if cc and cc["passes"]:
         L.append(f"Concurrency (no caps, looper#107): over the kicker's {cc['passes']} passes, at most {cc['reports']['max']} reports at once"

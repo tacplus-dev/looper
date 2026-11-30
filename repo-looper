@@ -12,28 +12,38 @@
 #   repo-looper --repo NAME             the report of NAME's next ready issue (priority:high first)
 #   repo-looper --repo NAME --manage    the manager: lands the reports' queued branches on main in batches,
 #                                       one build a batch (the merge train, looper#86), while the repository
-#                                       has a report running or a land queued
+#                                       has a report running or a land queued. Retired (looper#273): it
+#                                       says so and exits 0, unless LOOPER_MANAGERS=1 (below)
 #   repo-looper --repo NAME --verdict DIR   the manager split in two (looper#90), its verdict job: the
 #                                       queued lands merged onto looper/staging, their gates run, staging
-#                                       pushed, the verdict written to DIR; never main
+#                                       pushed, the verdict written to DIR; never main. Retired, as --manage
 #   repo-looper --repo NAME --merge DIR    its manager job: main fast-forwarded to the staging the verdict
-#                                       in DIR names, and the verdicts posted; runs no repository code
+#                                       in DIR names, and the verdicts posted; runs no repository code.
+#                                       Retired, as --manage
 #   repo-looper --repo NAME --scan      the nightly scan: file issues, change no code but the relock of the
-#                                       pins it queues for the manager (looper#212); of the platform's
-#                                       roadmap repository, the suggestion pass (looper#50)
+#                                       pins it opens a merge request of (looper#212, looper#273), and the
+#                                       day's HISTORY.md lines and missing planning files it commits on main
+#                                       (looper#273); of the platform's roadmap repository, the suggestion
+#                                       pass (looper#50)
 #   repo-looper --repo NAME --list      print the ready issues; in a GitLab job, none while NAME
 #                                       has a report job queued, waiting or running there
 #   repo-looper --repo NAME --job-timeout N   the CI job timeout of issue N's report (its limit and an hour)
 #   repo-looper --repo NAME --gate-set BASE HEAD   the gate set of the diff BASE..HEAD by BASE's gate map, read
 #                                       from the forge (the kicker's, for a merge request's build status, looper#250)
+#   repo-looper --repo NAME --roadmap-allowed N BASE HEAD   whether issue N's change to ROADMAP.md in
+#                                       BASE...HEAD may merge (looper#123, #264), read from the forge: exit 0
+#                                       yes, 1 no (why on stdout), 2 when it cannot be told (the merger's
+#                                       check before a merge, looper#273)
 #   repo-looper --repo NAME --issue N --checkpoint MSG   push the checkout's work in progress (the model's step)
 #   repo-looper --repo NAME --issue-text [REPO#]N   an issue's text and comments as a run's model reads them
 #   repo-looper --repo NAME --pr-text [REPO#]N      (the model's read; and a pull request's): in its prompt's
 #                                       nonce blocks, each with its author's role (looper#219)
-#   repo-looper --repo NAME --issue N --land [--gates CMD] [--wait]   queue the report's commits with the
-#                                       manager (the model's step; the merge train lands them, looper#86) and,
-#                                       with --wait, wait for its verdict; on a looper VM, a pinned GitHub
-#                                       repository's: its merge request, built and opened (looper#250)
+#   repo-looper --repo NAME --issue N --land [--gates CMD] [--wait]   the model's step: on a looper VM, a
+#                                       pinned GitHub repository's report's merge request, built and opened
+#                                       (looper#250); anywhere else it refuses, the managers retired
+#                                       (looper#273). With LOOPER_MANAGERS=1: queue the report's commits with
+#                                       the manager (the merge train lands them, looper#86) and, with --wait,
+#                                       wait for its verdict
 #   repo-looper --repo NAME --issue N --build   a build job of the report's committed HEAD, in the build
 #                                       image it pins, and its verdict (the model's step, looper#71)
 #   repo-looper --repo NAME --issue N --wait-on URL [MSG]   the report waits on another run (a pipeline,
@@ -44,6 +54,18 @@
 #                                       ends; the issue backs off until then, or until something changes
 #                                       (looper#181): with --path, a push to main wakes it only when it
 #                                       changes one of those paths (looper#213)
+#
+# The managers are retired (looper#273; step 6 of tacplus-dev/roadmap
+# decisions/agentic-dev-flow-2026-11-25.md): a looper VM's report opens a
+# merge request (looper#250), the merger merges it (looper#251) and the
+# rolling check checks main (looper#249). Nothing queues with a manager any
+# more: --land refuses outside a looper VM; a closed issue's HISTORY.md line
+# waits on its branch for the nightly scan, which commits the day's lines (the
+# releases' too) and the missing planning files on main; the scan's relock is
+# a merge request; --manage, --verdict and --merge say they are retired and
+# exit 0, so a job an old CI file still plans ends quietly. LOOPER_MANAGERS=1
+# keeps the flow below, the managers and the merge train, whole: the hub's
+# rollback, and the tests', until step 2 of looper#273 deletes it.
 #
 # Managers and direct reports (looper#70; tacplus-dev/roadmap
 # decisions/looper-job-per-issue-2026-11-03.md). The pipeline's plan
@@ -301,12 +323,20 @@ while [[ $# -gt 0 ]]; do
     --merge) VERDICT_DIR="$2"; MODE=merge; shift 2 ;;
     --job-timeout) ISSUE="$2"; MODE=job-timeout; shift 2 ;;
     --gate-set) GS_BASE="${2:-}"; GS_HEAD="${3:-}"; MODE=gate-set; shift 3 || die "--gate-set needs BASE HEAD" ;;
+    --roadmap-allowed) ISSUE="${2:-}"; GS_BASE="${3:-}"; GS_HEAD="${4:-}"; MODE=roadmap-allowed; shift 4 || die "--roadmap-allowed needs N BASE HEAD" ;;
     --scan) MODE=scan; shift ;;
     --list) MODE=list; shift ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
 [[ -n "$REPO" ]] || die "no repository: --repo NAME (a $LOOPER_ORG repository)"
+# The managers are retired (looper#273): a manager's job an old CI file still
+# plans ends at once, mints no token and touches nothing.
+managers_on() { [[ "${LOOPER_MANAGERS:-}" == 1 ]]; }
+if [[ "$MODE" =~ ^(manage|verdict|merge)$ ]] && ! managers_on; then
+  log "the managers are retired (looper#273): a looper VM's report opens a merge request and the merger merges it; --${MODE} does nothing (LOOPER_MANAGERS=1 brings them back)"
+  exit 0
+fi
 [[ -z "$VERDICT_DIR" || "$VERDICT_DIR" == /* ]] || VERDICT_DIR="$PWD/$VERDICT_DIR"
 forge_need; need git
 
@@ -531,7 +561,7 @@ job_timeout() { # issue
   echo "${h}h"
 }
 [[ "$MODE" == job-timeout ]] && { job_timeout "$ISSUE"; exit 0; }
-if [[ "$MODE" != gate-set ]]; then need claude; mkdir -p "$RUNS"; fi
+if [[ ! "$MODE" =~ ^(gate-set|roadmap-allowed)$ ]]; then need claude; mkdir -p "$RUNS"; fi
 
 # The job's GitHub identity (looper#83; README, Only the manager writes main).
 # Once the pipeline's project has the apps (looper-token configured), no job
@@ -583,7 +613,7 @@ job_identity() {
   export GH_NO_UPDATE_NOTIFIER=1
 }
 job_identity
-[[ "$MODE" == gate-set ]] || forge_setup_git
+[[ "$MODE" =~ ^(gate-set|roadmap-allowed)$ ]] || forge_setup_git
 
 # git fetch from origin in a checkout or worktree, tried again a few times:
 # the manager's scratch worktrees share its checkout's refs, and two fetches at
@@ -1460,6 +1490,16 @@ mr_context() { # issue
   esac
 }
 
+# --land outside a looper VM (looper#273): the managers that took its queue
+# are retired, so it queues nothing and says where a land goes now.
+land_refused() {
+  local why="this run is on no looper VM"
+  [[ -z "${LOOPER_VM:-}" ]] || why="this looper VM's merge requests are off (LOOPER_VM_MR=0)"
+  [[ -z "${LOOPER_VM:-}" || "${LOOPER_VM_MR:-1}" == 0 ]] || why="$REPO is no GitHub repository, or this is no report's run (no LOOPER_RUN with its builds)"
+  log "nothing queued: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): $why. Leave your commits on $BRANCH, checkpoint, and say so in your last checkpoint: the issue's next run on a looper VM lands them." >&2
+  exit 1
+}
+
 # A land's STATE.md change is its last commit, touching STATE.md alone
 # (looper#131): the manager drops that commit when STATE.md is the rebase's
 # only conflict, and lands the rest. Commits since main that change STATE.md
@@ -1493,23 +1533,30 @@ state_last() { # issue
   log "$STATE_FILE's change is now the last commit, of its own (looper#131): a land whose only conflict is $STATE_FILE lands the rest"
 }
 
-# A closed issue's HISTORY.md line, for the manager (looper#70): its branch,
-# made afresh at main, carries it as .looper/history beside a land with
-# nothing to land; the issue is looper:landing until the manager appends it.
+# A closed issue's HISTORY.md line: its branch, made afresh at main, carries
+# it as .looper/history, and the nightly scan appends it (nightly_history,
+# looper#273). With the managers (LOOPER_MANAGERS=1, looper#70) it is a land
+# with nothing to land beside it, and the issue looper:landing until the
+# manager appends it.
 queue_history() { # issue line...
   local n="$1" b; shift; b="$(wip_branch "$n")"
   ( cd "$CHECKOUT" && fetch . main || exit 1
     idx="$(mktemp)"; trap 'rm -f "$idx"' EXIT
     GIT_INDEX_FILE="$idx" git read-tree origin/main
-    l="$(printf 'id=%s\nstate=queued\nqueued=%s\n' "$(date -u +%Y%m%dT%H%M%SZ)-$n-history" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | git hash-object -w --stdin)"
     h="$(printf '%s\n' "$@" | git hash-object -w --stdin)"
-    GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "100644,$l,.looper/land" --cacheinfo "100644,$h,.looper/history"
-    c="$(git commit-tree "$(GIT_INDEX_FILE="$idx" git write-tree)" -p origin/main -m "looper: HISTORY.md's line for #$n, for the manager")"
+    GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "100644,$h,.looper/history"
+    if managers_on; then
+      l="$(printf 'id=%s\nstate=queued\nqueued=%s\n' "$(date -u +%Y%m%dT%H%M%SZ)-$n-history" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | git hash-object -w --stdin)"
+      GIT_INDEX_FILE="$idx" git update-index --add --cacheinfo "100644,$l,.looper/land"
+    fi
+    c="$(git commit-tree "$(GIT_INDEX_FILE="$idx" git write-tree)" -p origin/main -m "looper: HISTORY.md's line for #$n, for the $(if managers_on; then echo manager; else echo "nightly scan"; fi)")"
     prev="$(git ls-remote origin "refs/heads/$b" | cut -f1)"
     git push -q --force-with-lease="refs/heads/$b:$prev" origin "$c:refs/heads/$b"
   ) || { log "could not queue HISTORY.md's line for #$n"; return 1; }
-  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_LANDING" >/dev/null || true
-  log "#$n: HISTORY.md's line queued with the manager"
+  if managers_on; then
+    forge_issue_edit "$REPO" "$n" --add-label "$LABEL_LANDING" >/dev/null || true
+    log "#$n: HISTORY.md's line queued with the manager"
+  else log "#$n: HISTORY.md's line is on $b for the nightly scan (looper#273)"; fi
 }
 
 # --- build jobs (looper#71) -----------------------------------------------------
@@ -4882,7 +4929,7 @@ commit_inherited() { # issue
 roadmap_inherited() { # issue git-dir base head
   local n="$1" d plus minus rc=0
   INHERIT_LINE=""
-  d="$(git -C "$2" diff --no-color -U0 "$3...$4" -- ROADMAP.md)"
+  d="$(roadmap_diff "$2" "$3" "$4")" || return 2
   plus="$(grep -E '^\+' <<<"$d" | grep -vE '^\+\+\+ ' || true)"
   minus="$(grep -E '^-' <<<"$d" | grep -vE '^--- ' || true)"
   # A change holding the issue's inherited line is judged as one (INHERIT_LINE), not at Jody's request.
@@ -4894,6 +4941,26 @@ roadmap_inherited() { # issue git-dir base head
   (( rc != 2 )) || return 2
   (( rc == 0 )) || { ROADMAP_WHY="#$n does not inherit its parent's approval: ${INHERIT_WHY:-it names no parent} (looper#264)"; return 1; }
   [[ "$plus" == *", the other half of $INHERIT_PARENT, "* ]] || { ROADMAP_WHY="#$n's inherited line does not name its parent, $INHERIT_PARENT (looper#264)"; return 1; }
+}
+
+# A change's diff of ROADMAP.md, base...head: in the git dir, else (-) the
+# forge's, with no clone (the merger's, looper#273).
+roadmap_diff() { # git-dir base head
+  if [[ "$1" != - ]]; then git -C "$1" diff --no-color -U0 "$2...$3" -- ROADMAP.md
+  else gh api "repos/$LOOPER_ORG/$REPO/compare/$2...$3" --jq '.files[]? | select(.filename == "ROADMAP.md") | .patch // empty'; fi
+}
+
+# --roadmap-allowed (looper#273): the merger's check before it merges a merge
+# request that changes ROADMAP.md, as the manager's was (roadmap_batch), from
+# the forge alone: main's ROADMAP.md is the forge's, never a checkout's. Exit
+# 0 allowed, 1 refused (ROADMAP_WHY on stdout), 2 when it cannot be told.
+roadmap_check() {
+  local rc=0 CHECKOUT=""
+  [[ "$ISSUE" =~ ^[0-9]+$ && "$GS_BASE" =~ ^[0-9a-f]{40}$ && "$GS_HEAD" =~ ^[0-9a-f]{40}$ ]] ||
+    die "--roadmap-allowed needs N BASE HEAD: an issue and two commits"
+  roadmap_allowed "$ISSUE" - "$GS_BASE" "$GS_HEAD" || rc=$?
+  (( rc != 1 )) || echo "$ROADMAP_WHY"
+  return "$rc"
 }
 
 # Whether a land (base...head) may change ROADMAP.md: by its issue's
@@ -5008,7 +5075,8 @@ The issue, #$n (its title and body, then each comment, oldest first):
 
 $(issue_texts "$n")
 PR
-  run_claude "$run/prompt.md" "$run/claude.log" "$(( $3 < 3600 ? $3 : 3600 ))" "$run" || log "proposing #$n exited non-zero"
+  # The issue's run (LOOPER_RUN, its builds): on a looper VM its --land opens a merge request, as a report's (looper#273).
+  run_claude "$run/prompt.md" "$run/claude.log" "$(( $3 < 3600 ? $3 : 3600 ))" "$run" "$n" || log "proposing #$n exited non-zero"
   hold "$n" "$LABEL_DECISION" "This is a \`$LABEL_FEATURE\` that no ROADMAP.md links (\`$LOOPER_ORG/$REPO:ROADMAP.md\`, \`$LOOPER_ORG/$LOOPER_ROADMAP_REPO:ROADMAP.md\`), so it is not built ($ISSUE_FLOW):$said Its design proposal is on this issue and in PROPOSALS.md. Once Jody approves the design and an agent adds it to a ROADMAP.md, linking this issue, remove \`$LABEL_DECISION\` and the looper builds it. Run record: $(run_record "$run")."
 }
 
@@ -5752,8 +5820,8 @@ PR
   state="$(forge_issue_view "$REPO" "$n" state .state)"
   labels="$(forge_issue_view "$REPO" "$n" labels '.labels[].name')"
   # HISTORY.md: a line for the closed issue, with the run's last commit on
-  # main if it landed one, queued with the manager (looper#70), which also adds
-  # the releases' lines.
+  # main if it landed one, on its branch for the nightly scan, which also adds
+  # the releases' lines (looper#273; the manager's, with LOOPER_MANAGERS=1).
   local title t line ended
   if [[ "$state" == CLOSED ]]; then
     title="$(forge_issue_view "$REPO" "$n" title .title)" || title=""
@@ -6823,9 +6891,10 @@ without its fixes, and a release's FROM at a floating tag ships whatever that ta
 (tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md).
 
 ## Fix
-The nightly maintenance: these moves and fixes, in one commit. The looper queues it on this issue's branch for the
+The nightly maintenance: these moves and fixes, in one commit. $(if managers_on; then echo "The looper queues it on this issue's branch for the
 manager's merge train, which lands it on the gates its diff calls for (the full gates, for a pin), and its verdict is
-a comment here. If it comes back (red: the new image's tools, a repository test of its pins, say), fix what it says
+a comment here."; else echo "The looper opens it as this issue's merge request, whose build status runs the
+gates its diff calls for (the full gates, for a pin); the merger merges it once green (looper#273)."; fi) If it comes back (red: the new image's tools, a repository test of its pins, say), fix what it says
 and land again; if it could not be queued, make these moves yourself (\`tacplus pin\` writes tacplus.lock's), verify
 and land them. A move under \`.github/workflows/\` needs \`$LABEL_WORKFLOWS\` on this issue (set by someone with write
 access) for the looper's token to push it.
@@ -6905,6 +6974,8 @@ maint_prepare() { # run-dir
   b="$(wip_branch "$MAINT_N")"
   if [[ -n "$(git -C "$CHECKOUT" ls-remote origin "refs/heads/$b")" ]]; then
     log "maintenance: #$MAINT_N's branch $b is on origin (its land queued, or its report's work): left to it"; MAINT_HELD=1
+  elif [[ "$(forge_mr_state "$REPO" "$(forge_mr_branch "$REPO" "$MAINT_N")" 2>/dev/null)" == open\ * ]]; then
+    log "maintenance: #$MAINT_N's merge request is open: left to it (looper#273)"; MAINT_HELD=1
   elif forge_issue_view "$REPO" "$MAINT_N" labels '.labels[].name' 2>/dev/null | grep -qx "$LABEL_IN_PROGRESS"; then
     log "maintenance: #$MAINT_N is $LABEL_IN_PROGRESS: left to its report"; MAINT_HELD=1
   fi
@@ -6985,6 +7056,7 @@ maint_land() { # run-dir taken-worktree report-dir
       new=1; log "maintenance: filed #$n"
     else log "maintenance: could not file the issue"; rm -rf "$MAINT_WT"; MAINT_WT=""; return 0; fi
   fi
+  if ! managers_on; then maint_mr "$run" "$n" "$new" "$msg"; rm -rf "$MAINT_WT"; MAINT_WT=""; return 0; fi
   b="$(wip_branch "$n")"; id="$(date -u +%Y%m%dT%H%M%SZ)-$n-relock"
   if ( cd "$MAINT_WT" && git add -A &&
        git commit -q -m "$msg (#$n)" \
@@ -7002,6 +7074,36 @@ maint_land() { # run-dir taken-worktree report-dir
     [[ -n "$new" || ! -s "$run/tools.patch" ]] || forge_issue_comment "$REPO" "$n" "The nightly scan of $(date -u +%F) could not queue its maintenance on \`$b\` (looper#226); make it yourself:"$'\n\n'"$( [[ ! -s "$run/relock.txt" ]] || sed 's/^/- /' "$run/relock.txt")$(maint_tools "$run/tools.md" "$run/tools.patch")"$'\n\n'"<details><summary>The CI tool fixes</summary>"$'\n\n```diff\n'"$(cat "$run/tools.patch")"$'\n```\n</details>' >/dev/null || true
   fi
   rm -rf "$MAINT_WT"; MAINT_WT=""
+}
+
+# The nightly maintenance as a merge request (looper#273): its commit on main,
+# pushed to the issue's looper/mr-NAME-N (the manager's token, as the land's
+# was: a pin under .github/workflows/), and the pull request opened, or the
+# open one updated; the issue looper:merge-request, so the kicker builds its
+# looper/gates status and the merger merges it. The scan builds nothing: that
+# status is its evidence.
+maint_mr() { # run-dir issue new msg
+  local run="$1" n="$2" mb r k url what
+  mb="$(forge_mr_branch "$REPO" "$n")"
+  what="$( [[ ! -s "$run/relock.txt" ]] || sed 's/^/- /' "$run/relock.txt")$(maint_tools "$run/tools.md" "$run/tools.patch")"
+  if ! ( cd "$MAINT_WT" && git add -A &&
+         git commit -q -m "$4 (#$n)" -m "$(cat "$run/relock.txt")$(maint_tools "$run/tools.md" "$run/tools.patch")" \
+           -m "The nightly maintenance (looper#212, looper#226): a pin moves in a commit, on the gates, never by a build." &&
+         { [[ -z "$MANAGER_GH" ]] || export GH_CONFIG_DIR="$MANAGER_GH"; } &&
+         git push -q -f origin "HEAD:refs/heads/$mb" ); then
+    log "maintenance: could not push $mb: #$n stays for its report to make"
+    [[ -n "$3" || ! -s "$run/tools.patch" ]] || forge_issue_comment "$REPO" "$n" "The nightly scan of $(date -u +%F) could not push its maintenance to \`$mb\` (looper#226); make it yourself:"$'\n\n'"$what"$'\n\n'"<details><summary>The CI tool fixes</summary>"$'\n\n```diff\n'"$(cat "$run/tools.patch")"$'\n```\n</details>' >/dev/null || true
+    return 0
+  fi
+  if ! r="$(forge_mr_open "$REPO" "$mb" "#$n: $(forge_issue_view "$REPO" "$n" title .title 2>/dev/null || echo "the nightly maintenance")" \
+              "The nightly maintenance of #$n, opened by the nightly scan of $(date -u +%F) (looper#212, looper#226, looper#273), on main $(git -C "$MAINT_WT" rev-parse --short HEAD^):"$'\n\n'"$what"$'\n\n'"The scan builds nothing: the build status a merge trusts is \`$MR_CONTEXT\` on this commit, the kicker's build on the gate set main's map gives its diff (looper#285). If it is red, or this is sent back, #$n's report fixes it and lands it again."$'\n\n'"<!-- looper-mr issue=$n -->")"; then
+    log "maintenance: $mb is pushed, but GitHub did not open its merge request: #$n stays for its report to open"; return 0
+  fi
+  read -r k url <<<"$r"
+  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_MR" >/dev/null ||
+    log "maintenance: #$n could not be labelled $LABEL_MR: no build status is started for #$k (looper#285)"
+  [[ -n "$3" ]] || forge_issue_comment "$REPO" "$n" "The nightly scan of $(date -u +%F) opened the nightly maintenance as the merge request [#$k]($url) (looper#212, looper#226, looper#273):"$'\n\n'"$what" >/dev/null || true
+  log "maintenance: the merge request #$k of $mb for #$n, $url"
 }
 
 # Main's ruleset, each night (looper#233): a public repository's
@@ -7046,6 +7148,73 @@ Main's ruleset (looper#83; README, Only the manager writes main) is what keeps a
   else log "scan: $REPO's ruleset fails looper-ruleset check ($out), and the issue could not be filed: the next scan files it"; fi
 }
 
+# HISTORY.md and the planning files, each night (looper#273): what the
+# managers wrote. One commit on main, the scan's (land: the manager's token,
+# as its PROPOSALS.md), of the missing planning files from their templates
+# and the day's lines: each closed issue's, from its branch looper/NAME-N
+# (queue_history), and each release tag HISTORY.md does not name yet that was
+# made in the last RELEASE_DAYS days (7: a night the scan missed is caught up;
+# an older one, before the managers' retirement, was theirs). An issue's
+# branch whose lines are on main is deleted then, unless it moved; one of an
+# issue open again (its next run works on it) is left alone. A line queued
+# with a manager before the retirement is taken the same way.
+RELEASE_DAYS="${LOOPER_RELEASE_DAYS:-7}"
+nightly_history() { # run-dir
+  local run="$1" sha ref n l t d took=() now; now="$(date +%s)"
+  : > "$run/history.txt"
+  while read -r sha ref; do
+    [[ "$ref" =~ ^refs/heads/looper/${REPO//./\\.}-([0-9]+)$ ]] || continue
+    n="${BASH_REMATCH[1]}"
+    fetch "$CHECKOUT" "+$ref:refs/looper/history/$n" || continue
+    l="$(git -C "$CHECKOUT" show "$sha:.looper/history" 2>/dev/null)" && [[ -n "$l" ]] || continue
+    [[ "$(forge_issue_view "$REPO" "$n" state .state 2>/dev/null)" == CLOSED ]] || continue
+    printf '%s\n' "$l" >> "$run/history.txt"; took+=("$ref $sha $n")
+  done < <(git -C "$CHECKOUT" ls-remote origin 'refs/heads/looper/*' 2>/dev/null | tr '\t' ' ')
+  if fetch "$CHECKOUT" '+refs/tags/v*:refs/tags/v*'; then
+    for t in $(release_tags); do
+      ! git -C "$CHECKOUT" show origin/main:HISTORY.md 2>/dev/null | grep -qF " looper release $t (" || continue
+      d="$(git -C "$CHECKOUT" for-each-ref --format='%(creatordate:unix)' "refs/tags/$t")"
+      [[ "$d" =~ ^[0-9]+$ ]] && (( now - d <= RELEASE_DAYS * 86400 )) || continue
+      echo "- $(date -u +%F) looper release $t ($(forge_web "$REPO" release "$t"))" >> "$run/history.txt"
+    done
+  else log "scan: the release tags could not be read: their HISTORY.md lines wait for the next night"; fi
+  land "HISTORY.md and the planning files: the nightly's (looper#273)" nightly_planning "$run/history.txt"
+  fetch "$CHECKOUT" main || return 0
+  for l in "${took[@]+"${took[@]}"}"; do
+    read -r ref sha n <<<"$l"
+    git -C "$CHECKOUT" show "$sha:.looper/history" | while IFS= read -r t; do
+      [[ -z "$t" ]] || git -C "$CHECKOUT" show origin/main:HISTORY.md | grep -qxF -- "$t" || exit 1
+    done || continue
+    git -C "$CHECKOUT" push -q --force-with-lease="$ref:$sha" origin --delete "${ref#refs/heads/}" 2>/dev/null &&
+      log "#$n: its HISTORY.md line is on main: deleted ${ref#refs/heads/}" || log "#$n: ${ref#refs/heads/} is not deleted (pushed to since, or the push refused): the next night tries again"
+  done
+}
+# Lands queued with a manager before the retirement (looper#273): none will
+# be merged, so each night every issue still looper:landing is freed, and one
+# whose branch holds a land queued is told, once: its next run, on a looper
+# VM, lands it again as a merge request.
+RETIRED_MARK="<!-- looper-retired-land -->"
+retired_landing() {
+  local n b c
+  for n in $(landing_issues 2>/dev/null); do
+    b="$(wip_branch "$n")"
+    if fetch "$CHECKOUT" "+refs/heads/$b:refs/looper/retired/$n" 2>/dev/null &&
+       git -C "$CHECKOUT" show "refs/looper/retired/$n:.looper/land" 2>/dev/null | grep -qx state=queued &&
+       ! git -C "$CHECKOUT" cat-file -e "refs/looper/retired/$n:.looper/history" 2>/dev/null &&
+       c="$(forge_issue_comments "$REPO" "$n" 2>/dev/null)" && ! grep -qF -- "$RETIRED_MARK" <<<"$c"; then
+      forge_issue_comment "$REPO" "$n" "Its land queued on \`$b\` will not be merged: the managers are retired (looper#273). The issue is \`$LABEL_LANDING\` no more, and its next run, on a looper VM, lands its commits again with \`--land\`, which opens a merge request (looper#250).
+$RETIRED_MARK" >/dev/null || true
+    fi
+    forge_issue_edit "$REPO" "$n" --remove-label "$LABEL_LANDING" >/dev/null &&
+      log "#$n: $LABEL_LANDING removed: no manager merges a land any more (looper#273)" || log "#$n: $LABEL_LANDING could not be removed"
+  done
+}
+# In land's worktree at main: the missing planning files, then the lines HISTORY.md lacks.
+nightly_planning() { # lines-file
+  add_planning_files
+  [[ ! -s "$1" ]] || append_history_new "$(cat "$1")"
+}
+
 scan() {
   local run before report base taken gates=""; run="$RUNS/$(date -u +%Y%m%dT%H%M%SZ)-scan"; mkdir -p "$run"
   sync_checkout
@@ -7058,6 +7227,8 @@ scan() {
   BUILD_JOBS=""
   if build_jobs origin/main; then BUILD_JOBS=1; log "$REPO pins its build image: this scan reads the nightly build's gates, its model with no container runtime"; fi
   if [[ "$REPO" == "$LOOPER_ROADMAP_REPO" ]]; then suggest_scan "$run"; return; fi
+  # What the managers wrote on main (looper#273): with them back, theirs.
+  managers_on || { nightly_history "$run"; retired_landing; }
   report="$(security_report "$run")"
   [[ -z "$BUILD_JOBS" ]] || gates="$(gates_record "$run")"
   ensure_labels "$REPO"
@@ -7179,8 +7350,11 @@ disk_log() {
 }
 
 case "$MODE" in
-  # The model's step in a report: the manager merges it (looper#70).
-  land) if mr_wanted; then mr_request; else land_request; fi ;;
+  # The model's step in a report: its merge request on a looper VM (looper#250);
+  # the manager's queue only while LOOPER_MANAGERS=1 keeps them (looper#273).
+  land) if mr_wanted; then mr_request; elif managers_on; then land_request; else land_refused; fi ;;
+  # The merger's check of a merge request that changes ROADMAP.md (looper#273).
+  roadmap-allowed) roadmap_check ;;
   # The model's build request in a pinned repository's report (looper#71).
   build) build_request ;;
   # The model's step when what is left waits on another run (looper#171).

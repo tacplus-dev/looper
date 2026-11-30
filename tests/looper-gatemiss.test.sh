@@ -193,6 +193,7 @@ LOGIN=someone land 5 vm looper-vm
 record fail 2
 run
 has "$OUT" "no single culprit"
+has "$OUT" "nothing filed (the managers are retired, looper#273: a merge request's culprit is the rolling check's bisect and issue, looper#249)"
 lacks "$CALLS" "issue create"
 pass
 

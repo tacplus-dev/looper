@@ -1292,6 +1292,19 @@ the looper then marks it `promoted` or `declined` here with the date.
   merger does not have it (a green merge request changing ROADMAP.md merges unchecked today) and would get it.
   Dropped: gatemiss's and the recap's manager readers. Step 2 must keep the `looper/gates` status build, the merger's
   trust anchor, which is a build-project job, somewhere once the `build` runner and spot pool go (cloud#114, cluster#74).
+  **Step 1 built** (2026-11-30, #273's merge request): no manager is planned or kicked, and no report runs in a GitLab
+  job (a repository on no VM, or whose VM did not start, waits); `--land` off a VM refuses; `--manage`, `--verdict` and
+  `--merge` exit 0, retired; the nightly scan commits the day's HISTORY.md lines (closed issues', recent releases')
+  and missing planning files on main directly, as its PROPOSALS.md already was, instead of the proposed nightly merge
+  request (no build to buy for a docs commit), and frees every `looper:landing`, telling an issue whose land was
+  queued; the relock is a merge request; the merger holds a ROADMAP.md change `repo-looper --roadmap-allowed` refuses;
+  a proposal run's `--land` on a VM opens a merge request (the gap found landing this entry). `LOOPER_MANAGERS=1` keeps
+  the old flow whole, the hub's rollback and the tests', until step 2. **Left, step 2:** delete the train, the managers'
+  modes, `LOOPER_MANAGERS` and their tests (well over 1,500 lines of `repo-looper` and most of
+  `tests/repo-looper.test.sh`'s manager scenarios); the build project's land jobs, `build-light` and `build-report`;
+  where `looper/gates`, release and nightly builds run (the design's option a, the rolling check's machines,
+  recommended); the hub drops the `looper-manager` GitLab environment and its variables after a day with no manager
+  job; then the comment on cloud#114 and cluster#74 that they block on.
 - **Retire looper-docker, its broker and the host socket's path** (2026-11-03, #71): done in #73 (2026-11-26): `looper-docker`, `looper-docker-broker`, their
   test and the `looper-docker` user are gone; no model has a container runtime; an unpinned repository's report
   holds its issue stuck and its land is sent back, each saying to pin it first. The socket-gid guard (#68, #69)
