@@ -331,7 +331,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   once per head; an optional shadow compile measured, never required. `looper-vm merger --org ORG` is its machine's
   process (tacplus-dev/cloud#111: no socket, no model): a pass per repository with a merge request, as looper-token's
   `merger` role (its key and app settings, the manager's until tacplus-merger exists), and `looper-ruleset` adds the
-  merger's own App as a bypass actor once it has one. Tested against stubs; live once cloud#111 pins an image with
+  merger's own App as a bypass actor once it has one. Every line that process writes is `[time] merger: ...` (#295,
+  for the hub's `looper-vm-diagnose`): each pass's repositories (or none), each merge request's verdict, and an
+  exit with its reason. The machine's other containers (the orchestrator's `looper-check needed`, exit 1 when no
+  check is needed) are cloud's to name (tacplus-dev/cloud#132). Tested against stubs; live once cloud#111 pins an image with
   it and `looper-check` (PROPOSALS.md);
   the rolling check of main (`looper-check`, #249, in the image, tested with a stub builder and gh; `looper-vm check`
   the reserved machines' mode, a check per repository until all are idle, then exit 0 so the machine sizes to 0,
