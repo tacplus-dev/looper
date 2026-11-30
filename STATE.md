@@ -1,10 +1,18 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by looper (#295).
+Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by looper (#273).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
   `build:2.6` environment (#1, #26, #102); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
+- **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
+  GitLab (a repository on no looper VM, or whose VM did not start, waits for it); `--land` off a looper VM refuses, on one it opens
+  a merge request (a proposal run's too) and the merger merges it, holding one that changes ROADMAP.md unless
+  `repo-looper --roadmap-allowed` allows it; `--manage`, `--verdict` and `--merge` exit 0, retired; the nightly scan commits
+  the day's HISTORY.md lines (closed issues', recent releases') and missing planning files on main, frees every
+  `looper:landing` (telling an issue whose land was queued), and opens its relock as a merge request. Everything below about
+  managers, the merge train and `looper:landing` is the old flow, kept behind `LOOPER_MANAGERS=1` (the hub's rollback) until
+  step 2 deletes it with the GitLab land builds; live once the hub copies the CI files with an image of this change.
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
   the Mac (#24); it starts the pipeline for a ready issue with no report job, that issue read itself first (the search lags: #175, one request more a start; the plan reads each it plans so too), or a
@@ -321,8 +329,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   `looper:hold`'s and `looper:hub-copy`'s, were over GitHub's 100 characters: never created, so on 2026-11-29 four
   merge requests' issues were not held and none was built); one run
   per issue by a forge claim, `looper/claim-NAME-N`, compare-and-swap, renewed, given up at the end and on SIGTERM (on a
-  VM, and for a VM project's fallback report here); `LOOPER_VM_MR=0` in the VM's environment keeps its reports
-  queueing with the manager (the hub's switch until the merger, #251); the merger reads its issue from
+  VM, and for a VM project's fallback report here); `LOOPER_VM_MR=0` in the VM's environment makes its `--land`
+  refuse (it queued with the manager until #273); the merger reads its issue from
   `looper/mr-NAME-N` and takes `looper:merge-request` off on a merge or a send-back (left open: its next run is
   told so); live once the hub copies `ci/build.gitlab-ci.yml` and both CI files pin a looper image built from #285's
   merge (PROPOSALS.md, "The merge request's context live");
