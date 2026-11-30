@@ -319,13 +319,16 @@ variables:
   BUILD_CHILD_VERDICT: "true"
 
 # The looper image every job runs in: main's attested build of a reviewed
-# commit, by digest (looper#115), main-b7830b3 (looper#285). The release input
+# commit, by digest (looper#115), main-15d4fba (looper#297). The release input
 # needs one whose looper-build has the branch releases (main-0ef5aa2 on,
 # looper#252): an older plan ignores BUILD_RELEASE. The context input needs
 # one whose looper-build reads BUILD_CONTEXT (main-b7830b3 on, looper#285):
-# an older one sets tacplus-dev/build, never looper/gates.
+# an older one sets tacplus-dev/build, never looper/gates. A release needs
+# one whose gates keep context/ and whose publish lays it over the checkout
+# (main-40cfa02 on, looper#287): an older one publishes from a fresh checkout,
+# without the gates' outputs a Dockerfile COPYs.
 default:
-  image: ghcr.io/tacplus-dev/looper@sha256:a65e1f1edfdf2c65fd8366b756b4086b0b5d24cec33ccf7781d21071a903e58d
+  image: ghcr.io/tacplus-dev/looper@sha256:ce9321d44177581248853ad3dc9f34a2918a4a657c7cfbc45613d2bb6774cda2
   tags: [arm64, build]
   retry:
     max: 2

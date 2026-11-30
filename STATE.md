@@ -150,7 +150,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   check passed, with **rootless BuildKit and no host Docker** in `BUILD_BUILDER_IMAGE` (`tacplus-image-build`,
   tacplus#315; its daemon failing to start fails the job), else, while that is empty, `docker buildx` in the looper
   image on `BUILD_DOCKER_TAGS`, the plan saying so, and its SBOM by `sbom-<repo>` in the looper image (#73, step 1);
-  the image is of the commit as its gates built it (#287): a release's gates keep the untracked files its Dockerfile
+  the image is of the commit as its gates built it (#287; `ci/` pins main-15d4fba, which has it, live once the build
+  project holds that copy, #297): a release's gates keep the untracked files its Dockerfile
   COPYs (`context/`: kernel's, eventbus's and stratum's jars) and publish lays them over its checkout; a COPY of what
   is neither tracked nor built, or of one machine's binary (an ELF by a path with no `${TARGETARCH}`) into a
   multi-platform image, fails publish before any build, naming it (gateway's, llmproxy's and operator's release
