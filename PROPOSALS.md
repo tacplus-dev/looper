@@ -4,6 +4,15 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A security scan reused by what it scanned** (2026-11-30, #309; tacplus-dev/cloud#134, the bill): 197
+  `security-*` jobs (2,039 run-minutes) for 35 merges, the same content scanned at its merge request's gate, again
+  on main and again by the nightly. `looper-scan run` would key the scanners' output (raw/, norm/, SBOMs) by the
+  tree hash, the content of the gates' `built/` and `generated/`, the tools' versions and `looper-scan`'s own hash,
+  and the kind's tool set; store it in `security-<repo>` as `scan-<key hash>`; and a build or release of the same key
+  within `BUILD_SCAN_REUSE_HOURS` (24: the databases have no identity known before a run) restores it and runs the
+  policy again (a land's base, the last nightly and an exception's expiry differ between the two), saying whose scan
+  it reused. The nightly always scans; anything missing, unreadable, mismatched or stale scans. Needs a decision:
+  minutes or the job count (a plan-time skip, larger), the bound, and whether a release may reuse.
 - **The branch releases' context/ live** (2026-11-30, #297): `ci/` pins main-15d4fba
   (`sha256:ce9321d4…`), which has #287's gates keeping `context/` and publish laying it over the checkout; it takes
   the hub's copy of `ci/build.gitlab-ci.yml` into gitlab.com/tacplus-dev/build (no looper has a token for it), then a
