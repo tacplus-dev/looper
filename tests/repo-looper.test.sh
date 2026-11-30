@@ -6544,7 +6544,7 @@ scenario retired-modes
 for m in --manage "--verdict $FIX/verdict" "--merge $FIX/verdict"; do
   # shellcheck disable=SC2086 # the mode and its directory, two words
   OUT="$(looper "${RETIRED[@]}" -- --repo alpha $m 2>&1)" || { echo "$OUT"; fail "$m exited non-zero"; }
-  has "$OUT" "the managers are retired (looper#273)"; has "$OUT" "--${m%% *} does nothing"
+  has "$OUT" "the managers are retired (looper#273)"; has "$OUT" "${m%% *} does nothing"
 done
 main_unchanged
 [[ ! -e "$FIX/work/alpha/checkout" && ! -e "$FIX/verdict" ]] || fail "a retired mode touched its checkout or verdict"
@@ -6556,7 +6556,7 @@ echo 'git commit -q --allow-empty -m fix && "$ROOT/repo-looper" --repo alpha --i
 run_alone "${RETIRED[@]}"
 l="$(cat "$FIX/land-4")"
 has "$l" "nothing queued: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this run is on no looper VM."
-has "$l" "rc 1"; lacks "$l" "queued: the manager"
+has "$l" "rc 1"; lacks "$l" "queued: the manager of"
 ! origin cat-file -e looper/alpha-4:.looper/land 2>/dev/null || fail "a land queued: $(origin show looper/alpha-4:.looper/land)"
 lacks "$(labels alpha 4)" "looper:landing"
 main_unchanged
