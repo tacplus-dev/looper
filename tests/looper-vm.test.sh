@@ -160,7 +160,9 @@ pass
 # --- the merger's machine (looper#251, tacplus-dev/cloud#111) -------------------
 # No model, no container socket: every LOOPER_MERGER_POLL seconds one
 # `looper-merger pass` per repository with an open merge request into main
-# (one search, --except's left out), one at a time, as the merger's token, with
+# (one GraphQL query of the org's repositories and their open merge requests
+# into main, --except's left out: an installation token's `gh search prs` found
+# none on the machine, looper#295), one at a time, as the merger's token, with
 # the machine's settings (it is given none). A pass that fails or hangs costs
 # its own repository's turn; SIGTERM stops it at once (it holds no state).
 cat > "$TMP/bin/looper-merger" <<'EOF'
@@ -173,10 +175,10 @@ EOF
 chmod +x "$TMP/bin/looper-merger"
 cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-case "$1 $2" in "search issues"|"search prs") ;; *) exit 1 ;; esac
+case "$1 $2" in "search issues"|"api graphql") ;; *) exit 1 ;; esac
 echo "gh $*" >> "$FIX/calls"
-[[ ! -e "$FIX/gh-fails" ]] || exit 1
-if [[ "$2" == prs ]]; then cat "$FIX/prs"; else cat "$FIX/org"; fi
+[[ ! -e "$FIX/gh-fails" ]] || { echo "GraphQL: API rate limit exceeded" >&2; exit 1; }
+if [[ "$2" == graphql ]]; then cat "$FIX/repos"; else cat "$FIX/org"; fi
 EOF
 merger_vm() { # [VAR=value...]
   env -u CLAUDE_CODE_OAUTH_TOKEN FIX="$FIX" PATH="$TMP/bin:$PATH" LOOPER_TOKEN="$TMP/bin/looper-token" LOOPER_VM_MERGER="$TMP/bin/looper-merger" \
@@ -184,13 +186,15 @@ merger_vm() { # [VAR=value...]
 }
 passes() { grep -c "^merger pass --repo $1 " "$FIX/calls" || true; } # repo
 fixture merger-org
-printf 'beta\ngamma\nalpha\nbeta\n' > "$FIX/prs"; touch "$FIX/merger-fails-beta"
+printf 'beta 2\ndelta 0\ngamma 1\nalpha 1\n' > "$FIX/repos"; touch "$FIX/merger-fails-beta"
 ARGS=(--org tacplus-dev --except alpha)
 merger_vm
 until_true "two passes each of beta and gamma" eval '(( $(passes beta) >= 2 && $(passes gamma) >= 2 ))'
 (( $(passes alpha) == 0 )) || fail "alpha, --except'd, was passed"
 c="$(cat "$FIX/calls")"
-has "$c" "gh search prs --owner tacplus-dev --state open --base main"
+has "$c" "gh api graphql --paginate -f org=tacplus-dev"
+has "$c" 'pullRequests(states: OPEN, baseRefName: "main")'
+(( $(passes delta) == 0 )) || fail "delta, with no merge request, was passed"
 has "$c" "token merger $FIX/cache/vm/gh"
 has "$c" "merger pass --repo gamma gh=$FIX/cache/vm/gh org=tacplus-dev key=tacplus-manager app=5632100 trusted=tacplus-reader[bot] check=tacplus-check[bot] dir=$FIX/cache/merger model=none"
 grep -q "\] merger: beta: the merger's pass failed (exit 2): .*could not read beta" "$FIX/vm.out" || fail "beta's failure not said"
@@ -201,19 +205,41 @@ kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
 # machine's log is grepped for it beside the VM's other containers'), and each
 # pass says what it takes.
 o="$(cat "$FIX/vm.out")"
-has "$o" "] merger: a pass of beta, gamma"
+has "$o" "] merger: a pass of beta, gamma (of the 3 repositories it read)"
 has "$o" "[2026-11-30T04:30:00Z] merger: tacplus-dev/gamma: a merger's pass"
 bad="$(grep -v '^\[[0-9TZ:-]*\] merger: ' <<<"$o" || true)"
 [[ -z "$bad" ]] || fail "lines not the merger's: $bad"
 pass
 
-# A search that finds no merge request says so, each pass.
+# A list that finds no merge request says so, each pass, with how many
+# repositories it read.
 fixture merger-none
-: > "$FIX/prs"; ARGS=(--org tacplus-dev)
+printf 'alpha 0\nbeta 0\n' > "$FIX/repos"; ARGS=(--org tacplus-dev)
 merger_vm
-until_true "two searches" eval '(( $(grep -c "^gh search prs" "$FIX/calls") >= 2 ))'
+until_true "two lists" eval '(( $(grep -c "^gh api graphql" "$FIX/calls") >= 2 ))'
 kill -TERM "$VM"; wait "$VM" || true; VM=""
-has "$(cat "$FIX/vm.out")" "merger: no repository of tacplus-dev has an open merge request into main"
+has "$(cat "$FIX/vm.out")" "merger: no repository of tacplus-dev has an open merge request into main (of the 2 repositories it read)"
+pass
+
+# A list that fails, or that sees no repository at all (a token that reads
+# none), is never "no merge request": it says so, with GitHub's own words.
+fixture merger-list-fails
+touch "$FIX/gh-fails"; ARGS=(--org tacplus-dev)
+merger_vm
+until_true "two lists" eval '(( $(grep -c "^gh api graphql" "$FIX/calls") >= 2 ))'
+kill -TERM "$VM"; wait "$VM" || true; VM=""
+o="$(cat "$FIX/vm.out")"
+has "$o" "merger: the repositories of tacplus-dev with a merge request could not be read: GraphQL: API rate limit exceeded"
+grep -q "no repository of" <<<"$o" && fail "a failed list read as no merge request"
+pass
+fixture merger-sees-none
+: > "$FIX/repos"; ARGS=(--org tacplus-dev)
+merger_vm
+until_true "two lists" eval '(( $(grep -c "^gh api graphql" "$FIX/calls") >= 2 ))'
+kill -TERM "$VM"; wait "$VM" || true; VM=""
+o="$(cat "$FIX/vm.out")"
+has "$o" "merger: the repositories of tacplus-dev with a merge request could not be read: its token sees no repository of tacplus-dev"
+grep -q "no repository of tacplus-dev has" <<<"$o" && fail "an empty list read as no merge request"
 pass
 
 # An exit it did not choose (here its gate's clones' directory cannot be made)
