@@ -102,6 +102,34 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
         { echo "gh: go.opentelemetry.io/$m ${v:-missing}, not v1.47.0 or later" >&2; exit 1; }; done; \
     gh help api >/dev/null; \
     go clean -cache -modcache; rm -rf "$d"
+# buildkitd and buildctl, replaced as gh is (looper#270): build:2.7's (BuildKit
+# 0.34.2, tacplus-dev/tacplus#315) have go.opentelemetry.io/otel v1.46.0 and
+# otel/sdk v1.46.0, and call their GO-2026-6975 (baggage.Parse) and
+# GO-2026-6974 (attrnorm.Truncate), fixed in v1.47.0. Built here from BuildKit's
+# module at the base's version, its source by its module checksum, in its own
+# go.mod (its excludes kept) with BUILDKIT_OTEL_VERSION and the base's go-archive
+# and x/net, the base's tags and version stamp (its tag's commit), after the
+# record above, so the scan says they are this image's. Drop it when build:2.7
+# itself carries otel v1.47.0 or later in both (tacplus-dev/tacplus#1109).
+ARG BUILDKIT_VERSION=0.34.2 BUILDKIT_COMMIT=8c579433824224dc64a158cf8734495b6e2b186a BUILDKIT_OTEL_VERSION=1.47.0 \
+    BUILDKIT_GO_ARCHIVE_VERSION=0.3.3 BUILDKIT_X_NET_VERSION=0.62.0
+RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
+    (export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; bk=github.com/moby/buildkit; o=go.opentelemetry.io/otel; \
+      go-fetch version; go-fetch mod download "$bk@v$BUILDKIT_VERSION"; \
+      cp -R "$(go mod download -json "$bk@v$BUILDKIT_VERSION" | jq -r .Dir)" "$d/buildkit"; chmod -R u+w "$d/buildkit"; cd "$d/buildkit"; \
+      go mod edit -require "$o@v$BUILDKIT_OTEL_VERSION" -require "$o/sdk@v$BUILDKIT_OTEL_VERSION" -require "$o/trace@v$BUILDKIT_OTEL_VERSION" \
+        -require "github.com/moby/go-archive@v$BUILDKIT_GO_ARCHIVE_VERSION" -require "golang.org/x/net@v$BUILDKIT_X_NET_VERSION"; \
+      go-fetch mod tidy; \
+      ldflags="-X $bk/version.Version=v$BUILDKIT_VERSION -X $bk/version.Revision=$BUILDKIT_COMMIT -X $bk/version.Package=$bk"; \
+      CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -tags "osusergo netgo static_build seccomp" -o /usr/local/bin/buildkitd ./cmd/buildkitd; \
+      CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o /usr/local/bin/buildctl ./cmd/buildctl); \
+    for b in buildkitd buildctl; do \
+      "$b" --version | grep -qx "$b github.com/moby/buildkit v$BUILDKIT_VERSION $BUILDKIT_COMMIT"; \
+      go version "/usr/local/bin/$b" | grep -qx "/usr/local/bin/$b: $GO_TOOLCHAIN"; \
+      for m in otel otel/sdk otel/trace; do v="$(go version -m "/usr/local/bin/$b" | awk -v m="go.opentelemetry.io/$m" '$1 == "dep" && $2 == m { print $3 }')"; \
+        test -n "$v" && test "$(printf '%s\n' "v$BUILDKIT_OTEL_VERSION" "$v" | sort -V | head -n1)" = "v$BUILDKIT_OTEL_VERSION" || \
+          { echo "$b: go.opentelemetry.io/$m ${v:-missing}, not v$BUILDKIT_OTEL_VERSION or later (GO-2026-6974, GO-2026-6975)" >&2; exit 1; }; done; done; \
+    go clean -cache -modcache; rm -rf "$d"
 # The build pipeline's security checks (looper-scan, looper#49): every scanner
 # pinned, each release archive checked against its sha256 here (linux/arm64,
 # as the image), govulncheck, OSV-Scanner, Trivy and gosec by their module checksums
