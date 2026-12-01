@@ -341,6 +341,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   `looper/mr-NAME-N` and takes `looper:merge-request` off on a merge or a send-back (left open: its next run is
   told so); live once the hub copies `ci/build.gitlab-ci.yml` and both CI files pin a looper image built from #285's
   merge (PROPOSALS.md, "The merge request's context live");
+  a VM's local build fetches its crates through `LOOPER_CRATES_MIRROR`, cloud#136's crates.io proxy, when its probe
+  answers, else from crates.io (#310; tested with a stub curl, unchecked live until cloud#136's proxy and its URL reach
+  the VMs; a Dockerfile's cargo not covered);
   `looper-merger pass --repo NAME` (#251, the agentic flow's step 5), a fixed program that reads and writes the forge
   alone: a merge request with a trusted login's green `looper/gates` status on its head (the kicker's build's, #285)
   merged at once, unbuilt, as one merge commit at that head, while the rolling check's gate (`looper-check gate`,
