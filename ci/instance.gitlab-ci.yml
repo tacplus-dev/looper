@@ -36,7 +36,7 @@ variables:
   LOOPER_PIPELINE: $CI_PROJECT_PATH
   # The looper image by digest, never a tag (looper#115): this file's jobs and
   # the plan's (looper-dispatch plan), which verifies no attestation here.
-  LOOPER_JOB_IMAGE: ghcr.io/tacplus-dev/looper@sha256:ce9321d44177581248853ad3dc9f34a2918a4a657c7cfbc45613d2bb6774cda2
+  LOOPER_JOB_IMAGE: ghcr.io/tacplus-dev/looper@sha256:4d5b9c810a4e64695251c7b439b0fe2adae43f7a234bcef126bd190dc5e95e6d
 
 default:
   image: $LOOPER_JOB_IMAGE
