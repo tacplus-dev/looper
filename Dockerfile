@@ -26,7 +26,7 @@
 # (looper#234, #258: a release builds no floating tag), a literal the nightly
 # relock reads and moves to the line's newest build. The line is written here
 # alone: the image's (LOOPER_TACPLUS_LINE) is its base's own TACPLUS_LINE.
-ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261129-d295f75@sha256:c48d0a8053f354673d6cd159a94aa5c42ff3aa09bf9fb683a733d810ae15c7b0
+ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261130-d295f75@sha256:f83126b0713f2f3444ca6dd6bb01f648242735bc578d95bc38211f5b9bff0d6c
 ARG CLAUDE_CODE_VERSION=2.1.308
 
 FROM ${BUILD_IMAGE}
