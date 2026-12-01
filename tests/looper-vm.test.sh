@@ -518,6 +518,117 @@ has "$(cat "$FIX/docker-runs")" "-v /mnt/disks/cache:$FIX/cache -v /mnt/disks/ca
 grep -q -- "^run -d --privileged .* -v /mnt/disks/cache:$FIX/cache docker:" "$FIX/docker-runs" || fail "dockerd's mount: $(cat "$FIX/docker-runs")"
 pass
 
+# Go modules and Maven artifacts through the ci project's caches (looper#340,
+# tacplus-dev/cloud#134): LOOPER_GOPROXY, LOOPER_MAVEN_MIRROR and
+# LOOPER_PACKAGE_READER set, the reader's token minted with the VM's (the stub
+# curl plays the metadata server, iamcredentials and the Maven cache: its calls
+# in $FIX/curls, what it read on stdin in $FIX/curl-in) reaches the gates in a
+# netrc for the Go cache's host and a settings.xml mirroring central, outside
+# the checkout and removed with the build; GOPROXY falls back to
+# proxy.golang.org and direct. The VM's token reaches no build, and no token is
+# on a command line. A Maven cache that does not answer gets no mirror (Maven
+# has no fallback); no token (no metadata, the mint refused, no reader): as
+# today, said; a URL that is not Artifact Registry's is refused unasked; unset,
+# nothing.
+fixture build-packages
+mkdir -p "$TMP/pbin"
+cat > "$TMP/pbin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FIX/curls"
+case "$*" in *" -K - "*) { cat; echo; } >> "$FIX/curl-in" ;; esac
+case "$*" in
+  *metadata.google.internal*)
+    [[ ! -e "$FIX/no-metadata" ]] || exit 22
+    echo '{"access_token":"ya29.vm","expires_in":3599,"token_type":"Bearer"}' ;;
+  *iamcredentials.googleapis.com*)
+    [[ ! -e "$FIX/mint-refused" ]] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
+    echo '{"accessToken":"ya29.reader","expireTime":"2026-12-01T23:00:00Z"}' ;;
+  *maven.pkg.dev*)
+    [[ ! -e "$FIX/maven-down" ]] || { echo "curl: (28) Connection timed out after 10001 milliseconds" >&2; exit 28; } ;;
+  *) exit 6 ;;
+esac
+EOF
+chmod +x "$TMP/pbin/curl"
+git init -q -b main "$FIX/clone"
+printf 'build_image: ghcr.io/tacplus-dev/build:1.0.0@sha256:%s\n' "$(printf 'b%.0s' {1..64})" > "$FIX/clone/build.lock"
+cat > "$FIX/clone/gates.yaml" <<'EOF'
+full:
+  run: 'echo "GOPROXY=${GOPROXY:-none} NETRC=${NETRC:-none} MAVEN_ARGS=${MAVEN_ARGS:-none}"; [ -z "$NETRC" ] || cat "$NETRC"; [ -z "$MAVEN_ARGS" ] || cat "${MAVEN_ARGS#--settings }"; git status --porcelain | sed "s/^/dirty: /"'
+EOF
+git -C "$FIX/clone" add -A; git -C "$FIX/clone" commit -qm c; c="$(git -C "$FIX/clone" rev-parse HEAD)"
+GOP=https://us-central1-go.pkg.dev/tacplus-ci/go
+MVN=https://us-central1-maven.pkg.dev/tacplus-ci/maven
+READER=package-reader@tacplus-ci.iam.gserviceaccount.com
+pb() { # log env...
+  local l="$1"; shift
+  rm -f "$FIX/curls" "$FIX/curl-in" "$FIX/docker-runs"
+  env FIX="$FIX" PATH="$TMP/pbin:$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" LOOPER_VM_DIND_IMAGE= "$@" \
+    "$ROOT/looper-vm" build --repo alpha --dir "$FIX/clone" --sha "$c" --log "$l"
+}
+pb "$FIX/p.log" LOOPER_GOPROXY="$GOP" LOOPER_MAVEN_MIRROR="$MVN/" LOOPER_PACKAGE_READER="$READER" || fail "exited $?: $(cat "$FIX/p.log")"
+l="$(cat "$FIX/p.log")"
+has "$l" "Go modules through the cache $GOP, falling back to proxy.golang.org"
+has "$l" "Maven artifacts through the cache $MVN"
+b="$(sed -n 's|^GOPROXY=.* NETRC=\(.*\)/packages/netrc MAVEN_ARGS=.*$|\1|p' <<<"$l")"
+[[ "$b" == "$FIX/cache/builds/alpha-"* ]] || fail "the gates' NETRC: $l"
+has "$l" "GOPROXY=$GOP|https://proxy.golang.org,direct NETRC=$b/packages/netrc MAVEN_ARGS=--settings $b/packages/settings.xml"
+has "$l" "machine us-central1-go.pkg.dev login oauth2accesstoken password ya29.reader"
+has "$l" "<mirror><id>tacplus-maven</id><mirrorOf>central</mirrorOf><url>$MVN</url></mirror>"
+has "$l" "<server><id>tacplus-maven</id><username>oauth2accesstoken</username><password>ya29.reader</password></server>"
+! grep -q '^dirty: ' <<<"$l" || fail "the tree changed: $l"
+has "$l" "verdict: success: the gates full passed"
+curls="$(cat "$FIX/curls")"
+has "$curls" "-H Metadata-Flavor: Google http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+has "$curls" "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$READER:generateAccessToken"
+has "$curls" '{"scope":["https://www.googleapis.com/auth/cloud-platform"]}'
+has "$curls" "--max-time 10 -K - $MVN/junit/junit/maven-metadata.xml"
+has "$(cat "$FIX/curl-in")" 'header = "Authorization: Bearer ya29.vm"'
+has "$(cat "$FIX/curl-in")" 'user = "oauth2accesstoken:ya29.reader"'
+! grep -q ya29 <<<"$curls$(cat "$FIX/docker-runs")" || fail "a token on a command line: $curls $(cat "$FIX/docker-runs")"
+! grep -q ya29.vm "$FIX/p.log" || fail "the VM's token reached the build: $l"
+[[ -z "$(ls -A "$FIX/cache/builds")" ]] || fail "builds left: $(ls "$FIX/cache/builds")"
+# The probe's timeout is LOOPER_PACKAGES_PROBE's.
+pb "$FIX/p2.log" LOOPER_MAVEN_MIRROR="$MVN" LOOPER_PACKAGE_READER="$READER" LOOPER_PACKAGES_PROBE=3 || fail "exited $?"
+has "$(cat "$FIX/curls")" "--max-time 3 -K - $MVN/"
+has "$(cat "$FIX/p2.log")" "GOPROXY=none NETRC=none MAVEN_ARGS=--settings"
+# The Maven cache not answering: no mirror, said; Go's still through its cache.
+touch "$FIX/maven-down"
+pb "$FIX/md.log" LOOPER_GOPROXY="$GOP" LOOPER_MAVEN_MIRROR="$MVN" LOOPER_PACKAGE_READER="$READER" || fail "exited $?: $(cat "$FIX/md.log")"
+l="$(cat "$FIX/md.log")"
+has "$l" "the Maven cache $MVN unreachable (curl: (28) Connection timed out after 10001 milliseconds): Maven artifacts from Maven Central"
+has "$l" "GOPROXY=$GOP|https://proxy.golang.org,direct NETRC=$FIX/cache/builds/alpha-"; has "$l" "MAVEN_ARGS=none"
+rm -f "$FIX/maven-down"
+# No token: as today, said, for each reason.
+for why in no-metadata mint-refused; do
+  touch "$FIX/$why"
+  pb "$FIX/$why.log" LOOPER_GOPROXY="$GOP" LOOPER_MAVEN_MIRROR="$MVN" LOOPER_PACKAGE_READER="$READER" || fail "$why: exited $?"
+  has "$(cat "$FIX/$why.log")" "GOPROXY=none NETRC=none MAVEN_ARGS=none"
+  has "$(cat "$FIX/$why.log")" "verdict: success"
+  rm -f "$FIX/$why"
+done
+has "$(cat "$FIX/no-metadata.log")" "the package caches: no token from the metadata server: Go modules and Maven artifacts from the internet"
+has "$(cat "$FIX/mint-refused.log")" "the package caches: $READER's token not minted (curl: (22) The requested URL returned error: 403): Go modules and Maven artifacts from the internet"
+for r in "" "someone@example.com"; do
+  pb "$FIX/r.log" LOOPER_GOPROXY="$GOP" LOOPER_PACKAGE_READER="$r" || fail "reader '$r': exited $?"
+  has "$(cat "$FIX/r.log")" "the package caches: LOOPER_PACKAGE_READER '$r' is no service account: Go modules and Maven artifacts from the internet"
+  has "$(cat "$FIX/r.log")" "GOPROXY=none NETRC=none MAVEN_ARGS=none"
+  [[ ! -e "$FIX/curls" ]] || fail "a token asked for with reader '$r': $(cat "$FIX/curls")"
+done
+# A URL that is not Artifact Registry's: refused, its token never sent there.
+pb "$FIX/bad.log" LOOPER_GOPROXY="https://proxy.example.com/go" LOOPER_MAVEN_MIRROR="http://us-central1-maven.pkg.dev/tacplus-ci/maven" \
+  LOOPER_PACKAGE_READER="$READER" || fail "bad URLs: exited $?"
+has "$(cat "$FIX/bad.log")" "LOOPER_GOPROXY https://proxy.example.com/go is not an Artifact Registry Go repository (https://…-go.pkg.dev/…): Go modules from the internet"
+has "$(cat "$FIX/bad.log")" "LOOPER_MAVEN_MIRROR http://us-central1-maven.pkg.dev/tacplus-ci/maven is not an Artifact Registry Maven repository (https://…-maven.pkg.dev/…): Maven artifacts from Maven Central"
+has "$(cat "$FIX/bad.log")" "GOPROXY=none NETRC=none MAVEN_ARGS=none"
+[[ ! -e "$FIX/curls" ]] || fail "a token asked for with no cache to use: $(cat "$FIX/curls")"
+# Unset: nothing asked, nothing said, as before.
+pb "$FIX/unset.log" LOOPER_PACKAGE_READER="$READER" || fail "unset: exited $?"
+[[ ! -e "$FIX/curls" ]] || fail "a token asked for with no cache: $(cat "$FIX/curls")"
+! grep -q 'cache\b.*\(Go\|Maven\)\|package caches' "$FIX/unset.log" || fail "unset: $(cat "$FIX/unset.log")"
+has "$(cat "$FIX/unset.log")" "GOPROXY=none NETRC=none MAVEN_ARGS=none"
+[[ -z "$(ls -A "$FIX/cache/builds")" ]] || fail "builds left: $(ls "$FIX/cache/builds")"
+pass
+
 # A build's own container runtime (looper#267): a gate that builds and runs
 # images (tacplus's images set) gets DOCKER_HOST, a dockerd of the build's own
 # in a privileged sidecar (so --security-opt seccomp=unconfined and

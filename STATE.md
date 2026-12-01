@@ -370,6 +370,11 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   repository says so. The machine's other containers (the orchestrator's `looper-check needed`, exit 1 when no
   check is needed) are cloud's to name (tacplus-dev/cloud#132). Tested against stubs; live once cloud#111 pins an image with
   it and `looper-check` (PROPOSALS.md);
+  a VM's local build fetches its Go modules and Maven artifacts through the ci project's Artifact Registry caches
+  (`LOOPER_GOPROXY`, `LOOPER_MAVEN_MIRROR`) with `LOOPER_PACKAGE_READER`'s token, minted with the VM's and never the
+  VM's own in the build; Go falling back to proxy.golang.org, Maven's mirror only once it answers (#340, cloud#134;
+  tested with a stub curl, unchecked against real GCP until cloud's apply makes them; a gate's `docker build` and a
+  Maven build past the token's hour not covered);
   the rolling check of main (`looper-check`, #249, in the image, tested with a stub builder and gh; `looper-vm check`
   the reserved machines' mode, a check per repository until all are idle, then exit 0 so the machine sizes to 0,
   `looper-check needed` the orchestrator's question for starting it, as the check's app, `looper-token`'s role

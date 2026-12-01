@@ -11,6 +11,15 @@ the looper then marks it `promoted` or `declined` here with the date.
   contains the merge-base of the branch with main, and if not exits 3 naming the main commits the change needs,
   instead of building and pushing a change it has rewritten. Why: two of the merger's send-backs and two builds
   were spent on a rebase that could not be right.
+- **Go and Maven in a gate's `docker build` and past the token's hour, through the ci caches too** (2026-12-01, #340;
+  tacplus-dev/cloud#134): #340 gives a VM's local builds `GOPROXY`, a netrc and a Maven settings.xml for the ci
+  project's Artifact Registry caches, with package-reader's hour-long token. A `go` or `mvn` inside a gate's `docker
+  build` (the build's own dockerd) sees none of it and still crosses the NAT; the gates could pass them as build
+  secrets (`--secret id=netrc`, `id=maven-settings`) the Dockerfiles mount when present. A Maven build longer than the
+  hour gets 401s from the mirror (Go falls through `|` to proxy.golang.org): a token minted per gate, or a refresh by
+  `looper-vm` into the same file every 45 minutes, would close it. Also: #307's `mirror_login` and #340's `packages`
+  each fetch the VM's metadata token; one helper for both once #307 is on main-green. Why: the NAT is the bill's
+  largest line (cloud#134).
 - **A down check posts its state on main, and the recap reads the orchestrator's lines** (2026-12-01, #331;
   tacplus-dev/roadmap suggestions/2026-12-01-tacplus-s-rolling-check-has-not-run-since-2026-11-29-...): #331 makes
   `looper-check needed`'s line say when the check is down (no state since main-green over one gate's age) or lost
