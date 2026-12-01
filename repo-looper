@@ -160,7 +160,9 @@
 # work checkpointed and the issue told, the label kept; a pinned repository's
 # --build is a local build (looper-vm build, through the VM's container
 # socket); and each clone borrows the objects of the cache's shared git store,
-# LOOPER_GIT_STORE.
+# LOOPER_GIT_STORE. An org's VM lists from its lister's one search of the org
+# (LOOPER_LIST_ISSUES, read by --list alone: looper#304), not a list and a
+# read of each issue a repository.
 #
 # Each run's record (prompt.md, claude.log, outcome) is a directory under
 # LOOPER_RUNS. The pipeline sets it inside the job's project directory and
@@ -396,7 +398,8 @@ job_status() {
 orphaned() { # issue
   local l jobs
   [[ -n "${LOOPER_VM:-}" || ( -n "${CI_API_V4_URL:-}" && -n "${CI_PROJECT_ID:-}" ) ]] || return 1
-  l="$(forge_issue_view "$REPO" "$1" state,labels 'select(.state == "OPEN") | .labels[].name')" || return 1
+  if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then l="$(listed_issue "$REPO" "$1" labels)" || return 1
+  else l="$(forge_issue_view "$REPO" "$1" state,labels 'select(.state == "OPEN") | .labels[].name')" || return 1; fi
   grep -qx "$LABEL_IN_PROGRESS" <<<"$l" || return 1
   if grep -qxE "$LABEL_STUCK|$LABEL_DECISION" <<<"$l"; then return 1; fi
   ready "$REPO" "$1" || return 1
@@ -413,16 +416,19 @@ orphaned() { # issue
 # landing or with a merge request open), in the order the ready are taken: on a looper VM, the runs a
 # stopped VM left (looper#238).
 vm_orphans() {
-  forge_issue_list "$REPO" open 200 number,labels,createdAt "
+  local q="
       [.[] | select(any(.labels[].name; . == \"$LABEL_IN_PROGRESS\"))
            | select(all(.labels[].name; . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_LANDING\" and . != \"$LABEL_MR\"))]
-      | sort_by($ISSUE_ORDER) | .[].number" "$LABEL_APPROVED"
+      | sort_by($ISSUE_ORDER) | .[].number"
+  if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then listed "$REPO" "$q"; return; fi
+  forge_issue_list "$REPO" open 200 number,labels,createdAt "$q" "$LABEL_APPROVED"
 }
 
 # The plan (looper#16): a repository whose looper job is already created,
 # pending, waiting for its resource_group or running gets no other one; that
 # job takes the next ready issue when it runs. When GitLab cannot be read,
 # the repository is planned as before. The log is stderr: stdout is the list.
+[[ "$MODE" == list ]] || unset LOOPER_LIST_ISSUES
 if [[ "$MODE" == list ]]; then
   if jobs="$(project_jobs)"; then
     held="$(busy "$REPO" "$jobs" | tr '\n' ' ')" || true

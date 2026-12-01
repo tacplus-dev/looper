@@ -6176,6 +6176,33 @@ list
 [[ "$OUT" == 5 ]] || fail "outside a VM: $OUT"
 pass
 
+# An org's VM lists from its lister's one search (looper#304): LOOPER_LIST_ISSUES,
+# the org's open approved issues with their labels and bodies, is read for the
+# repository instead of a list and a read of each issue (GraphQL, the app's
+# hourly budget): the same issues listed with the issues' own reads gone, other
+# repositories' left out. A merge request's release reads the issue itself
+# before it acts, the search's labels minutes behind: #10, released since, is
+# told nothing again; #11 is released once.
+scenario vm-list-search
+issue alpha 4 OPEN approved,bug,looper:in-progress "Fix it."
+issue alpha 5 OPEN approved,bug "Fix it too."
+issue alpha 6 OPEN approved,bug,looper:in-progress,looper:landing "Landing."
+issue alpha 7 OPEN approved,bug,looper:in-progress,looper:stuck "Stuck."
+issue alpha 8 OPEN approved,bug,looper:in-progress "Blocked-by: #5"
+issue alpha 10 OPEN approved,bug,looper:merge-request "Its merge request merged."
+issue alpha 11 OPEN approved,bug,looper:merge-request "Its merge request merged."
+issue beta 3 OPEN approved,bug "Another repository's."
+jq -s 'map({repository: {name: (if .title == "Issue 3" then "beta" else "alpha" end)}, number, labels, body, createdAt})' \
+  "$FIX"/issues/alpha-{4,5,6,7,8,10,11}.json "$FIX/issues/beta-3.json" > "$FIX/search.json"
+issue alpha 10 OPEN approved,bug "Its merge request merged."
+rm "$FIX"/issues/alpha-{4,6,7,8}.json "$FIX/issues/beta-3.json"
+mv "$FIX/issues/alpha-5.json" "$FIX/alpha-5.json"
+list "${VMS[@]}" LOOPER_LIST_ISSUES="$FIX/search.json"
+[[ "$OUT" == $'5\n4' ]] || fail "listed: $OUT"
+[[ "$(grep -c '^alpha#1[01] ' "$FIX/comments")" == 1 ]] && grep -q '^alpha#11 ' "$FIX/comments" || fail "released: $(cat "$FIX/comments")"
+[[ "$(labels alpha 11)" == approved,bug ]] || fail "#11 labels $(labels alpha 11)"
+pass
+
 # SIGTERM to every process of the report's tree at once, as looper-vm's parent
 # sends it (the `looper` wrapper's timeout spared: it is the test's).
 term_tree() { # pid

@@ -1532,3 +1532,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   `looper-check` (`NAME.checked`, its clones) goes with it. Since #295 a lost record costs no build (main at
   `main-green` is checked by it), only a clone and a status read per repository; a cache disk of its own, kept across
   replacements, would keep the clones and the dependency caches warm too.
+- **A project VM's list from one search too** (2026-12-01, #304): an org's VM (`--org`) now lists from one search of
+  the org's approved issues (`LOOPER_LIST_ISSUES`), but a project's own VM (`looper-vm --repo tacplus`) still runs
+  `repo-looper --list` the old way: a GraphQL list of the approved issues, another of the `looper:in-progress` ones
+  and of the `looper:merge-request` ones, and a read of each. `gh search issues --repo tacplus-dev/NAME` with the
+  same fields would make it one search as well; the tacplus VM shares the same installation's budget.
+- **A list's blockers in one query** (2026-12-01, #304): with the search's bodies, what a list still asks GraphQL for
+  is each `Blocked-by:` reference's state, one `gh issue view` per blocker per issue per list (and the back-off's
+  reads). `forge_issue_states` already reads many issues in one aliased GraphQL query (the kicker's); `ready_body`
+  could gather a list's blockers first and read them so, one query a list.
+- **The kicker's own spend of the reports' budget, measured** (2026-12-01, #304): the kicker, the scan, the plan,
+  every report's `gh` calls and the VMs' lists share installation 179024135's 5750 points an hour, and #304 cut the
+  lists' part without knowing the others'. A line a run (or the hub's diagnose) with `gh api rate_limit`'s graphql
+  `used` at its start and end would say who spends it, before the next limit is reached.
