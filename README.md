@@ -693,8 +693,8 @@ gates run in an unpinned repository's manager job.
   tacplus project, and its gates are the bash tests of `gates.yaml`, which run in that image. A new digest is a
   change like any other.
 - **An image build inside the build job, without the host's Docker** (looper#73, the hub's step 1): a release's
-  publish builds with rootless BuildKit in a build image that has it ([Build pipeline](#build-pipeline)), once
-  `BUILD_BUILDER_IMAGE` names one; until then it alone still needs Docker, and runs on the Docker tags.
+  publish builds with rootless BuildKit in a build image that has it ([Build pipeline](#build-pipeline)),
+  `BUILD_BUILDER_IMAGE`, tacplus's build image `20261201-8e908bc` by digest (looper#172), on the build runner.
 - **The nightly scan of a pinned repository runs no gates** (looper#73, the hub's step 2): its gates on main are the
   nightly build's (`gates-report`, [Build pipeline](#build-pipeline)); `repo-looper --scan` reads that record and its
   log tail with `GITLAB_TOKEN` into the run's `gates/`, before the model, and the prompt's item 3 points there (a
@@ -1370,15 +1370,15 @@ jobs run `looper-build`, from this image.
   (`tacplus-image-build`, tacplus-dev/tacplus#315), whose daemon runs in the job's own container (the in-cluster
   `build` runner's pods allow it a user namespace: seccomp and AppArmor unconfined, no privilege, no socket) and
   builds the other platform with BuildKit's own QEMU helpers; `buildctl` builds, and the registry's token is in a
-  `config.json` of the job's own. A daemon that does not start fails the job, never falling back to Docker. While
-  `BUILD_BUILDER_IMAGE` is empty (no published build image has `tacplus-image-build` yet: tacplus#315's first
-  images.yml run on main makes one), publish still needs host Docker: the plan writes it in the looper image on
+  `config.json` of the job's own. A daemon that does not start fails the job, never falling back to Docker. Were
+  `BUILD_BUILDER_IMAGE` empty, publish would need host Docker: the plan writes it in the looper image on
   `BUILD_DOCKER_TAGS` (the runners that mount the socket) and says so in its log (`publish needs host Docker`), and
-  it builds with `docker buildx`. Both are variables of `ci/build.gitlab-ci.yml` (looper#172): the builder image by
-  digest, still empty (tacplus#315 is open and no images.yml run on main has published a build image with
-  `tacplus-image-build` yet), and `BUILD_DOCKER_TAGS`, `arm64, build-docker`: `build-docker` is a tag only the VM
-  build pool carries (tacplus-dev/cloud#70), so the in-cluster `build` runner (`arm64, build`, no socket) never takes
-  a job that needs one. **No gate set needs Docker** (looper#172, read 2026-11-16 in the 25 repositories whose main
+  it builds with `docker buildx`. Both are variables of `ci/build.gitlab-ci.yml` (looper#172): the builder image,
+  tacplus's `ghcr.io/tacplus-dev/tacplus/build:20261201-8e908bc` by digest (the first build image published from
+  main with `tacplus-image-build`: its Images run 46617104304, tacplus#830), so publish runs on `arm64, build`; and
+  `BUILD_DOCKER_TAGS`, `arm64, build-docker`, which no job names while the builder image is set: `build-docker` was
+  the VM build pool's tag alone (tacplus-dev/cloud#70), gone with it (tacplus-dev/cloud#113), and the in-cluster
+  `build` runner (`arm64, build`, no socket) never takes a job that needs one. **No gate set needs Docker** (looper#172, read 2026-11-16 in the 25 repositories whose main
   pins a build image): kernel's and eventbus's `tools/tacplus.sh` would `docker run`, but the gates job runs the
   image's own tacplus (`TACPLUS_BIN=tacplus`, looper#137); the rest of their `docker` (operator's `just container`,
   deploymentproxy's `make image`, the release scripts of coop, opa, pigeon, llmproxy, doppelganger, tenantecho and
@@ -2667,7 +2667,7 @@ cluster#18):
 |---|---|---|---|---|
 | `control` (58541761, *tacplus-dev control (cluster, ci, normal pool)*) | `arm64, control` | the hub's probes ([`ci/tacplus-dev.gitlab-ci.yml`](ci/tacplus-dev.gitlab-ci.yml)'s `.control`); the reports, the manager and the nightly scan of every repository whose gates are build jobs (its main pins its build image and the project holds the trigger, [Build jobs](#build-jobs)) | the normal pool (3 × c4a-standard-2, always on), no spot node, no Docker socket, 8 at once (`concurrent`) | the runner's defaults 250m / 1 CPU, 512Mi / 2Gi; a job raises its own with GitLab's `KUBERNETES_CPU_REQUEST`, `KUBERNETES_MEMORY_REQUEST`, `KUBERNETES_CPU_LIMIT`, `KUBERNETES_MEMORY_LIMIT`, up to 1500m and 4Gi |
 | `kick` (59685138, cluster#39) | `arm64, kick` | the kicker and the plan ([`ci/tacplus-dev.gitlab-ci.yml`](ci/tacplus-dev.gitlab-ci.yml)'s `.kick`: `.control` on these tags), never a report's or a manager's, so a full control runner never holds back the job that starts the next issue (looper#222: a kick and a plan waited 25 minutes behind 12 reports and managers) | the normal pool, as `control`'s, 2 at once (`concurrent`: the kicker and the plan side by side) | the runner's defaults 50m / 1 CPU, 256Mi / 2Gi, its ceilings `control`'s |
-| `build` (58541760) | `arm64, build` | tacplus-dev/build's jobs ([Build pipeline](#build-pipeline)) | the spot pool (0 to 3, tainted), rootless BuildKit in the pod (tacplus#315); never a job on `arm64, build-docker` (a release's publish while it needs host Docker: the VM build pool's alone, looper#172) | 1 / 3 CPU, 4Gi / 8Gi; up to 3500m and 12Gi |
+| `build` (58541760) | `arm64, build` | tacplus-dev/build's jobs ([Build pipeline](#build-pipeline)) | the spot pool (0 to 3, tainted), rootless BuildKit in the pod (tacplus#315); a release's publish too, in `BUILD_BUILDER_IMAGE` (looper#172); never a job on `arm64, build-docker` (a publish with no builder image: the VM build pool's alone, gone) | 1 / 3 CPU, 4Gi / 8Gi; up to 3500m and 12Gi |
 
 **Requests per job type** (Jody, 2026-11-07: every looper runs at once on the 3 always-on nodes, with small requests,
 since an agent mostly waits on the model's API; never the 4 CPU/14 GB a gate needs, which is a build job's). The
@@ -2700,8 +2700,8 @@ project has the build trigger and the apps: a pinned repository's gates are buil
 report, land and verdict stop at once, saying to pin it first, and a scan's model has no container runtime, so its
 reports, managers, split batches' verdicts and merges and scans need nothing a control pod lacks; no per-repository
 tag override is read then (`tests/looper-dispatch.test.sh`: plan-no-pool, no `autoscale` tag in the plan of any
-repository of the org). In tacplus-dev/build, only a release's `publish-<repo>` while
-`BUILD_BUILDER_IMAGE` is empty (on `BUILD_DOCKER_TAGS`, `arm64, build-docker`, the VM build pool's own tag: [Build pipeline](#build-pipeline), looper#73, looper#172). The VM runners' tags (`arm64, autoscale`, `arm64, autoscale-16`) are those
+repository of the org). In tacplus-dev/build, only a release's `publish-<repo>` were
+`BUILD_BUILDER_IMAGE` empty (on `BUILD_DOCKER_TAGS`, `arm64, build-docker`, the VM build pool's own tag: [Build pipeline](#build-pipeline), looper#73, looper#172); it is set, so publish runs on `arm64, build`. The VM runners' tags (`arm64, autoscale`, `arm64, autoscale-16`) are those
 jobs' alone; no job of `ci/tacplus-dev.gitlab-ci.yml` asks for them (`tests/looper-dispatch.test.sh`: ci-control), and
 `LOOPER_CONTROL_TAGS` names the control runner's (default `arm64, control`). The hub unpauses `control` once this is on
 main; tacplus-dev/cloud#113 (closed 2026-11-27) removed the `ci` stack's pools and manager, tacplus-dev/cloud#11 (*No VMs
