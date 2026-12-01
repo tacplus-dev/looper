@@ -210,7 +210,8 @@ looper creates both labels in a repository that lacks them.
   `vX.Y.Z+1`; none when the repository has no release yet), and backported by pull request to each supported
   `release/MAJOR.MINOR` (docs/VERSIONING.md in tacplus-dev/tacplus).
 - **Feature:** built only if it is `approved` **and** a ROADMAP.md links it: the repository's (`#N` will
-  do) or the platform's, tacplus-dev/roadmap `ROADMAP.md` (`tacplus-dev/<repo>#N`). Otherwise it is not
+  do) or the platform's, tacplus-dev/roadmap `ROADMAP.md` (`tacplus-dev/<repo>#N`), each as main's head has
+  it, even when the work starts at main-green, which may not have the line yet (#326). Otherwise it is not
   built: the model writes a design proposal as a comment and into PROPOSALS.md, and the issue is
   `needs-decision`. It ships in a minor, from main only. When the platform's roadmap cannot be read, the
   feature is neither built nor proposed (`looper:stuck`).

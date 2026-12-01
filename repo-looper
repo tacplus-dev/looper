@@ -4802,13 +4802,20 @@ issue_kind() { # issue
 }
 
 # A feature is built only when a ROADMAP.md links it: this repository's (a
-# bare #N counts) or the platform's (tacplus-dev/roadmap). 0: linked; 1: not;
-# 2: the platform's cannot be read.
+# bare #N counts) or the platform's (tacplus-dev/roadmap), each on main's head,
+# whatever commit the work starts from (looper#326: a report on a VM starts at
+# main-green, which may not have the line yet). 0: linked; 1: not; 2: the
+# platform's cannot be read.
 on_roadmap() { # issue
-  if [[ -f "$CHECKOUT/ROADMAP.md" ]] && links_issue "$REPO" "$1" own < "$CHECKOUT/ROADMAP.md"; then return 0; fi
+  local m
+  if m="$(main_roadmap)" && links_issue "$REPO" "$1" own <<<"$m"; then return 0; fi
   local p; p="$(platform_file ROADMAP.md)" || return 2
   links_issue "$REPO" "$1" <<<"$p" || return 1
 }
+
+# This repository's ROADMAP.md on main's head (origin/main, as sync_checkout
+# fetched it), not the checkout's: 1 when main has none.
+main_roadmap() { git -C "$CHECKOUT" show origin/main:ROADMAP.md 2>/dev/null; }
 
 # A follow-up inherits its parent's approval (looper#264, tacplus-dev/roadmap
 # decisions/issue-flow-2026-10-27.md): a feature no ROADMAP.md links is built
@@ -4866,8 +4873,7 @@ inherit() { # issue
 # alone, that line's first parent. 1: none; 2: the platform's cannot be read.
 roadmapped() { # repo n
   local m p l r
-  if [[ "$1" == "$REPO" && -f "$CHECKOUT/ROADMAP.md" ]]; then m="$(cat "$CHECKOUT/ROADMAP.md")"
-  else m="$(forge_file "$1" ROADMAP.md 2>/dev/null)" || m=""; fi
+  if [[ "$1" != "$REPO" ]] || ! m="$(main_roadmap)"; then m="$(forge_file "$1" ROADMAP.md 2>/dev/null)" || m=""; fi
   if links_issue "$1" "$2" own <<<"$(grep -vF -- "$INHERITED" <<<"$m")"; then echo "$1 $2"; return 0; fi
   p="$(platform_file ROADMAP.md)" || return 2
   if links_issue "$1" "$2" <<<"$p"; then echo "$1 $2"; return 0; fi

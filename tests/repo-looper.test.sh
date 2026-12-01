@@ -6301,6 +6301,21 @@ run
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "on its own branch, looper/alpha-4, at origin/main:"
 pass
 
+# Whether a feature is approved to build is a fact about main (looper#326): a
+# VM's report starts at main-green, but a feature whose ROADMAP.md line is on
+# main and not yet on main-green is built, not proposed.
+scenario vm-feature-roadmap-main-only
+templates
+issue alpha 4 OPEN approved,feature "Add a thing."
+platform "- Nothing here"
+g="$(origin rev-parse main)"; origin update-ref refs/heads/main-green "$g"; roadmap "- A thing (#4)"
+echo 'git rev-parse HEAD > "$FIX/base"' > "$FIX/claude.sh"
+run "${VMS[@]}"
+p="$(prompts)"; has "$p" "working issue #4"; lacks "$p" "proposing"
+lacks "$(labels alpha 4)" needs-decision; lacks "$(cat "$FIX/comments")" "no ROADMAP.md links"
+[[ "$(cat "$FIX/base")" == "$g" ]] || fail "on a VM the branch started at $(cat "$FIX/base"), not main-green ${g:0:7}"
+pass
+
 # A --build on a VM is a local build (looper-vm build, here a stub), never a
 # build job: its verdict and the path of its full log; the prompt says so.
 scenario vm-build
