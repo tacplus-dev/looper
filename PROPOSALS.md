@@ -25,11 +25,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   (cloud#130's runner VMs, the socket the build-VMs decision accepts on a disposable VM), or `docker:dind` beside
   publish on `build-dind` (cluster#73, `needs-decision`: privileged pods). Then `ci/` pins a looper image of main at or
   after #319 and the hub copies `ci/build.gitlab-ci.yml` into the build project.
-- **The branch releases' context/ live** (2026-11-30, #297): `ci/` pins main-15d4fba
-  (`sha256:ce9321d4…`), which has #287's gates keeping `context/` and publish laying it over the checkout; it takes
-  the hub's copy of `ci/build.gitlab-ci.yml` into gitlab.com/tacplus-dev/build (no looper has a token for it), then a
-  release of eventbus release/0.1 (`server/target/event-bus.jar`, eventbus#42) past publish, and kernel#84,
-  llmproxy#85, stratum#56 and gateway#75 re-released. A check in the plan that `default.image`'s looper-build is
+- **The branch releases' context/ live** (2026-11-30, #297; 2026-12-01, #315): `ci/` pins main-844bcbf
+  (`sha256:4d5b9c81…`), which has #287's gates keeping `context/` and publish laying it over the checkout, and #302's
+  release of a repository with no root Dockerfile with no image; it takes the hub's copy of `ci/build.gitlab-ci.yml`
+  into gitlab.com/tacplus-dev/build (no looper has a token for it), then a release of eventbus release/0.1
+  (`server/target/event-bus.jar`, eventbus#42) past publish, kernel#84, llmproxy#85, stratum#56 and gateway#75
+  re-released, and tacplus release/2.6 (d295f75) and release/2.7 (b7aa5a77) re-released: `released: tacplus:<version>,
+  no image (no Dockerfile)` (tacplus#1049), once publish has a runner (*A runner for publish*; #319's named
+  verdicts need a pin of main at or after it). A check in the plan that `default.image`'s looper-build is
   at least the one a release needs (a version the image reports) would make a stale copy fail by name, not as
   `the build failed`.
 - **A run's git identity and refs set up by the VM, not by the run** (2026-11-27, #274): on looper-vm-tacplus-dev-9zc5

@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by looper (#273).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by looper (#315).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -158,8 +158,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   check passed, with **rootless BuildKit and no host Docker** in `BUILD_BUILDER_IMAGE` (`tacplus-image-build`,
   tacplus#315; its daemon failing to start fails the job), else, while that is empty, `docker buildx` in the looper
   image on `BUILD_DOCKER_TAGS`, the plan saying so, and its SBOM by `sbom-<repo>` in the looper image (#73, step 1);
-  the image is of the commit as its gates built it (#287; `ci/` pins main-15d4fba, which has it, live once the build
-  project holds that copy, #297): a release's gates keep the untracked files its Dockerfile
+  the image is of the commit as its gates built it (#287; `ci/` pins main-844bcbf, which has it, live once the build
+  project holds that copy, #297, #315): a release's gates keep the untracked files its Dockerfile
   COPYs (`context/`: kernel's, eventbus's and stratum's jars) and publish lays them over its checkout; a COPY of what
   is neither tracked nor built, or of one machine's binary (an ELF by a path with no `${TARGETARCH}`) into a
   multi-platform image, fails publish before any build, naming it (gateway's, llmproxy's and operator's release
@@ -306,7 +306,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   `release-publish@tacplus-ci` (#265; a tag's release to the build project's `BUILD_REGISTRY`, no default, refused
   without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
   older build never takes a newer one's place; a commit with no root `Dockerfile`, tacplus's, publishes no image and
-  is green, its record with no `image` line, #302), sets `tacplus-dev/release/<branch>`, and records a red one, which the
+  is green, its record with no `image` line, #302; `ci/` pins main-844bcbf, which has it, live once the build
+  project holds that copy, #315), sets `tacplus-dev/release/<branch>`, and records a red one, which the
   nightly scan files as an approved bug, its status and record naming the job that failed and its reason (#319:
   `release: verify|publish|sbom: <reason>` from the jobs' `verdicts/`, kept whatever they did, or `publish left no
   verdict: it never ran (… no runner takes <its tags>) or never finished`; the security checks' reason kept; live once
