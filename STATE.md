@@ -307,7 +307,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
   older build never takes a newer one's place; a commit with no root `Dockerfile`, tacplus's, publishes no image and
   is green, its record with no `image` line, #302), sets `tacplus-dev/release/<branch>`, and records a red one, which the
-  nightly scan files as an approved bug; `ci/build.gitlab-ci.yml` pins main-7c1dc4d's image (#261), whose
+  nightly scan files as an approved bug, its status and record naming the job that failed and its reason (#319:
+  `release: verify|publish|sbom: <reason>` from the jobs' `verdicts/`, kept whatever they did, or `publish left no
+  verdict: it never ran (… no runner takes <its tags>) or never finished`; the security checks' reason kept; live once
+  `ci/` pins a looper image with it); `ci/build.gitlab-ci.yml` pins main-7c1dc4d's image (#261), whose
   `looper-build` has them (main-1fca965's, pinned before, ignored `release`); the green record names the tacplus it
   was built with (#262: `tacplus <commit> <build image>`, the pin's release tag's commit, unreadable red, none for
   `build.lock`), and a main record that moved starts fleet-seatrials' pipeline (its environment-scoped trigger token;
@@ -451,7 +454,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   rootless BuildKit has not run yet: no published build image has `tacplus-image-build` (tacplus#315 is open; the
   2026-11-16 scheduled images.yml run on main failed on amd64 and published none), so `BUILD_BUILDER_IMAGE` is empty
   (#172 pins it once one is: PROPOSALS.md) and publish still runs with Docker on `BUILD_DOCKER_TAGS`, `arm64,
-  build-docker`, the VM build pool's own tag (tacplus-dev/cloud#70; #172), never the in-cluster `build` runner's, and
+  build-docker`, the VM build pool's own tag (tacplus-dev/cloud#70; #172), never the in-cluster `build` runner's,
+  which **no runner holds** since that pool's runner was paused (by 2026-11-26) and removed (tacplus-dev/cloud#113): no
+  branch release's publish has ever run, so every branch release is red (#319, inferred: no looper reads the build
+  project's logs; PROPOSALS.md, A runner for publish), and
   no gate set needs host Docker (README: Build pipeline); a gate set with `docker: true` in its `gates.yaml` (#290)
   gets a privileged `docker:dind` service as its gates job's `DOCKER_HOST`, that job on `arm64, build-dind`, which no
   runner holds until tacplus-dev/cluster#73 adds one (such a build pends, its land left queued: "no runner"), and no
