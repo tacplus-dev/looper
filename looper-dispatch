@@ -303,11 +303,12 @@ mr_status() { # repo issue pr url
 # looper-vm-REPO) or REPO=GROUP (the group looper-vm-GROUP), and `*=GROUP` is
 # every other repository's (an org's shared VM, decision point 12): a
 # repository named on its own wins over `*`. For such a repository with a ready
-# issue, the kicker starts its VM, sizing its instance group
-# looper-vm-<group> (LOOPER_VM_PROJECT, LOOPER_VM_ZONE) from 0 to 1 as this
-# job's Google identity (looper-token gcp-token), and the plan gives it no
-# report job; the VM works every ready issue itself and sizes its group back
-# to 0 when idle. Its lands are its merge requests' (looper#250, looper#251):
+# issue, the kicker starts its VM, its instance group looper-vm-<group>
+# (LOOPER_VM_PROJECT, LOOPER_VM_ZONE) at 0: the group's stopped VM started, or
+# the group sized from 0 to 1 when it has none (vm_start), as this job's Google
+# identity (looper-token gcp-token), and the plan gives it no report job; the
+# VM works every ready issue itself and sizes its group back to 0 (or stops
+# itself) when idle. Its lands are its merge requests' (looper#250, looper#251):
 # the managers are retired (looper#273), so a VM the kicker cannot read or
 # start leaves its issues waiting for it, the log says why, and a repository on
 # no VM gets no report at all. With LOOPER_MANAGERS=1 (the old flow, until step
@@ -329,8 +330,10 @@ vm_group() { # repo
 }
 vm_repo() { vm_group "$1" >/dev/null; } # repo
 VM_TOKEN=""
-vm_api() { # method group path-suffix (VM_TOKEN set: vm_start's)
-  curl -sf --max-time 30 -X "$1" -H "Authorization: Bearer $VM_TOKEN" \
+vm_api() { # method group path-suffix [JSON body] (VM_TOKEN set: vm_start's)
+  local d=()
+  [[ "$1" != POST ]] || d=(-H 'Content-Type: application/json' -d "${4:-}")
+  curl -sf --max-time 30 -X "$1" "${d[@]}" -H "Authorization: Bearer $VM_TOKEN" \
     "https://compute.googleapis.com/compute/v1/projects/${LOOPER_VM_PROJECT:-tacplus-ci}/zones/${LOOPER_VM_ZONE:-us-central1-b}/instanceGroupManagers/looper-vm-$2$3" ||
     { WHY="Compute refused ${1} looper-vm-$2$3"; return 1; }
 }
@@ -343,13 +346,27 @@ vm_off() { # repo
   s="$(vm_size "$g")" && [[ "$s" == 0 ]]
 }
 # The repository's VM, up or started: 0 when it is (or now will be), else 1, WHY set.
+# A group with a stopped VM (targetStoppedSize, a manual standby group's idle
+# VM, looper#339) has that VM started (startInstances), which keeps its boot
+# disk, the VM's cache; a resize there would make a second VM from the
+# template, on an empty disk. A group with none is sized to 1, as cloud's kick
+# does for the check machines (cloud#111, cloud#143).
 vm_start() { # repo
-  local s g
+  local g j vm
   g="$(vm_group "$1")" || { WHY="$1 has no looper VM"; return 1; }
   # The token here, not in vm_api: a WHY set in a command substitution is lost.
   VM_TOKEN="$("$TOKEN_CMD" gcp-token 2>/dev/null)" && [[ -n "$VM_TOKEN" ]] || { WHY="no Google access token (looper-token gcp-token)"; return 1; }
-  s="$(vm_size "$g")" || { WHY="its group looper-vm-$g could not be read (Compute)"; return 1; }
-  (( s >= 1 )) && return 0
+  j="$(vm_api GET "$g" "")" && jq -e '.targetSize | numbers' <<<"$j" >/dev/null 2>&1 ||
+    { WHY="its group looper-vm-$g could not be read (Compute)"; return 1; }
+  jq -e '.targetSize >= 1' <<<"$j" >/dev/null && return 0
+  if jq -e '(.targetStoppedSize // 0) >= 1' <<<"$j" >/dev/null; then
+    # Its STOPPED one, else the first listed (one stopping, say), as cloud's kick.
+    j="$(vm_api POST "$g" /listManagedInstances)" || { WHY="Compute refused POST looper-vm-$g/listManagedInstances"; return 1; }
+    vm="$(jq -r '[.managedInstances[]?] | (map(select(.instanceStatus == "STOPPED")) + .)[0].instance // empty' <<<"$j" 2>/dev/null)"
+    [[ -n "$vm" ]] || { WHY="its group looper-vm-$g has a stopped VM, but lists none"; return 1; }
+    vm_api POST "$g" /startInstances "$(jq -cn --arg vm "$vm" '{instances: [$vm]}')" >/dev/null
+    return
+  fi
   vm_api POST "$g" "/resize?size=1" >/dev/null
 }
 
