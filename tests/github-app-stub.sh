@@ -6,8 +6,8 @@
 # binding names, as roles/cloudkms.signer bound to the provider's attribute
 # does, reading the id_token on every call as a federated credential does) and
 # a stub curl for GitHub's access_tokens (it verifies each app's JWT against
-# that app's public key; STUB_UNGRANTED="<app>:workflows" refuses a set that
-# names workflows, as GitHub's 422 does) and for what a token then reads of an
+# that app's public key; STUB_UNGRANTED="<app>:<permission> ..." refuses a
+# set that names one, as GitHub's 422 does) and for what a token then reads of an
 # issue (looper#115: $APP_STUB/gh/<path>.json). Each mint is a line of
 # $APP_STUB/api.log, each curl call's limits a line of $APP_STUB/curl-limits.
 # Use: source it, `app_stub DIR`, then run looper-token with APP_STUB=DIR,
@@ -104,8 +104,9 @@ case "$method $url" in
       { echo "jwt-bad $app" >> "$APP_STUB/api.log"; exit 22; }
     b64d "$p" | grep -q "\"iss\":\"$id\"" || { echo "jwt-iss $app" >> "$APP_STUB/api.log"; exit 22; }
     # An installation that does not grant a permission the request names: 422.
-    [[ " ${STUB_UNGRANTED:-} " == *" $app:workflows "* && "$data" == *'"workflows"'* ]] &&
-      { echo "ungranted $app workflows" >> "$APP_STUB/api.log"; exit 22; }
+    for g in ${STUB_UNGRANTED:-}; do
+      [[ "$g" == "$app:"* && "$data" == *"\"${g#*:}\""* ]] && { echo "ungranted $app ${g#*:}" >> "$APP_STUB/api.log"; exit 22; }
+    done
     t="ghs_${app#tacplus-}_$RANDOM$RANDOM"
     echo "token $app $t $(jq -c .permissions <<<"$data")" >> "$APP_STUB/api.log"
     printf '{"token": "%s", "expires_at": "2026-11-04T20:00:00Z"}\n' "$t" ;;

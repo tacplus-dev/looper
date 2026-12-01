@@ -181,8 +181,9 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **The merger's own App** (2026-11-26, #251): once Jody makes `tacplus-merger` (README, The merger: its
   permissions, installed org-wide, a bypass actor of main's ruleset), three settings change: `looper-vm`'s defaults
   `LOOPER_MERGER_KEY=tacplus-merger` and `LOOPER_MERGER_APP_ID`, and `looper-ruleset apply` with
-  `LOOPER_MERGER_APP_ID`. Its token could then ask for pull requests read too, which a private repository's merge
-  requests need (the manager's App holds none, so the token does not ask for it today). (`LOOPER_CHECK_LOGIN` is
+  `LOOPER_MERGER_APP_ID`. Its token asks for pull requests write since #314 (a send-back's comment on a merge request
+  needs it; a private repository's merge requests need it read), and is minted without it from an App that lacks it,
+  as the manager's does. (`LOOPER_CHECK_LOGIN` is
   `tacplus-check[bot]` already, the check machines' App since 2026-11-29: #295.)
 - **The shadow compile's verdict** (2026-11-26, #251; decision D1): `LOOPER_MERGER_SHADOW`'s measurements
   (`shadow.tsv`: exit and seconds per merge commit) are to be read beside the rolling check's verdict on the same

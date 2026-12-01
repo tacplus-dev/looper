@@ -25,7 +25,10 @@
 #            commits to main of the scans (their planning files, the roadmap's
 #            suggestions) once their model is done.
 #   merger   the merger's machine (looper#251, tacplus-dev/cloud#111), signing as
-#            its VM's account: contents and issues write, the ruleset's bypass
+#            its VM's account: contents, issues and pull requests write (a
+#            comment on a merge request is GraphQL's addComment, refused without
+#            it: looper#314; without it once its app lacks it, as the manager's
+#            does), the ruleset's bypass
 #            actor (it merges a merge request into main, comments, labels). Its
 #            key and app are settings: LOOPER_MERGER_KEY (default tacplus-merger)
 #            and LOOPER_MERGER_APP_ID, so the manager's app serves until the
@@ -123,7 +126,7 @@ role_app() { # role
     merger)
       : "${LOOPER_MERGER_APP_ID:?LOOPER_MERGER_APP_ID is not set (README, The merger)}"
       echo "${LOOPER_MERGER_KEY:-tacplus-merger} $LOOPER_MERGER_APP_ID ${LOOPER_MERGER_INSTALLATION_ID:--}" \
-        '"contents":"write","issues":"write","metadata":"read"' ;;
+        '"contents":"write","issues":"write","pull_requests":"write","metadata":"read"' ;;
     check)
       # The check's own app once it is configured; until then the manager's
       # (tacplus-dev/cloud#111: the check machines' accounts its key's signers
@@ -249,7 +252,7 @@ kms_sign() { # key in sig dir
 # looper:workflows, set by someone with write access (looper#115): read with
 # a token without it, which is then revoked.
 mint() { # role dir [issue]
-  local key app inst perms now header payload sig jwt token t why
+  local key app inst perms now header payload sig jwt token t why opt=()
   read -r key app inst perms < <(role_app "$1")
   [[ -z "${3:-}" || "$3" =~ ^[A-Za-z0-9_.-]+#[0-9]+$ ]] || { log "no issue '$3': REPO#N"; return 1; }
   : "${LOOPER_KMS_KEYRING:?the project variable LOOPER_KMS_KEYRING is not set}"
@@ -262,7 +265,8 @@ mint() { # role dir [issue]
   sig="$(b64url < "$2/jwt-sig")"; rm -f "$2/jwt-input" "$2/jwt-sig"
   jwt="$header.$payload.$sig"
   [[ "$inst" != - ]] || inst="$(installation_of "$jwt")" || { log "no installation of $1's app ($app) in $ORG"; return 1; }
-  token="$(access_token "$key" "$jwt" "$inst" "$perms")" || return 1
+  [[ "$1" != merger ]] || opt=(pull_requests)
+  token="$(access_token "$key" "$jwt" "$inst" "$perms" "${opt[@]+"${opt[@]}"}")" || return 1
   if [[ "$1" == report && -n "${3:-}" ]] && workflows_label "$token" "$3"; then
     t="$(access_token "$key" "$jwt" "$inst" "${perms/'"metadata":"read"'/'"workflows":"write","metadata":"read"'}")" || return 1
     curl -fsS --retry 2 -X DELETE -H "Authorization: Bearer $token" "$GITHUB_API/installation/token" >/dev/null 2>&1 || true
@@ -272,16 +276,25 @@ mint() { # role dir [issue]
 }
 
 # An installation token with PERMS, on stdout.
-access_token() { # key jwt installation perms
-  local resp token
+access_token() { # key jwt installation perms [optional permission...]
+  local resp token less="$4" p opt=(workflows "${@:5}")
   # An installation that does not grant workflows: write is refused a token
   # that names it: one without it still pushes all but .github/workflows/.
+  # The merger's pull_requests: write the same (the manager's app, which serves
+  # until the merger's own exists, lacks it): one without it still merges.
+  for p in "${opt[@]}"; do less="${less/\"$p\":\"write\",/}"; done
   resp="$(curl -fsS --retry 2 -X POST -H "Authorization: Bearer $2" -H 'Accept: application/vnd.github+json' \
             -d "{\"permissions\":{$4}}" "$GITHUB_API/app/installations/$3/access_tokens")" ||
-    { [[ "$4" == *'"workflows":"write",'* ]] &&
+    { [[ "$less" != "$4" ]] &&
       resp="$(curl -fsS --retry 2 -X POST -H "Authorization: Bearer $2" -H 'Accept: application/vnd.github+json' \
-                -d "{\"permissions\":{${4/'"workflows":"write",'/}}}" "$GITHUB_API/app/installations/$3/access_tokens")" &&
-      log "$1: GitHub refused a token with workflows: write; minted one without it, which cannot push a change under .github/workflows/ (looper#106)"; } ||
+                -d "{\"permissions\":{$less}}" "$GITHUB_API/app/installations/$3/access_tokens")" &&
+      for p in "${opt[@]}"; do
+        [[ "$4" == *"\"$p\":\"write\","* ]] || continue
+        case "$p" in
+          workflows) log "$1: GitHub refused a token with workflows: write; minted one without it, which cannot push a change under .github/workflows/ (looper#106)" ;;
+          pull_requests) log "$1: GitHub refused a token with pull_requests: write; minted one without it, which cannot comment on a merge request: a conflict is not sent back (looper#314)" ;;
+        esac
+      done; } ||
     { log "GitHub refused the app $1 a token"; return 1; }
   token="$(jq -r '.token // empty' <<<"$resp")"
   [[ -n "$token" ]] || { log "no token in GitHub's answer"; return 1; }

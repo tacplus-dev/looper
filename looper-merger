@@ -38,6 +38,8 @@
 #              issue's looper:landing and looper:merge-request (a VM report's
 #              hold, looper#250) removed so it is ready again. Once per
 #              head: the merge request's comment carries the head it sent back.
+#              A comment GitHub refuses is said, with its error, and the pass
+#              goes on: its mark unwritten, the next pass tries again (looper#314).
 #   ROADMAP.md  clean and green, and it changes ROADMAP.md, which is Jody's
 #              (looper#123): merged only as the managers' lands were, before they
 #              were retired (looper#273): its issue at Jody's request, or its
@@ -125,16 +127,19 @@ issue_of() { # head-ref body
 
 # Sends back a conflicting merge request, once per head.
 send_back() { # pr head issue
-  local pr="$1" head="$2" n="$3" who mark="<!-- looper-merger: sent back $2 -->"
+  local pr="$1" head="$2" n="$3" who err mark="<!-- looper-merger: sent back $2 -->"
   if gh api "repos/$R/issues/$pr/comments?per_page=100" --jq '.[].body' | grep -qF -- "$mark"; then
     log "#$pr: conflicts with main; sent back already at ${head:0:7}"; return
   fi
   if [[ -n "$DRY" ]]; then log "#$pr: would send back (conflicts with main)${n:+ to #$n}"; return; fi
   who="Its report"; [[ -z "$n" ]] || who="Issue #$n's next report"
-  forge_issue_comment "$REPO" "$pr" "The merger sent this back: it conflicts with main at ${head:0:7}, and the merger resolves nothing (looper#251). $who resolves the conflict, builds and pushes; the merger merges it once it is clean and green.
-$mark"
+  # Its mark unwritten, it is not sent back: said, and the next pass tries again
+  # (looper#314: one merge request never stops the pass).
+  err="$(forge_issue_comment "$REPO" "$pr" "The merger sent this back: it conflicts with main at ${head:0:7}, and the merger resolves nothing (looper#251). $who resolves the conflict, builds and pushes; the merger merges it once it is clean and green.
+$mark" 2>&1 >/dev/null)" || { log "#$pr: conflicts with main; could not send back: $(tr '\n' ' ' <<<"$err" | sed 's/ *$//')"; return 0; }
   if [[ -n "$n" ]]; then
-    forge_issue_comment "$REPO" "$n" "The merger sent back #$pr: it conflicts with main at ${head:0:7}. This issue's next report resolves the conflict (it has the change's context), builds its gates and pushes; the merger merges it once it is clean and green (looper#251)."
+    err="$(forge_issue_comment "$REPO" "$n" "The merger sent back #$pr: it conflicts with main at ${head:0:7}. This issue's next report resolves the conflict (it has the change's context), builds its gates and pushes; the merger merges it once it is clean and green (looper#251)." 2>&1 >/dev/null)" ||
+      log "#$n: could not comment: $(tr '\n' ' ' <<<"$err" | sed 's/ *$//')"
     forge_issue_edit "$REPO" "$n" --remove-label "$LABEL_LANDING" --remove-label "$LABEL_MR" || log "#$n: could not remove $LABEL_LANDING, $LABEL_MR"
   fi
   log "#$pr: sent back (conflicts with main)${n:+ to #$n}"
