@@ -4,6 +4,13 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **`--land` refuses a fix to text that main-green does not have yet** (2026-12-01, #319; looper#250): #336 removes
+  #334's duplicated PROPOSALS lines, which are on main (3056112) but not on main-green (d80c9ff, its rolling check
+  pending since 15:29Z). `--land` rebased the fix onto main-green, where the lines are absent, and turned it into an
+  addition of them: built green, conflicting with main, sent back twice. Next: `--land` checks that main-green
+  contains the merge-base of the branch with main, and if not exits 3 naming the main commits the change needs,
+  instead of building and pushing a change it has rewritten. Why: two of the merger's send-backs and two builds
+  were spent on a rebase that could not be right.
 - **A down check posts its state on main, and the recap reads the orchestrator's lines** (2026-12-01, #331;
   tacplus-dev/roadmap suggestions/2026-12-01-tacplus-s-rolling-check-has-not-run-since-2026-11-29-...): #331 makes
   `looper-check needed`'s line say when the check is down (no state since main-green over one gate's age) or lost
@@ -30,12 +37,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   kernel, llmproxy, operator, stratum, gateway, and tacplus's lines too: their publish, which #302 makes pass with no
   Dockerfile, never starts either). It was inferred, not read: no looper has a token for tacplus-dev/build. #319's
   status says so once `ci/` pins a looper image with it (`release: publish left no verdict: … no runner takes
-  arm64, build-docker …`). #172 (2026-12-01) is the fix: `BUILD_BUILDER_IMAGE` is tacplus's build image 20261201-8e908bc by
-  digest (tacplus#830's Images run 46617104304), so publish runs with rootless BuildKit on the `build` runner, which
-  `build.yaml` already allows, and no job names `build-docker`. Then `ci/` pins a looper image of main at or
-  after #319 and the hub copies `ci/build.gitlab-ci.yml` into the build project.
-- **The branch releases' context/ live** (2026-11-30, #297; 2026-12-01, #315): `ci/` pins main-844bcbf
-  (`sha256:4d5b9c81…`), which has #287's gates keeping `context/` and publish laying it over the checkout, and #302's
   arm64, build-docker …`). #172 (2026-12-01) is the fix: `BUILD_BUILDER_IMAGE` is tacplus's build image 20261201-8e908bc by
   digest (tacplus#830's Images run 46617104304), so publish runs with rootless BuildKit on the `build` runner, which
   `build.yaml` already allows, and no job names `build-docker`. `ci/` pins main-57daf1e (2026-12-01, #319), which
