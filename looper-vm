@@ -122,7 +122,12 @@
 # long it ran, its verdict: looper#280); once a day (UTC), and when it exits,
 # a line of the day's builds: how many ended, the longest wait and whose, and
 # the busiest hour. A report's looper stops its run once it asks for
-# more than LOOPER_VM_BUILDS_PER_ISSUE local builds (repo-looper's).
+# more than LOOPER_VM_BUILDS_PER_ISSUE local builds (repo-looper's). With
+# LOOPER_CRATES_MIRROR set (tacplus-dev/cloud#136's crates.io proxy, a Cargo
+# sparse registry: looper#310), each build probes it first and, when it
+# answers, replaces crates-io with it in a .cargo/config.toml above its
+# checkout; when it does not, the build's log says so in one line and its
+# crates come from crates.io.
 #
 # Environment: GH_TOKEN and the model's credentials, as repo-looper's;
 # LOOPER_CACHE, LOOPER_CACHE_HOST, LOOPER_VM_POLL (seconds, default 60),
@@ -142,6 +147,9 @@
 # (whose state of the rolling check its gate reads: tacplus-check[bot], the
 # check machines' app, looper#295), LOOPER_MERGER_DIR (the gate's
 # clones, $LOOPER_CACHE/merger), LOOPER_MERGER_POLL, LOOPER_MERGER_TIMEOUT.
+# A build's crates: LOOPER_CRATES_MIRROR (the proxy's registry URL,
+# sparse+https://….run.app/index/; unset, crates.io), LOOPER_CRATES_PROBE
+# (seconds its probe is given, default 10).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -827,6 +835,35 @@ image_env() { # image name
 # The cache's path on the host, for a bind mount through the socket.
 host_path() { local h="${LOOPER_CACHE_HOST:-$CACHE}"; echo "$h${1#"$CACHE"}"; } # path under the cache
 
+# Crates through the crates.io proxy (looper#310; tacplus-dev/cloud#136's Cloud
+# Run sparse registry in tacplus-ci, off the NAT): with LOOPER_CRATES_MIRROR
+# set, its config.json is probed (LOOPER_CRATES_PROBE seconds, default 10: a
+# cold start takes a few) and, on a registry's answer, crates-io replaced with it
+# in DIR/.cargo/config.toml, above the build's checkout (DIR/src), which Cargo
+# reads from every ancestor of its directory: no mount, the tree untouched, and
+# Cargo.lock still names crates-io. Cargo reads [source] from no environment
+# variable, and it has no fallback: a proxy down with its replacement written
+# fails the build, so anything but an answer (or a URL that is not a Cloud Run
+# sparse index, as cloud's looper-vm.sh passes) writes none, said in one line,
+# and crates come from crates.io as before. Unset, nothing.
+crates_mirror() { # dir
+  local u="${LOOPER_CRATES_MIRROR:-}" why out
+  [[ -n "$u" ]] || return 0
+  if [[ ! "$u" =~ ^sparse\+https://[A-Za-z0-9.-]+\.run\.app/index/$ ]]; then
+    why="not a Cloud Run sparse index, sparse+https://….run.app/index/"
+  elif ! out="$(curl -fsS --max-time "${LOOPER_CRATES_PROBE:-10}" "${u#sparse+}config.json" 2>&1 {SLOT_FD}>&-)"; then
+    why="$(tail -n 1 <<<"$out" | cut -c1-200)"
+  elif ! jq -e '.dl | strings' >/dev/null 2>&1 <<<"$out"; then
+    why="its config.json is no registry's"
+  else
+    mkdir -p "$1/.cargo"
+    printf '[source.crates-io]\nreplace-with = "tacplus-crates"\n[source.tacplus-crates]\nregistry = "%s"\n' "$u" > "$1/.cargo/config.toml"
+    echo "crates through the proxy $u ($1/.cargo/config.toml)"
+    return 0
+  fi
+  echo "crates.io proxy $u unreachable ($why): crates from crates.io"
+}
+
 # The build's own container runtime (looper#267), for a gate that builds and
 # runs images (tacplus's images set: docker build, then docker run with
 # --security-opt seccomp=unconfined and apparmor=unconfined for rootless
@@ -896,6 +933,7 @@ build() {
   [[ -n "$cargo" ]] || cargo=/root/.cargo
   m=(-v "$(host_path "$CACHE"):$CACHE"
      -v "$(host_path "$CACHE/deps/cargo/registry"):$cargo/registry" -v "$(host_path "$CACHE/deps/cargo/git"):$cargo/git")
+  crates_mirror "$b"
   trap '"$DOCKER" rm -f "$id" >/dev/null 2>&1; exit 143' TERM
   if [[ -n "$DIND" ]]; then
     runtime "$id-docker" "$b/docker" ||
@@ -919,7 +957,7 @@ build() {
 
 self_test() {
   local t bad=0
-  for t in bash git jq gh claude timeout flock "$DOCKER"; do
+  for t in bash git jq gh claude timeout flock curl "$DOCKER"; do
     command -v "$t" >/dev/null || { echo "self-test: no $t on the PATH"; bad=1; }
   done
   [[ -x "$REPO_LOOPER" ]] || { echo "self-test: no repo-looper at $REPO_LOOPER"; bad=1; }

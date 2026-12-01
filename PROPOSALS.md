@@ -21,14 +21,14 @@ the looper then marks it `promoted` or `declined` here with the date.
   setting). And the merger machine publishes its kick lines as the looper VMs publish run records, so `looper-recap`'s
   `check-lag/<repo>` names the cause. Why: tacplus's check was down two days, seen only by a diagnose job
   (tacplus-dev/cloud#143 is the start itself).
-- **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136, whose
-  approval it does not inherit): cloud#136's Cloud Run proxy reaches the looper container as `LOOPER_CRATES_MIRROR`.
-  `looper-vm build`, the one path behind every report's build, pre-land gate and check-machine build, would probe its
-  `config.json` (~10 s) once per build. On a 200 it writes crates-io's source replacement into `.cargo/config.toml`
-  above the build's checkout (no new mount, the tree untouched, Cargo.lock unchanged); on anything else it writes
-  none and logs `crates.io proxy … unreachable: crates from crates.io`. Why: NAT data processing is 40% of the bill
-  (cloud#134), and every crate a VM's Rust build fetches crosses it. A cargo run inside a gate's `docker build`
-  is not covered.
+- **A Dockerfile's cargo through the crates.io proxy too** (2026-12-01, #310; tacplus-dev/cloud#136): #310 points a
+  VM's local builds at `LOOPER_CRATES_MIRROR` through a `.cargo/config.toml` above the checkout, which a cargo run
+  inside a gate's `docker build` (the build's own dockerd: tacplus's image gates) neither sees nor is probed for, so
+  its crates still cross the NAT. The gates could pass the replacement as a build secret (`--secret
+  id=cargo-config`) that the Dockerfiles mount at `$CARGO_HOME/config.toml` when present; it needs the probe's result
+  passed to the gates (an environment variable `looper-vm build` sets on a 200) and each Dockerfile's `RUN cargo`
+  changed. Also: a proxy that dies mid-build fails that build (Cargo has no fallback); a retry of the gates once
+  without the replacement, on a failure whose log names the proxy's host, would close it.
 - **A runner for publish: no branch release can publish until one takes it** (2026-12-01, #319): with
   `BUILD_BUILDER_IMAGE` empty, `publish-<repo>` runs on `BUILD_DOCKER_TAGS`, `arm64, build-docker`, the VM build
   pool's tag alone (cloud#70), and that pool's runner (58928680) was paused by 2026-11-26 and removed with the pool by
@@ -1307,6 +1307,11 @@ the looper then marks it `promoted` or `declined` here with the date.
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
 ## Promoted / declined
+- **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136): promoted
+  2026-12-01 (ROADMAP.md, Jody decided the proxy on 2026-11-30) and built in #310: `looper-vm build` probes
+  `LOOPER_CRATES_MIRROR`'s `config.json` and, on a registry's answer, writes crates-io's replacement into
+  `.cargo/config.toml` above the checkout; otherwise one line and crates from crates.io. Its follow-up, a
+  Dockerfile's cargo, is open above.
 - **A security scan reused by what it scanned** (2026-11-30, #309; tacplus-dev/cloud#134, the bill): promoted
   2026-11-30 (ROADMAP.md b077510, Jody: "yes to both"), built in #309: a build's scanners' output stored in
   `security-<repo>` as `scan-<key hash>`, keyed by the tree, the gates' `built/` and `generated/`, the tools, the rules

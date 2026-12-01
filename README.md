@@ -2091,6 +2091,18 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
   names each build that starts waiting. A run has at most `LOOPER_VM_BUILDS_PER_ISSUE` local builds (20, its land's
   own gates among them): the request past them is refused, and the looper stops the run, checkpointed, and says so
   on its issue, which stays `approved`: the next run has its own.
+- **Crates through the crates.io proxy** (looper#310; tacplus-dev/cloud#136, Jody, 2026-11-30: "for Rust, we just run
+  our own"). With `LOOPER_CRATES_MIRROR` set (cloud's `looper-vm.sh` gives it: the Cloud Run proxy's Cargo sparse
+  registry, `sparse+https://….run.app/index/`, reached off the NAT), each local build probes its `config.json` once its
+  slot is free (`LOOPER_CRATES_PROBE` seconds, 10: a cold start takes a few) and, when it answers, replaces crates-io
+  with it in a `.cargo/config.toml` above the build's checkout, which Cargo reads from every ancestor of its directory:
+  no mount, the tree untouched, `Cargo.lock` unchanged; the log says `crates through the proxy …`. Cargo reads
+  `[source]` from no environment variable and has no fallback, so **a proxy that does not answer is never written**:
+  one line, `crates.io proxy … unreachable (…): crates from crates.io`, and the build fetches as before. A URL that is
+  not a Cloud Run sparse index is refused the same way, unprobed. A cargo inside a gate's `docker build` (the build's
+  own dockerd) does not see it. Tested in `tests/looper-vm.test.sh`'s `build-crates` (stub curl): answering, the
+  checkout's parent `.cargo/config.toml` replaces crates-io with it, the tree clean; down, a 200 that is no registry's,
+  or a URL that is not a Cloud Run sparse index (unprobed), none and the line logged; unset, no probe.
 - **Idle exit.** With no report running and no ready issue for `LOOPER_VM_IDLE_MINUTES` (15), it exits 0 and the VM
   shuts down (scale to zero); a list that fails counts as none.
 

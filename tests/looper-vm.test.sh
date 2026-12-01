@@ -655,6 +655,70 @@ rc=0; wait "$VM" || rc=$?; VM=""
 has "$(cat "$FIX/vm.out")" "LOOPER_VM_BUILDS 'x' is not a number of builds"
 pass
 
+# --- crates through the crates.io proxy (looper#310, tacplus-dev/cloud#136) ---------
+# LOOPER_CRATES_MIRROR set and its config.json answering (the stub curl, its
+# calls in $FIX/curls): the build's Cargo configuration, .cargo/config.toml above
+# the checkout, replaces crates-io with it, the log says so, the tree untouched.
+# Not answering: none written, the line logged, the build as today. A URL not a
+# Cloud Run sparse index: never probed, the same. Unset: no probe, nothing.
+cat > "$TMP/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FIX/curls"
+[[ ! -e "$FIX/proxy-down" ]] || { echo "curl: (28) Connection timed out after 10001 milliseconds" >&2; exit 28; }
+[[ ! -e "$FIX/proxy-html" ]] || { echo "<html>sign in</html>"; exit 0; }
+echo '{"dl":"https://crates-1.us-central1.run.app/api/v1/crates","api":"https://crates.io"}'
+EOF
+chmod +x "$TMP/bin/curl"
+fixture build-crates
+git init -q -b main "$FIX/clone"
+printf 'build_image: ghcr.io/tacplus-dev/build:1.0.0@sha256:%s\n' "$(printf 'b%.0s' {1..64})" > "$FIX/clone/build.lock"
+printf 'full:\n  run: '"'"'cat ../.cargo/config.toml 2>/dev/null || echo "no cargo config"; git status --porcelain | sed "s/^/dirty: /"'"'"'\n' > "$FIX/clone/gates.yaml"
+git -C "$FIX/clone" add -A; git -C "$FIX/clone" commit -qm c; c="$(git -C "$FIX/clone" rev-parse HEAD)"
+MIRROR="sparse+https://crates-123456.us-central1.run.app/index/"
+cb() { # log env...
+  local l="$1"; shift
+  env FIX="$FIX" PATH="$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" LOOPER_VM_DIND_IMAGE= "$@" "$ROOT/looper-vm" build --repo alpha --dir "$FIX/clone" --sha "$c" --log "$l"
+}
+cb "$FIX/up.log" LOOPER_CRATES_MIRROR="$MIRROR" || fail "exited $?: $(cat "$FIX/up.log")"
+l="$(cat "$FIX/up.log")"
+has "$l" "crates through the proxy $MIRROR"
+has "$l" '[source.crates-io]'; has "$l" 'replace-with = "tacplus-crates"'
+has "$l" '[source.tacplus-crates]'; has "$l" "registry = \"$MIRROR\""
+grep -q '^dirty: ' <<<"$l" && fail "the tree changed: $l"
+has "$l" "verdict: success"
+[[ "$(cat "$FIX/curls")" == "-fsS --max-time 10 https://crates-123456.us-central1.run.app/index/config.json" ]] || fail "the probe: $(cat "$FIX/curls")"
+# Its timeout is LOOPER_CRATES_PROBE's.
+: > "$FIX/curls"; cb "$FIX/up2.log" LOOPER_CRATES_MIRROR="$MIRROR" LOOPER_CRATES_PROBE=3 || fail "exited $?"
+has "$(cat "$FIX/curls")" "--max-time 3 "
+# Not answering: no replacement, one line, crates from crates.io.
+: > "$FIX/curls"; touch "$FIX/proxy-down"
+cb "$FIX/down.log" LOOPER_CRATES_MIRROR="$MIRROR" || fail "proxy down: exited $?: $(cat "$FIX/down.log")"
+l="$(cat "$FIX/down.log")"
+has "$l" "crates.io proxy $MIRROR unreachable (curl: (28) Connection timed out after 10001 milliseconds): crates from crates.io"
+has "$l" "no cargo config"; has "$l" "verdict: success"
+grep -q "crates through the proxy" <<<"$l" && fail "the proxy named while down: $l"
+# A 200 that is not a registry's config.json (a sign-in page): the same.
+rm -f "$FIX/proxy-down"; touch "$FIX/proxy-html"
+cb "$FIX/html.log" LOOPER_CRATES_MIRROR="$MIRROR" || fail "proxy html: exited $?"
+has "$(cat "$FIX/html.log")" "crates.io proxy $MIRROR unreachable (its config.json is no registry's): crates from crates.io"
+has "$(cat "$FIX/html.log")" "no cargo config"
+rm -f "$FIX/proxy-html"
+# Not a Cloud Run sparse index: never probed.
+: > "$FIX/curls"
+for u in "https://crates-1.us-central1.run.app/index/" "sparse+https://evil.example.com/index/" "sparse+http://crates-1.us-central1.run.app/index/"; do
+  cb "$FIX/bad.log" LOOPER_CRATES_MIRROR="$u" || fail "$u: exited $?"
+  has "$(cat "$FIX/bad.log")" "crates.io proxy $u unreachable (not a Cloud Run sparse index, sparse+https://….run.app/index/): crates from crates.io"
+  has "$(cat "$FIX/bad.log")" "no cargo config"
+done
+[[ ! -s "$FIX/curls" ]] || fail "probed a URL it refuses: $(cat "$FIX/curls")"
+# Unset: no probe, no line, no config.
+cb "$FIX/unset.log" || fail "unset: exited $?"
+[[ ! -s "$FIX/curls" ]] || fail "probed with LOOPER_CRATES_MIRROR unset: $(cat "$FIX/curls")"
+grep -q "crates.io proxy\|crates through" "$FIX/unset.log" && fail "unset: $(cat "$FIX/unset.log")"
+has "$(cat "$FIX/unset.log")" "no cargo config"
+[[ -z "$(ls -A "$FIX/cache/builds")" ]] || fail "builds left: $(ls "$FIX/cache/builds")"
+pass
+
 # --- a rolling check machine (looper#249) ------------------------------------------
 # `looper-vm check --org`: a looper-check per repository of the org (gh repo
 # list), less --except's, each with this machine's cache and builds, as the
