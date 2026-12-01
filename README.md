@@ -2069,6 +2069,22 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
   discarded, never waited on:** one without the stamp (another layout, half-written) is moved aside at once and
   removed by a child, a git store git cannot read likewise, and one that cannot be written is left for a local
   directory (`LOOPER_VM_LOCAL_CACHE`): slower, the same result.
+- **Go modules and Maven artifacts through the ci project's caches** (looper#340; tacplus-dev/cloud#134, Jody,
+  2026-11-30: "We use Google's native stuff for everything except for Rust"). cloud's `looper-vm.sh` gives
+  `LOOPER_GOPROXY` (an Artifact Registry remote repository of proxy.golang.org), `LOOPER_MAVEN_MIRROR` (one of Maven
+  Central) and `LOOPER_PACKAGE_READER`, the account that reads those two alone. Each local build mints the reader's
+  token (an hour's) with the VM's account's from the metadata server, `iamcredentials`' `generateAccessToken`, the
+  token on no command line; the build gets **the reader's token only, never the VM's** (cloud#111), in files under
+  its build directory, above the checkout, removed with it. Go: `GOPROXY=<cache>|https://proxy.golang.org,direct`
+  (`|`, not `,`: a cache that errors or a token that expired falls through to the internet, not only a 404) and
+  `NETRC`, a netrc for the cache's host (`login oauth2accesstoken`). Maven, which has no fallback: once the cache
+  answers a probe with the token (`LOOPER_PACKAGES_PROBE` seconds, 10), `MAVEN_ARGS=--settings <a settings.xml>`
+  mirroring `central` to it with the token as its server's password (Maven 3.9's `MAVEN_ARGS`); not answering, no
+  mirror and one line, `the Maven cache … unreachable (…): Maven artifacts from Maven Central`. A URL that is not
+  Artifact Registry's (`https://…-go.pkg.dev/…`, `https://…-maven.pkg.dev/…`) is refused unasked, so the token goes
+  nowhere else; no token (no reader, the metadata server or the mint refusing): one line, and both from the internet
+  as before. Unset: nothing. A fetch inside a gate's `docker build` does not see it, and a Maven build past the
+  token's hour gets 401s. Tested in `tests/looper-vm.test.sh`'s `build-packages` (stub curl).
 - **Local builds** (point 4). On a VM, a pinned repository's report builds locally: its model's `--build` (and its
   pre-land gate) is `looper-vm build`, which its looper's build server runs: `looper-build gates-local` (the gate set,
   the checks of a tracked file changed or HEAD moved, the verdict, as a build job's gates) in the build image the

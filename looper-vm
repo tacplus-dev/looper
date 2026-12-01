@@ -101,7 +101,13 @@
 #                     and git, npm's, Gradle's, sccache's and ccache's): stores
 #                     whose tools lock or address by content, so two builds at
 #                     once never corrupt them. Maven's local repository is not
-#                     shared (it does not lock): each build has its own.
+#                     shared (it does not lock): each build has its own. With
+#                     LOOPER_GOPROXY, LOOPER_MAVEN_MIRROR and
+#                     LOOPER_PACKAGE_READER set (looper#340, cloud#134), Go's
+#                     modules and Maven's artifacts come through the ci
+#                     project's Artifact Registry caches with the reader's
+#                     token (LOOPER_PACKAGES_PROBE: seconds the Maven cache's
+#                     probe is given, default 10); unset, from the internet.
 #   builds            each local build's checkout and verdict, removed after
 #   vm                the parent's records
 # A cache that cannot be written is left alone and a local one used
@@ -819,6 +825,69 @@ pin_of() { # dir
   return 1
 }
 
+# Go modules and Maven artifacts through the ci project's Artifact Registry
+# caches (looper#340; tacplus-dev/cloud#134: in the region, over Private Google
+# Access, off the NAT): LOOPER_GOPROXY (a remote repository of
+# proxy.golang.org) and LOOPER_MAVEN_MIRROR (one of Maven Central), read by
+# LOOPER_PACKAGE_READER alone. Its token is minted here, with the VM's account's
+# from the metadata server (which this container reaches and the builds do not,
+# cloud#111): an hour's, the reader's only, never the VM's, given to the gates in
+# DIR/packages, above the checkout and removed with the build. Go: GOPROXY the
+# cache, then proxy.golang.org and direct, on any error (`|`: a cache down or a
+# token expired falls through), and a netrc for the cache's host (NETRC). Maven,
+# which has no fallback: once the cache answers a probe with the token
+# (LOOPER_PACKAGES_PROBE seconds, default 10), a settings.xml mirroring central
+# to it (MAVEN_ARGS=--settings, Maven 3.9's); otherwise none, said. A URL that is
+# not Artifact Registry's is refused unasked, so the token goes nowhere else; no
+# token: as today, said. Unset: nothing. The gates' environment in PACKAGES.
+PACKAGES=()
+packages() { # dir
+  local go="${LOOPER_GOPROXY:-}" mvn="${LOOPER_MAVEN_MIRROR:-}" reader="${LOOPER_PACKAGE_READER:-}" vm t out why=""
+  go="${go%/}"; mvn="${mvn%/}"
+  if [[ -n "$go" && ! "$go" =~ ^https://[a-z0-9-]+-go\.pkg\.dev/[A-Za-z0-9._/-]+$ ]]; then
+    echo "LOOPER_GOPROXY $go is not an Artifact Registry Go repository (https://…-go.pkg.dev/…): Go modules from the internet"; go=""
+  fi
+  if [[ -n "$mvn" && ! "$mvn" =~ ^https://[a-z0-9-]+-maven\.pkg\.dev/[A-Za-z0-9._/-]+$ ]]; then
+    echo "LOOPER_MAVEN_MIRROR $mvn is not an Artifact Registry Maven repository (https://…-maven.pkg.dev/…): Maven artifacts from Maven Central"; mvn=""
+  fi
+  [[ -n "$go$mvn" ]] || return 0
+  if [[ ! "$reader" =~ ^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$ ]]; then
+    why="LOOPER_PACKAGE_READER '$reader' is no service account"
+  else
+    vm="$(curl -fsS --max-time 20 -H 'Metadata-Flavor: Google' \
+      http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token {SLOT_FD}>&- 2>/dev/null |
+      jq -r '.access_token // empty' 2>/dev/null)" || vm=""
+    if [[ -z "$vm" ]]; then
+      why="no token from the metadata server"
+    elif ! out="$(printf 'header = "Authorization: Bearer %s"\n' "$vm" |
+        curl -fsS --max-time 20 -K - -H 'Content-Type: application/json' -d '{"scope":["https://www.googleapis.com/auth/cloud-platform"]}' \
+          "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$reader:generateAccessToken" 2>&1 {SLOT_FD}>&-)"; then
+      why="$reader's token not minted ($(tail -n 1 <<<"$out" | cut -c1-200))"
+    elif ! t="$(jq -er '.accessToken | strings' 2>/dev/null <<<"$out")"; then
+      why="$reader's token not minted (iamcredentials gave none)"
+    fi
+  fi
+  [[ -z "$why" ]] || { echo "the package caches: $why: Go modules and Maven artifacts from the internet"; return 0; }
+  mkdir -p "$1/packages"
+  if [[ -n "$go" ]]; then
+    local host="${go#https://}"; host="${host%%/*}"
+    printf 'machine %s login oauth2accesstoken password %s\n' "$host" "$t" > "$1/packages/netrc"
+    PACKAGES+=(-e GOPROXY="$go|https://proxy.golang.org,direct" -e NETRC="$1/packages/netrc")
+    echo "Go modules through the cache $go, falling back to proxy.golang.org"
+  fi
+  if [[ -n "$mvn" ]]; then
+    if out="$(printf 'user = "oauth2accesstoken:%s"\n' "$t" |
+        curl -fsS -o /dev/null --max-time "${LOOPER_PACKAGES_PROBE:-10}" -K - "$mvn/junit/junit/maven-metadata.xml" 2>&1 {SLOT_FD}>&-)"; then
+      printf '<settings>\n  <mirrors><mirror><id>tacplus-maven</id><mirrorOf>central</mirrorOf><url>%s</url></mirror></mirrors>\n  <servers><server><id>tacplus-maven</id><username>oauth2accesstoken</username><password>%s</password></server></servers>\n</settings>\n' \
+        "$mvn" "$t" > "$1/packages/settings.xml"
+      PACKAGES+=(-e MAVEN_ARGS="--settings $1/packages/settings.xml")
+      echo "Maven artifacts through the cache $mvn"
+    else
+      echo "the Maven cache $mvn unreachable ($(tail -n 1 <<<"$out" | cut -c1-200)): Maven artifacts from Maven Central"
+    fi
+  fi
+}
+
 # An image's environment variable, from its configuration.
 image_env() { # image name
   "$DOCKER" image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1" 2>/dev/null | sed -n "s/^$2=//p" | head -n 1
@@ -903,7 +972,8 @@ build() {
     echo "its own container runtime: dockerd in $DIND (container $id-docker), the gates' DOCKER_HOST unix://$b/docker/docker.sock"
     rt=(-e DOCKER_HOST="unix://$b/docker/docker.sock")
   fi
-  "$DOCKER" run --rm --name "$id" --label "looper-vm=$REPO" "${m[@]}" -w "$b/src" "${rt[@]}" \
+  packages "$b"
+  "$DOCKER" run --rm --name "$id" --label "looper-vm=$REPO" "${m[@]}" -w "$b/src" "${rt[@]}" "${PACKAGES[@]}" \
     -e BUILD_REPO="$REPO" -e BUILD_SHA="$sha" -e BUILD_GATES="$gates" -e BUILD_BASE="$base" -e BUILD_IMAGE="$image" \
     -e BUILD_SRC="$b/src" -e BUILD_OUT="$b/out" \
     -e GOMODCACHE="$CACHE/deps/go/mod" -e GOCACHE="$CACHE/deps/go/build" -e npm_config_cache="$CACHE/deps/npm" \
