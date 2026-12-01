@@ -156,8 +156,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   linking it; the nightly recap counts builds against the commits they built, #134), and on a release
   a reproducible image published to Artifact Registry through WIF, by the child pipeline's `publish-<repo>` once every
   check passed, with **rootless BuildKit and no host Docker** in `BUILD_BUILDER_IMAGE` (`tacplus-image-build`,
-  tacplus#315; its daemon failing to start fails the job), else, while that is empty, `docker buildx` in the looper
-  image on `BUILD_DOCKER_TAGS`, the plan saying so, and its SBOM by `sbom-<repo>` in the looper image (#73, step 1);
+  tacplus#315; its daemon failing to start fails the job; tacplus's build image 20261201-8e908bc by digest, on
+  `arm64, build`, #172), else, were that empty, `docker buildx` in the looper image on `BUILD_DOCKER_TAGS`, the plan
+  saying so, and its SBOM by `sbom-<repo>` in the looper image (#73, step 1);
   the image is of the commit as its gates built it (#287; `ci/` pins main-844bcbf, which has it, live once the build
   project holds that copy, #297, #315): a release's gates keep the untracked files its Dockerfile
   COPYs (`context/`: kernel's, eventbus's and stratum's jars) and publish lays them over its checkout; a COPY of what
@@ -453,12 +454,11 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   parked, has no build path at all: PROPOSALS.md); a pinned repository's scan has no gates record to read until the first nightly fan-out
   after the next looper image (`gates-report` is in that image's plan): until then its prompt says none was read and
   asks for no gates run; a release's publish with
-  rootless BuildKit has not run yet: no published build image has `tacplus-image-build` (tacplus#315 is open; the
-  2026-11-16 scheduled images.yml run on main failed on amd64 and published none), so `BUILD_BUILDER_IMAGE` is empty
-  (#172 pins it once one is: PROPOSALS.md) and publish still runs with Docker on `BUILD_DOCKER_TAGS`, `arm64,
-  build-docker`, the VM build pool's own tag (tacplus-dev/cloud#70; #172), never the in-cluster `build` runner's,
-  which **no runner holds** since that pool's runner was paused (by 2026-11-26) and removed (tacplus-dev/cloud#113): no
-  branch release's publish has ever run, so every branch release is red (#319, inferred: no looper reads the build
+  rootless BuildKit has not run yet: `BUILD_BUILDER_IMAGE` is tacplus's first build image with `tacplus-image-build`
+  (20261201-8e908bc by digest, tacplus#830's Images run 46617104304; #172), live once the hub copies
+  `ci/build.gitlab-ci.yml` into the build project; until then publish runs on `BUILD_DOCKER_TAGS`, `arm64,
+  build-docker`, which **no runner holds** since the VM build pool was removed (tacplus-dev/cloud#113): no branch
+  release's publish has ever run, so every branch release is red (#319, inferred: no looper reads the build
   project's logs; PROPOSALS.md, A runner for publish), and
   no gate set needs host Docker (README: Build pipeline); a gate set with `docker: true` in its `gates.yaml` (#290)
   gets a privileged `docker:dind` service as its gates job's `DOCKER_HOST`, that job on `arm64, build-dind`, which no
