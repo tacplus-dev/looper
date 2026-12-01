@@ -46,10 +46,10 @@
 # does the publish job get its GCP identity (tacplus-dev/tacplus#223). The
 # publish job is the child pipeline's, once every check passed (looper#73): in
 # BUILD_BUILDER_IMAGE, a build image with rootless BuildKit
-# (tacplus-image-build, tacplus-dev/tacplus#315), with no host Docker; while
-# it is empty, in the looper image with host Docker (docker buildx) on
-# BUILD_DOCKER_TAGS (arm64, build-docker: the VM build pool alone), which the
-# plan says in its log. Its SBOM is a job of its own, in the looper image.
+# (tacplus-image-build, tacplus-dev/tacplus#315), with no host Docker, on the
+# build runner; were it empty, in the looper image with host Docker (docker
+# buildx) on BUILD_DOCKER_TAGS (arm64, build-docker), which the plan says in
+# its log. Its SBOM is a job of its own, in the looper image.
 #
 # Every other job but the light ones (below) runs on the build runner (tags arm64, build): a pod on the spot
 # pool (tacplus-dev/cluster#13; before it, a fresh VM per job), never one an
@@ -251,13 +251,14 @@ variables:
   BUILD_CONTEXT: "$[[ inputs.context ]]"
   GIT_STRATEGY: none
   # A release's publish (looper#73): the build image it runs in, with rootless
-  # BuildKit (tacplus-image-build, tacplus-dev/tacplus#315), by digest; empty
-  # until a published build image has it (looper#172: none has yet): then
-  # publish needs host Docker, and runs on BUILD_DOCKER_TAGS, the runners that
-  # mount the Docker socket: build-docker is the VM build pool's tag alone
-  # (tacplus-dev/cloud#70), which the in-cluster build runner, with no socket,
-  # lacks.
-  BUILD_BUILDER_IMAGE: ""
+  # BuildKit (tacplus-image-build, tacplus-dev/tacplus#315), by digest: the
+  # first published from main with it (tacplus's Images run 46617104304,
+  # tacplus#830; looper#172), so publish runs on the build runner with no
+  # host Docker. Empty, publish would need host Docker and run on
+  # BUILD_DOCKER_TAGS, the runners that mount the Docker socket: build-docker
+  # was the VM build pool's tag alone (tacplus-dev/cloud#70), gone with it
+  # (tacplus-dev/cloud#113).
+  BUILD_BUILDER_IMAGE: "ghcr.io/tacplus-dev/tacplus/build:20261201-8e908bc@sha256:4bcbec56f1ab4522d2ee6ca5cc28ff43d9ca038401e801a3f0f73c6427219d54"
   BUILD_DOCKER_TAGS: "arm64, build-docker"
   # A gate set with docker: true in its gates.yaml (looper#290: tacplus's
   # images, docker build and docker run) gets a privileged docker:dind service

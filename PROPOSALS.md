@@ -20,10 +20,9 @@ the looper then marks it `promoted` or `declined` here with the date.
   kernel, llmproxy, operator, stratum, gateway, and tacplus's lines too: their publish, which #302 makes pass with no
   Dockerfile, never starts either). It was inferred, not read: no looper has a token for tacplus-dev/build. #319's
   status says so once `ci/` pins a looper image with it (`release: publish left no verdict: … no runner takes
-  arm64, build-docker …`). The fix is one of: #172 (rootless BuildKit in a build image with `tacplus-image-build` on
-  the `build` runner, which `build.yaml` already allows; blocked by tacplus#830), a VM runner holding `build-docker`
-  (cloud#130's runner VMs, the socket the build-VMs decision accepts on a disposable VM), or `docker:dind` beside
-  publish on `build-dind` (cluster#73, `needs-decision`: privileged pods). Then `ci/` pins a looper image of main at or
+  arm64, build-docker …`). #172 (2026-12-01) is the fix: `BUILD_BUILDER_IMAGE` is tacplus's build image 20261201-8e908bc by
+  digest (tacplus#830's Images run 46617104304), so publish runs with rootless BuildKit on the `build` runner, which
+  `build.yaml` already allows, and no job names `build-docker`. Then `ci/` pins a looper image of main at or
   after #319 and the hub copies `ci/build.gitlab-ci.yml` into the build project.
 - **The branch releases' context/ live** (2026-11-30, #297; 2026-12-01, #315): `ci/` pins main-844bcbf
   (`sha256:4d5b9c81…`), which has #287's gates keeping `context/` and publish laying it over the checkout, and #302's
@@ -1276,8 +1275,7 @@ the looper then marks it `promoted` or `declined` here with the date.
 - **`BUILD_DOCKER_TAGS` names a pool that is gone** (2026-11-29, #290): `build-docker` was the VM build pool's tag
   (tacplus-dev/cloud#70), and tacplus-dev/cloud#11 (closed 2026-11-27) removed every VM outside GKE; no in-cluster
   runner holds it (tacplus-dev/cluster's gitlab-runner/runners). So a release's publish while `BUILD_BUILDER_IMAGE`
-  is empty has no runner. #172's builder image, or publish on `BUILD_DIND_TAGS` with the same dind service, would
-  give it one.
+  is empty has no runner. #172 sets the builder image (2026-12-01), so none is; the fallback could go with it.
 - **A looper VM's local build could spare the sidecar** (2026-11-29, #290): #267 starts a dockerd for every local
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
@@ -1407,12 +1405,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   with it, publish could run in the repository's own pinned image, as the gates and the verification do, so a
   release's builder is its pin's (deterministic builds: the BuildKit that built it is the commit's), and
   `BUILD_BUILDER_IMAGE` and the Docker fallback (`BUILD_DOCKER_TAGS`, `docker buildx`) could go.
-- **The builder image, once one is published** (2026-11-16, #172): `BUILD_DOCKER_TAGS` is `arm64, build-docker`, the VM
-  build pool's own tag (tacplus-dev/cloud#70), but `BUILD_BUILDER_IMAGE` is still empty: tacplus#315 is open, and no
-  images.yml run on main has published a build image with `tacplus-image-build` (ae5fda5's run rebuilt nothing; the
-  2026-11-16 scheduled run's amd64 build failed its cache-determinism step, rootless BuildKit's `newuidmap` refused on
-  the GitHub runner, so no manifest). Once one is (or a tacplus release carries it), pin it by digest there; then no
-  build job needs the socket, and the VM build pool and `build-docker` can go (tacplus-dev/cloud#11).
 - **Drop the docker CLI override once build:2.6 carries 29.10.0** (2026-11-17, #177): the `Dockerfile` copies
   `/usr/local/bin/docker` from `docker:29.10.0-cli` by digest over the base's 29.9.3 (go1.26.10, GO-2026-6859).
   tacplus's `images/build.Dockerfile` takes `docker:29-cli` unpinned, so the next build:2.6 rebuild (a tacplus 2.6
