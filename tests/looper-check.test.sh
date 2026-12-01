@@ -66,8 +66,8 @@ case "$1 $2" in
     [[ ! -e "$FIX/no-post" ]] || { echo "stub gh: a status refused" >&2; exit 1; }
     n=$(( $(wc -l < "$FIX/statuses" 2>/dev/null || echo 0) + 1 ))
     jq -nc --arg sha "${BASH_REMATCH[1]}" --arg st "$(field state "$@")" --arg c "$(field context "$@")" --arg d "$(field description "$@")" \
-      --arg login "${STUB_LOGIN:-looper-check[bot]}" --argjson n "$n" \
-      '{sha: $sha, state: $st, context: $c, description: $d, id: $n, updated_at: (now | todate), creator: {login: $login}}' >> "$FIX/statuses"
+      --arg login "${STUB_LOGIN:-looper-check[bot]}" --argjson n "$n" --arg at "$(date -u -d "-${STUB_AGO:-0} minutes" +%FT%TZ)" \
+      '{sha: $sha, state: $st, context: $c, description: $d, id: $n, created_at: $at, updated_at: $at, creator: {login: $login}}' >> "$FIX/statuses"
     echo "status ${BASH_REMATCH[1]:0:7} $(field context "$@") $(field state "$@") $(field description "$@")" >> "$FIX/calls"; echo '{}' ;;
   api\ *)
     path="$2"
@@ -414,6 +414,9 @@ m4="$(merge "four (#74)" d)"
 check gate --branch looper/alpha-1 --sha "$h"
 (( RC == 1 )) || fail "open at 4 unchecked: $OUT"
 has "$OUT" "closed: 4 merges on main are unchecked (at most 4)"
+# None of them has a state of the check (looper#331: tacplus's check had not
+# started for two days, and the held line read as a slow one): it says so.
+has "$OUT" "none of them has a state of the check since main-green ${h:0:7}: the check is down, not slow"
 check gate --branch looper/alpha-1 --sha "$h" LOOPER_CHECK_MAX_UNCHECKED=5
 (( RC == 0 )) || fail "LOOPER_CHECK_MAX_UNCHECKED not read: $OUT"
 # One gate's age: full's 10 minutes in main's gates.yaml.
@@ -423,7 +426,12 @@ check once
 m1="$(GIT_COMMITTER_DATE="$(date -d '-11 minutes' -R)" merge "old (#75)" a)"
 check gate --branch looper/alpha-1 --sha "$m1"
 (( RC == 1 )) || fail "open with the oldest unchecked merge 11m old: $OUT"
-has "$OUT" "closed: main's oldest unchecked merge, ${m1:0:7}, is 11m old (one gate's age, 10m)"
+has "$OUT" "closed: main's oldest unchecked merge, ${m1:0:7}, is 11m old (one gate's age, 10m); none of them has a state of the check"
+# Checking it, the check is slow, not down.
+FIX="$FIX" gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+check gate --branch looper/alpha-1 --sha "$m1"
+(( RC == 1 )) || fail "open with the oldest unchecked merge 11m old and checking: $OUT"
+hasnt "$OUT" "the check is down"
 check gate --branch looper/alpha-1 --sha "$m1" LOOPER_CHECK_MAX_AGE=20
 (( RC == 0 )) || fail "LOOPER_CHECK_MAX_AGE not read: $OUT"
 # Checking (pending) holds nothing; red holds all but the branch it allows.
@@ -487,4 +495,76 @@ check loop --until-idle LOOPER_CHECK_POLL=0
 has "$(state)" "${m2:0:7} success open: green ${m2:0:7}"
 check needed
 (( RC == 1 )) || fail "the verdict posted again, still needed: exit $RC"
+pass
+
+# --- a check that is down, lost or cut off (looper#331) ---------------------------------------
+# tacplus's check machine did not start for two days while needed said
+# "needed" every minute, and a re-pin's replaced machine cut off checks under
+# way, their "checking" left. needed's line says how long main has waited for
+# its check and, over one gate's age with none started, that the check is
+# down; a check pending over LOOPER_CHECK_LOST minutes (two gates' age) is
+# lost. needed's exit stays 0 either way: the orchestrator starts it.
+fixture down
+c0="$(main_ref)"; check once
+m1="$(merge "fresh (#91)" a)"
+check needed
+(( RC == 0 )) || fail "main unchecked, not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m1:0:7} has no verdict of the check (main waiting 0m since main-green ${c0:0:7})"
+hasnt "$OUT" "down"
+pass
+fixture down-old
+c0="$(main_ref)"; check once
+m1="$(GIT_COMMITTER_DATE="$(date -d '-11 minutes' -R)" merge "old (#92)" a)"
+m2="$(merge "newer (#93)" b)"
+check needed
+(( RC == 0 )) || fail "a check down, not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m2:0:7} has no verdict of the check, and main has waited 11m since main-green ${c0:0:7} (its oldest unchecked merge ${m1:0:7}), over one gate's age (10m), none started: the check is down"
+pass
+fixture lost
+check once
+m1="$(merge "checked (#94)" a)"
+FIX="$FIX" STUB_AGO=5 gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+check needed
+(( RC == 0 )) || fail "pending, not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m1:0:7} has a check pending 5m (checking ${m1:0:7})"
+hasnt "$OUT" "lost"
+FIX="$FIX" STUB_AGO=25 gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+check needed
+(( RC == 0 )) || fail "a lost check, not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m1:0:7} has a check pending 25m (checking ${m1:0:7}), over two gates' age (20m): it is lost, to be checked again"
+check needed LOOPER_CHECK_LOST=30
+has "$OUT" "needed: main ${m1:0:7} has a check pending 25m"
+hasnt "$OUT" "lost"
+pass
+# SIGTERM (its machine stopped, or replaced by a re-pin) while it checks main's
+# head: the loss is said on the head, still pending (needed says yes, the gate
+# reads checking), and the next start checks it again at once.
+fixture cut-off
+check once
+m1="$(merge "under way (#95)" a)"; echo "$m1" > "$FIX/waiting"
+env FIX="$FIX" LOOPER_CHECK_REMOTE="$FIX/origin.git" LOOPER_CHECK_DIR="$FIX/check" LOOPER_CHECK_BUILD="$TMP/bin/build" \
+  LOOPER_CHECK_POLL=1 "$ROOT/looper-check" --repo alpha > "$FIX/out" 2>&1 &
+bg=$!
+for (( i = 0; i < 100; i++ )); do grep -q "^build $m1 full waiting" "$FIX/builds" && break; sleep 0.1; done
+grep -q "^build $m1 full waiting" "$FIX/builds" || { kill "$bg"; fail "its build never started"; }
+kill -TERM "$bg"; RC=0; wait "$bg" || RC=$?
+OUT="$(cat "$FIX/out")"
+(( RC == 0 )) || fail "SIGTERM: exit $RC: $OUT"
+has "$OUT" "SIGTERM: stopped"
+has "$(state)" "${m1:0:7} pending checking ${m1:0:7}: cut off (SIGTERM: its machine stopped or replaced), checked again at its next start"
+check needed
+(( RC == 0 )) || fail "a cut-off check, not needed: exit $RC: $OUT"
+rm -f "$FIX/waiting"; check once
+has "$(state)" "${m1:0:7} success open: green ${m1:0:7}"
+# A red state is not reopened by a cut-off: a closed check stays closed.
+m2="$(merge "bad (#96)" broken)"; check once
+st="$(state)"
+m3="$(merge "next (#97)" c)"; echo "$m3" > "$FIX/waiting"
+env FIX="$FIX" LOOPER_CHECK_REMOTE="$FIX/origin.git" LOOPER_CHECK_DIR="$FIX/check" LOOPER_CHECK_BUILD="$TMP/bin/build" \
+  LOOPER_CHECK_POLL=1 "$ROOT/looper-check" --repo alpha > "$FIX/out" 2>&1 &
+bg=$!
+for (( i = 0; i < 100; i++ )); do grep -q "^build $m3 full waiting" "$FIX/builds" && break; sleep 0.1; done
+kill -TERM "$bg"; wait "$bg" || true
+has "$(state)" "${m3:0:7} failure ${st#* failure }"
+hasnt "$(cat "$FIX/calls")" "status ${m3:0:7} looper/rolling-check pending"
 pass

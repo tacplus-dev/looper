@@ -371,7 +371,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   first-parent line, no state by `LOOPER_CHECK_LOGIN`, on the merger's machine `tacplus-check[bot]`, the check
   machines' App, the logins whose state it found named in its line: it read `tacplus-manager[bot]`'s and held every
   clean merge, #295), red but for the recovery's branch, at 4 merges unchecked or
-  the oldest one gate's age old, and for a reverted change until it reverts the revert
+  the oldest one gate's age old (its line saying "the check is down, not slow" when none of those merges has a state
+  of the check, #331), and for a reverted change until it reverts the revert; `needed`'s line says how long main has
+  waited, the check down when none started in one gate's age, lost when pending over `LOOPER_CHECK_LOST` (two gates'
+  age), and a check cut off by SIGTERM (its machine stopped or replaced by a re-pin) posts the loss on the head, still
+  pending, so the next start checks it again (#331). tacplus's check has not run since 2026-11-29 (check-tacplus not
+  started while needed) and each re-pin replaces a running check machine: tacplus-dev/cloud#143
 - **Released / deployed:** `main` runs as the GitLab pipeline gitlab.com/tacplus-dev/looper, its kicker and plan as
   pods of the in-cluster `kick` runner (59685138, `arm64, kick`, tacplus-dev/cluster#39, #222: never behind the
   reports and managers they start), the pinned repositories' reports and managers and the hub's probes as pods of
