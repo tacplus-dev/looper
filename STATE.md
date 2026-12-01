@@ -4,7 +4,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
-  `build:2.6` environment (#1, #26, #102); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
+  `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
 - **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
   GitLab (a repository on no looper VM, or whose VM did not start, waits for it); `--land` off a looper VM refuses, on one it opens
   a merge request (a proposal run's too) and the merger merges it, holding one that changes ROADMAP.md unless
@@ -221,8 +221,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   `Dockerfile`'s last step): `govulncheck -mode=binary` on every one under `/usr/local/bin`, under the same policy and
   `security-exceptions.yaml`, fails the image build (`image.yml`, a release's publish) before a push; a base-image
   binary (by the sha256 recorded after `FROM`) is attributed to tacplus-dev/tacplus, a stripped one said (by hand on
-  main's image of 2026-11-16: the docker CLI's GO-2026-6859 alone failed it; the image now takes the CLI from
-  `docker:29.10.0-cli` by digest, go1.27.4, and the build checks its Go, #177);
+  main's image of 2026-11-16: the docker CLI's GO-2026-6859 alone failed it; the image took the CLI from
+  `docker:29.10.0-cli` by digest, go1.27.4, #177, until `build:2.7`'s own 29.10.1, go1.27.4, #270);
   tested with stubs shaped as the tools' output and with the real tools,
   and run by hand (`looper-scan local`: its reports in a directory its summary names, never in the tree it scans, #161) on
   tacplus and kernel; this repository's own tree passes its gitleaks, a gate
@@ -496,13 +496,11 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   no release line yet; the image's Syft carries GO-2026-6905 (github.com/blakesmith/ar, no fixed version: a crafted
   `.deb` panics it and fails the security run closed), accepted in `security-exceptions.yaml` until 2026-12-13 (#142):
   from 2026-12-14 looper's builds fail on it until it is renewed or fixed, and the nightly scan files it again then or
-  once a fixed version is published; the image replaces `build:2.6`'s docker CLI (29.9.3, go1.26.10, net/http's
-  GO-2026-6859) with 29.10.0's by digest (#177, the #166 exception gone) until `build:2.6` itself carries 29.10.0 or
-  later, or #73 step 3 removes the CLI; it replaces `build:2.6`'s npm (11.21.1, ip-address 10.7.2's
-  GHSA-rxp7-6hxx-x8q5) with 11.21.3 (#186) until `build:2.6` itself carries 11.21.3 or later; it builds Trivy and
+  once a fixed version is published; it replaces `build:2.7`'s npm (11.21.1, ip-address 10.7.2's
+  GHSA-rxp7-6hxx-x8q5) with 11.21.3 (#186) until `build:2.7` itself carries 11.21.3 or later; it builds Trivy and
   OSV-Scanner with otel v1.47.0 (GO-2026-6974) and gosec with gorilla/websocket's untagged fix (GO-2026-6278), versions
-  upstream did not test, smoke-scanned (#199), until a release of each requires them; it replaces `build:2.6`'s gh
-  (otel/trace v1.44.0, GO-2026-6974; gorilla/websocket v1.5.3, GO-2026-6278) with gh 2.105.0 built here on the same
-  websocket fix (#199) until `build:2.6` carries a fixed gh (tacplus-dev/tacplus#969)
+  upstream did not test, smoke-scanned (#199), until a release of each requires them; it replaces `build:2.7`'s gh
+  (2.103.2: otel/trace v1.44.0, GO-2026-6974; gorilla/websocket v1.5.3, GO-2026-6278) with gh 2.105.0 built here on the same
+  websocket fix (#199) until `build:2.7` carries a fixed gh (tacplus-dev/tacplus#969)
 - **Blocked on:** #15 (the looper image separate from the build image) waits on the build pipeline (#17);
   publishing waits on tacplus-dev/tacplus#223 (Artifact Registry and WIF)
