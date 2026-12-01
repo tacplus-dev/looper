@@ -159,8 +159,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   tacplus#315; its daemon failing to start fails the job; tacplus's build image 20261201-8e908bc by digest, on
   `arm64, build`, #172), else, were that empty, `docker buildx` in the looper image on `BUILD_DOCKER_TAGS`, the plan
   saying so, and its SBOM by `sbom-<repo>` in the looper image (#73, step 1);
-  the image is of the commit as its gates built it (#287; `ci/` pins main-844bcbf, which has it, live once the build
-  project holds that copy, #297, #315): a release's gates keep the untracked files its Dockerfile
+  the image is of the commit as its gates built it (#287; `ci/` pins main-57daf1e, which has it, live once the build
+  project holds that copy, #297, #315, #319): a release's gates keep the untracked files its Dockerfile
   COPYs (`context/`: kernel's, eventbus's and stratum's jars) and publish lays them over its checkout; a COPY of what
   is neither tracked nor built, or of one machine's binary (an ELF by a path with no `${TARGETARCH}`) into a
   multi-platform image, fails publish before any build, naming it (gateway's, llmproxy's and operator's release
@@ -309,12 +309,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   `release-publish@tacplus-ci` (#265; a tag's release to the build project's `BUILD_REGISTRY`, no default, refused
   without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
   older build never takes a newer one's place; a commit with no root `Dockerfile`, tacplus's, publishes no image and
-  is green, its record with no `image` line, #302; `ci/` pins main-844bcbf, which has it, live once the build
-  project holds that copy, #315), sets `tacplus-dev/release/<branch>`, and records a red one, which the
+  is green, its record with no `image` line, #302; `ci/` pins main-57daf1e, which has it, live once the build
+  project holds that copy, #315, #319), sets `tacplus-dev/release/<branch>`, and records a red one, which the
   nightly scan files as an approved bug, its status and record naming the job that failed and its reason (#319:
   `release: verify|publish|sbom: <reason>` from the jobs' `verdicts/`, kept whatever they did, or `publish left no
-  verdict: it never ran (… no runner takes <its tags>) or never finished`; the security checks' reason kept; live once
-  `ci/` pins a looper image with it); `ci/build.gitlab-ci.yml` pins main-7c1dc4d's image (#261), whose
+  verdict: it never ran (… no runner takes <its tags>) or never finished`; the security checks' reason kept; `ci/`
+  pins main-57daf1e, which has it, live once the build project holds that copy); `ci/build.gitlab-ci.yml` pins main-7c1dc4d's image (#261), whose
   `looper-build` has them (main-1fca965's, pinned before, ignored `release`); the green record names the tacplus it
   was built with (#262: `tacplus <commit> <build image>`, the pin's release tag's commit, unreadable red, none for
   `build.lock`), and a main record that moved starts fleet-seatrials' pipeline (its environment-scoped trigger token;
