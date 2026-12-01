@@ -358,18 +358,75 @@ vm_start() { # repo
 # started; the pass says so on it and makes it needs-decision, which holds it
 # (and so says it once) until a member takes the line out or names what
 # replaces it. The lines are ready_all_by_repo's file's.
+# One the merger closed (looper#317: a backport into a release line it
+# closed as unsupported, already fixed there, a duplicate, or sent back to a
+# redo issue) says what replaces it (forge_pr_replaced): its line is repointed
+# at that, or taken out for none (repoint_blockers), said once on the issue,
+# with no needs-decision; the rest, if any, are needs-decision as above. Only
+# the issues already held so are read further: a request per blocker, and one
+# for the issue's body. A blocker that cannot be read leaves its issue to the
+# next pass.
 unmerged_blockers() { # file
-  local repo n refs r k list
+  local repo n refs r k list marked rep
   while read -r repo n refs; do
     [[ -n "$repo" ]] || continue
-    list=""
+    list="" marked=""
     while read -r r k; do
-      if [[ "$r" == "$repo" ]]; then list+="${list:+, }#$k"; else list+="${list:+, }$LOOPER_ORG/$r#$k"; fi
+      if ! rep="$(forge_pr_replaced "$r" "$k" 2>/dev/null)"; then
+        log "$repo#$n: what replaces its Blocked-by $(issue_ref "$repo" "$r" "$k") could not be read; the next pass looks again"; continue 2
+      fi
+      if [[ -n "$rep" ]]; then marked+="$r $k $rep"$'\n'
+      else list+="${list:+, }$(issue_ref "$repo" "$r" "$k")"; fi
     done < <(xargs -n 2 <<<"$refs")
+    if [[ -n "$marked" ]]; then repoint_blockers "$repo" "$n" "$marked" || continue; fi
+    [[ -n "$list" ]] || continue
     forge_issue_edit "$repo" "$n" --add-label "$LABEL_DECISION" >/dev/null || { log "$repo#$n: its Blocked-by $list was closed without being merged; it could not be made $LABEL_DECISION"; continue; }
     forge_issue_comment "$repo" "$n" "This issue's \`Blocked-by:\` $list was closed without being merged (looper#276): what it waited on did not land, so the looper does not start it. It is \`$LABEL_DECISION\` until a member decides: take the line out if the issue can go on without it, or name what replaces it (\`Blocked-by:\` an issue or a pull request), then remove \`$LABEL_DECISION\`." >/dev/null || true
     log "$repo#$n: its Blocked-by $list was closed without being merged: not started, said so on it ($LABEL_DECISION)"
   done < "$1"
+}
+
+# A blocker <repo> <n> as an issue of repo names it: `#n` in its own
+# repository, else `<org>/<repo>#n`.
+issue_ref() { # repo blocker-repo n
+  if [[ "$2" == "$1" ]]; then echo "#$3"; else echo "$LOOPER_ORG/$2#$3"; fi
+}
+
+# The merger's pull requests in an issue's Blocked-by lines, repointed
+# (looper#317): each line that names one (in any form parse_blockers reads)
+# becomes `Blocked-by: REF` (REF in the pull request's repository, in the
+# issue's form), or goes for none or a REF another line already names; one
+# comment says so. The lines are "<repo> <n> <#M|none>". Fails, saying so,
+# when the body cannot be read or written: the next pass tries again.
+repoint_blockers() { # repo n lines
+  local repo="$1" n="$2" body new="" line r k rep to said="" now
+  body="$(forge_issue_view "$repo" "$n" body .body)" || { log "$repo#$n: its body could not be read to repoint its Blocked-by lines (looper#317)"; return 1; }
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*[Bb][Ll][Oo][Cc][Kk][Ee][Dd]-[Bb][Yy]: ]] \
+       && rep="$(awk -v p="$(parse_blockers "$repo" <<<"$line")" '$1 " " $2 == p { print $3; exit }' <<<"$3")" && [[ -n "$rep" ]]; then
+      to="-"; [[ "$rep" == none ]] || to="$(issue_ref "$repo" "$(parse_blockers "$repo" <<<"$line" | cut -d' ' -f1)" "${rep#\#}")"
+      [[ "$to" == - ]] || parse_blockers "$repo" <<<"$body"$'\n'"$new" | grep -qxF "$(parse_blockers "$repo" <<<"Blocked-by: $to")" || new+="Blocked-by: $to"$'\n'
+      continue
+    fi
+    new+="$line"$'\n'
+  done <<<"$body"
+  new="${new%$'\n'}"
+  forge_issue_edit "$repo" "$n" --body "$new" >/dev/null || { log "$repo#$n: its Blocked-by lines could not be repointed (looper#317); the next pass tries again"; return 1; }
+  while read -r r k rep; do
+    [[ -n "$r" ]] || continue
+    if [[ "$rep" == none ]]; then
+      said+="${said:+; }\`$(issue_ref "$repo" "$r" "$k")\`, which nothing replaces (its line is taken out: nothing waits on it any more)"
+      log "$repo#$n: its Blocked-by $(issue_ref "$repo" "$r" "$k") was closed by the merger, replaced by nothing: its line taken out (looper#317)"
+    else
+      to="$(issue_ref "$repo" "$r" "${rep#\#}")"
+      said+="${said:+; }\`$(issue_ref "$repo" "$r" "$k")\`, replaced by \`$to\`"
+      log "$repo#$n: its Blocked-by $(issue_ref "$repo" "$r" "$k") was closed by the merger, replaced by $to: repointed (looper#317)"
+    fi
+  done <<<"$3"
+  now="$(parse_blockers "$repo" <<<"$new" | while read -r r k; do echo "\`$(issue_ref "$repo" "$r" "$k")\`"; done | paste -sd, - | sed 's/,/, /g')"
+  if [[ -n "$now" ]]; then now="It now waits on its \`Blocked-by:\` $now, and is worked once those are closed."
+  else now="It has no \`Blocked-by:\` line left: nothing it waited on holds it."; fi
+  forge_issue_comment "$repo" "$n" "The merger closed this issue's \`Blocked-by:\` pull request$( (( $(grep -c . <<<"$3") == 1 )) || echo s) without merging (looper#317): $said. $now" >/dev/null || true
 }
 
 pass() {

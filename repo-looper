@@ -4614,20 +4614,33 @@ resume() { # issue then
 # (looper#276); an open one brings the open issues it closes (forge_pr_issues),
 # when the outcome does not name them, as lines of their own after it: the
 # issue waits on those too, so a pull request merged without closing them, or
-# abandoned for another, holds it no longer than its issue does.
+# abandoned for another, holds it no longer than its issue does. An open one
+# nothing will merge (looper#317 item 2, pr_unmerged_owners: tacplus#390, into
+# a release line the merger did not take, held ~25 issues) is not named: the
+# open issues that own it are, in its place; with none, the outcome is refused
+# (1), as for a missing blocker.
 outcome_blocked() { # issue run-dir
-  local n="$1" refs r b ref state body add="" lines=() closed=() halves=() pi
+  local n="$1" refs r b ref state body add="" lines=() closed=() halves=() pi own why
   rm -f "$2/blockers-closed"
   [[ -f "$2/outcome" ]] || return 1
   refs="$(parse_blockers "$REPO" < "$2/outcome" | awk '!seen[$0]++')"
   [[ -n "$refs" ]] || return 1
-  # Each open pull request's issues, after it.
+  # Each open pull request's issues, after it (or in its place).
   refs="$(while read -r r b; do
-            echo "$r $b"
-            [[ "$(issue_state "$r" "$b" 2>/dev/null)" == OPEN ]] || continue
-            pi="$(forge_pr_issues "$r" "$b")" || { log "$r#$b: the issues it closes could not be read"; continue; }
-            grep -vxF "$REPO $n" <<<"$pi" || true
+            [[ "$(issue_state "$r" "$b" 2>/dev/null)" == OPEN ]] || { echo "$r $b"; continue; }
+            pi="$(forge_pr_issues "$r" "$b")" || { log "$r#$b: the issues it closes could not be read" >&2; echo "$r $b"; continue; }
+            pi="$(grep -vxF "$REPO $n" <<<"$pi" || true)"
+            if own="$(pr_unmerged_owners "$r" "$b" "$n" "$pi")"; then
+              why="$(head -n 1 <<<"$own")"; own="$(tail -n +2 <<<"$own")"
+              if [[ -z "$own" ]]; then
+                log "#$n: its Blocked-by $LOOPER_ORG/$r#$b: nothing merges it ($why), and no open issue owns it: the outcome is refused (looper#317)" >&2
+                echo "?/nothing-merges $b"; continue
+              fi
+              log "#$n: its Blocked-by $LOOPER_ORG/$r#$b: nothing merges it ($why): it waits on the issues that own it instead, $(sed "s|^\([^ ]*\) |$LOOPER_ORG/\1#|" <<<"$own" | paste -sd' ') (looper#317)" >&2
+              echo "$own"
+            else echo "$r $b"; [[ -z "$pi" ]] || echo "$pi"; fi
           done <<<"$refs" | awk 'NF && !seen[$0]++')"
+  ! grep -q '^?/nothing-merges ' <<<"$refs" || return 1
   body="$(forge_issue_view "$REPO" "$n" body .body)" || return 1
   while read -r r b; do
     [[ "$r $b" != "$REPO $n" ]] || return 1
@@ -4648,6 +4661,31 @@ ${add%$'\n'}" >/dev/null || return 1
   fi
   for r in "${halves[@]+"${halves[@]}"}"; do parent_approve ${r% *} ${r#* } "$n"; done
   printf '%s\n' "${lines[@]}"
+}
+
+# An open pull request nothing will merge (looper#317 item 2: "A pull request
+# can't be the only thing an issue is blocked on unless something will merge
+# it"): 0 when its base is neither its repository's main (default branch) nor
+# a release line, `release/<digits>.<digits>` (the merger's, looper#251 and
+# looper#317), or it is from a fork (never merged); it prints why ("into
+# BASE", "from a fork"), then the open issues that own it, but issue: the
+# issues it closes (given, forge_pr_issues') and its body's `Backport of #N`.
+# 1 for one something merges, an issue, or one that cannot be read (a blocker
+# as before).
+pr_unmerged_owners() { # repo n issue closes
+  local route base def fork why k
+  route="$(forge_pr_route "$1" "$2" 2>/dev/null)" && [[ -n "$route" ]] || return 1
+  read -r base def fork <<<"$(head -n 1 <<<"$route")"
+  if [[ "$fork" == true ]]; then why="from a fork"
+  elif [[ "$base" == "$def" || "$base" == main || "$base" =~ ^release/[0-9]+\.[0-9]+$ ]]; then return 1
+  else why="into $base"; fi
+  echo "$why"
+  [[ -z "$4" ]] || echo "$4"
+  for k in $(tail -n +2 <<<"$route" | grep -oE 'Backport of (the )?#[0-9]+' | grep -oE '[0-9]+$' | awk '!seen[$0]++'); do
+    [[ "$1 $k" != "$REPO $3" && "$1 $k" != "$1 $2" ]] || continue
+    [[ "$(issue_state "$1" "$k" 2>/dev/null)" == OPEN ]] && echo "$1 $k"
+  done
+  return 0
 }
 
 # The other-repository half of an approved issue (looper#218): the prompt has
@@ -5120,7 +5158,11 @@ kind_rule() { # kind
   fi
   printf '%s\n' "   A repository with release/MAJOR.MINOR branches: the fix is also backported as a pull request against each" \
     "   release branch whose .0 tag is under twelve months old (never pushed to one directly), whose description" \
-    "   names the patch tag to cut on that branch once it merges."
+    "   says \`Backport of #<this issue> to release/X.Y\` and names the patch tag to cut on that branch once it merges." \
+    "   One per fix and line: where one for this issue and that line is open already, update it, never open another" \
+    "   (\`gh pr list --repo $LOOPER_ORG/$REPO --base release/X.Y --search 'Backport of #<this issue>'\`). The merger merges it once" \
+    "   this issue is closed and its checks are green, clean and up to date with the line, and closes a duplicate or" \
+    "   one whose line is unsupported (looper#317)."
   retired_rule
 }
 
@@ -6440,7 +6482,7 @@ VM; never an autoscaling change. A manager's red main or revert names the merges
 the night's $SUGGEST_MAX, ranked with the rest, Security first, then the hours of waiting removed. When an open
 issue already covers a cause, file nothing for it: write the line \`<the item's key> <owner/repo#n> <why it covers
 it>\` to $1/covered instead. The release lines' items (\`backports/\`, \`unreleased/\`, \`line-red/\`, \`line-stale/\`,
-\`unpinned/\`, tacplus-dev/looper#275, #282) get no advice: they are the hub's to merge, cut and mend, the looper labels and files them
+\`unpinned/\`, tacplus-dev/looper#275, #282) and the blockers' (\`blockers-closed/\`, \`blocker-pr/\`, #276, #317) get no advice: they are the hub's to merge, cut and mend, the looper labels and files them
 itself. The looper writes the recap file itself (suggestions/recap/$night.md, for Jody's daily
 report): do not write it.
 PR

@@ -1,1 +1,1 @@
-{"number": 504, "state": "open", "closed_at": null, "pull_request": {"merged_at": null}}
+{"number": 504, "title": "Backport the PAM fix to 2.6", "html_url": "https://github.com/tacplus-dev/tacplus/pull/504", "state": "open", "created_at": "2026-10-20T03:00:00Z", "closed_at": null, "pull_request": {"merged_at": null}}

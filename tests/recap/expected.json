@@ -206,6 +206,82 @@
    "waiting_hours": 5.48
   }
  ],
+ "blockers_open": {
+  "blockers": 3,
+  "issues": 5,
+  "pr_days": 1,
+  "pulls": [
+   {
+    "age_days": 13,
+    "base": "release/2.6",
+    "created": "2026-10-20T03:00:00Z",
+    "kind": "pull request",
+    "number": 504,
+    "ref": "tacplus#504",
+    "repo": "tacplus",
+    "state": "open",
+    "title": "Backport the PAM fix to 2.6",
+    "url": "https://github.com/tacplus-dev/tacplus/pull/504",
+    "waiters": 3,
+    "waiting": [
+     "kernel#32",
+     "alpha#40",
+     "gamma#41"
+    ]
+   }
+  ],
+  "top": [
+   {
+    "age_days": 18.1,
+    "created": "2026-10-15T00:00:00Z",
+    "kind": "issue",
+    "number": 506,
+    "ref": "tacplus#506",
+    "repo": "tacplus",
+    "state": "open",
+    "title": "Split the accounting writer",
+    "url": "https://github.com/tacplus-dev/tacplus/issues/506",
+    "waiters": 3,
+    "waiting": [
+     "alpha#40",
+     "gamma#42",
+     "kernel#33"
+    ]
+   },
+   {
+    "age_days": 13,
+    "created": "2026-10-20T03:00:00Z",
+    "kind": "pull request",
+    "number": 504,
+    "ref": "tacplus#504",
+    "repo": "tacplus",
+    "state": "open",
+    "title": "Backport the PAM fix to 2.6",
+    "url": "https://github.com/tacplus-dev/tacplus/pull/504",
+    "waiters": 3,
+    "waiting": [
+     "kernel#32",
+     "alpha#40",
+     "gamma#41"
+    ]
+   },
+   {
+    "age_days": 0.5,
+    "created": "2026-11-01T15:00:00Z",
+    "kind": "pull request",
+    "number": 507,
+    "ref": "tacplus#507",
+    "repo": "tacplus",
+    "state": "open",
+    "title": "Bump the TLS crate",
+    "url": "https://github.com/tacplus-dev/tacplus/pull/507",
+    "waiters": 1,
+    "waiting": [
+     "gamma#42"
+    ]
+   }
+  ]
+ },
  "builds": {
   "again": [],
   "builds": 1,
@@ -575,6 +651,16 @@
    "over": true,
    "recovered": false,
    "summary": "tacplus: 2 backport pull requests ready to merge (green, CLEAN, the main issue closed), the oldest #367 (release/2.6) 12.7 days old"
+  },
+  {
+   "count": 3,
+   "evidence": [
+    "https://github.com/tacplus-dev/tacplus/pull/504"
+   ],
+   "key": "blocker-pr/tacplus/504",
+   "over": true,
+   "recovered": false,
+   "summary": "tacplus#504: a pull request against release/2.6, open 13 days, blocks 3 approved issues (kernel#32, alpha#40, gamma#41): Backport the PAM fix to 2.6"
   },
   {
    "count": 1,
@@ -1525,11 +1611,13 @@
   "land_minutes": 60,
   "line_days": 2.0,
   "merge_minutes": 120,
+  "pr_blocker_days": 1.0,
   "prepare_p90_s": 300,
   "queue_p90_s": 900,
   "request_margin": 0.1,
   "request_ratio": 5.0,
   "scan_minutes": 60,
+  "top_blockers": 10,
   "vm_wait_hours": 1.0,
   "vm_wait_s": 300,
   "wait_hours": 1.0

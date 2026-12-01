@@ -39,6 +39,8 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # `gh api graphql` answers forge_issue_states' aliased query from the issues'
 # files (null, and exit 1, for one there is none of), each query appended to
 # $FIX/graphql; $FIX/graphql-fail refuses it as GitHub does when it is down.
+# A pull request's base is its file's `base` (default main, the repository's
+# default branch), from a fork when its `fork` is true (looper#317).
 # A report's merge request (looper#250) is a pull request there too, with
 # head: {ref, sha}, state, merged_at, merge_commit_sha and html_url: `gh api
 # repos/<o>/<r>/pulls?head=<o>:<branch>` lists those from that branch, `-X POST
@@ -84,7 +86,8 @@ case "$cmd" in
     echo "$2" >> "$FIX/graphql"; [[ ! -e "$FIX/graphql-fail" ]] || { echo "stub gh: HTTP 502" >&2; exit 1; }
     q="${2#query=}"; data='{}'; rc=0
     while read -r a o r n; do
-      if [[ "$o" == tacplus-dev && -f "$FIX/issues/$r-$n.json" ]]; then data="$(jq --arg a "$a" --slurpfile i "$FIX/issues/$r-$n.json" '.[$a] = {issueOrPullRequest: ($i[0] | {__typename: (if .pull then "PullRequest" else "Issue" end), state, closingIssuesReferences: {nodes: [.closes[]? | {number: .[1], repository: {name: .[0], owner: {login: "tacplus-dev"}}}]}})}' <<<"$data")"
+      if [[ "$o" == tacplus-dev && -f "$FIX/issues/$r-$n.json" ]]; then data="$(jq --arg a "$a" --slurpfile i "$FIX/issues/$r-$n.json" '.[$a] = {issueOrPullRequest: ($i[0] | {__typename: (if .pull then "PullRequest" else "Issue" end), state, closingIssuesReferences: {nodes: [.closes[]? | {number: .[1], repository: {name: .[0], owner: {login: "tacplus-dev"}}}]},
+                  baseRefName: (.base // "main"), isCrossRepository: (.fork // false), body}), defaultBranchRef: {name: "main"}}' <<<"$data")"
       else data="$(jq --arg a "$a" '.[$a] = {issueOrPullRequest: null}' <<<"$data")"; rc=1; fi
     done < <(grep -oE '[a-z][a-z0-9_]*: repository\(owner: "[^"]+", name: "[^"]+"\) \{ issueOrPullRequest\(number: [0-9]+\)' <<<"$q" \
                | sed -E 's/^([a-z0-9_]+): repository\(owner: "([^"]+)", name: "([^"]+)"\) \{ issueOrPullRequest\(number: ([0-9]+)\)/\1 \2 \3 \4/')
@@ -611,6 +614,47 @@ has "$(body alpha 4)" "Blocked-by: tacplus-dev/beta#8"
 lacks "$(body alpha 4)" "Blocked-by: #4"
 lacks "$(body alpha 4)" "beta#9"
 has "$(others)" "tacplus-dev/beta#9"
+pass
+
+# One that nothing will merge (looper#317 item 2: tacplus#390, a pull request
+# into release/2.6 the merger did not take, held ~25 issues): its base neither
+# main nor release/X.Y, or from a fork. The issue waits on the open issues that
+# own it instead, those it closes and its body's `Backport of #N`; with none,
+# the outcome is refused, as for a missing blocker. Into release/X.Y from the
+# repository itself, it is the merger's (and kept as before).
+pr_file() { # repo n base fork body [closes: repo n]...
+  local f="$FIX/issues/$1-$2.json" t; issue "$1" "$2" OPEN "" "$5"
+  t="$(jq --arg r "$1" --arg b "$3" --argjson f "$4" '$ARGS.positional as $c | . + {pull: true, url: "https://github.com/tacplus-dev/\($r)/pull/\(.number)", base: $b, fork: $f,
+        closes: [range(0; $c | length; 2) as $i | [$c[$i], ($c[$i + 1] | tonumber)]]}' --args "${@:6}" < "$f")"; printf '%s\n' "$t" > "$f"
+}
+scenario blocked-by-pull-request-nothing-merges
+push_fix; printf '%s\n' 'printf "Blocked-by: tacplus-dev/beta#7\nBlocked-by: tacplus-dev/beta#9\nBlocked-by: tacplus-dev/beta#11\n" > "$OUTCOME"' >> "$FIX/claude.sh"
+pr_file beta 7 release/2.6 false "Backport of #2 to release/2.6." beta 8 alpha 4
+pr_file beta 9 feature/x false "Backport of the #3 fix."
+pr_file beta 11 release/2.6 true "A fork's."
+issue beta 2 OPEN "" "The fix's own issue (release/2.6 merges: not read)."
+issue beta 3 OPEN "" "What #9 backports."
+issue beta 8 OPEN "" "What #7 fixes."
+issue beta 12 OPEN "" "What #11 fixes."
+t="$(jq '.closes = [["beta", 12]]' "$FIX/issues/beta-11.json")"; printf '%s\n' "$t" > "$FIX/issues/beta-11.json"
+run
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
+b="$(body alpha 4)"
+has "$b" "Blocked-by: tacplus-dev/beta#7"; has "$b" "Blocked-by: tacplus-dev/beta#8"
+lacks "$b" "beta#2"; lacks "$b" "beta#9"; lacks "$b" "beta#11"
+has "$b" "Blocked-by: tacplus-dev/beta#3"; has "$b" "Blocked-by: tacplus-dev/beta#12"
+has "$OUT" "tacplus-dev/beta#9: nothing merges it (into feature/x)"
+has "$OUT" "tacplus-dev/beta#11: nothing merges it (from a fork)"
+pass
+
+scenario blocked-by-pull-request-nothing-merges-no-owner
+echo 'echo "Blocked-by: tacplus-dev/beta#9" > "$OUTCOME"' >> "$FIX/claude.sh"
+pr_file beta 9 feature/x false "Backport of #3." alpha 4
+issue beta 3 CLOSED "" "Done."
+run
+[[ "$(labels alpha 4)" == "approved,bug,looper:stuck" ]] || fail "labels $(labels alpha 4)"
+lacks "$(body alpha 4)" "Blocked-by"
+has "$OUT" "tacplus-dev/beta#9: nothing merges it (into feature/x), and no open issue owns it"
 pass
 
 scenario keeps-other-blockers

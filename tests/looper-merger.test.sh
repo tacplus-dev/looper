@@ -7,7 +7,11 @@
 # per head; a clean merge only while the rolling check's gate is open
 # (looper#249's `looper-check gate`, asked for each one, a stub here: its line
 # says why); only a trusted login's status read; the shadow compile measured,
-# never required. A stub gh plays GitHub:
+# never required; a pull request into a release line (looper#317) merged on
+# its own checks, up to date with its line, its main issue closed, and closed
+# with the reason (an unsupported line, its fix on the line already, a
+# duplicate, a conflict or red checks sent back to a redo issue) otherwise.
+# A stub gh plays GitHub:
 # `gh api PATH` answers $FIX/api/<PATH less repos/ORG/REPO/, / as _, no query>,
 # else HTTP 404; every write is a line of $FIX/calls; $FIX/refuse-comment-N
 # refuses a comment on N, as GitHub refuses a token without its permission.
@@ -26,6 +30,7 @@ case "$1 $2" in
   "issue comment") [[ ! -e "$FIX/refuse-comment-$3" ]] || { echo "GraphQL: Resource not accessible by integration (addComment)" >&2; exit 1; }
                    echo "comment $3 $(head -1 <<<"$7")" >> "$FIX/calls"; [[ "$7" != *"<!-- looper-merger"* ]] || echo "mark $3 $(tail -1 <<<"$7")" >> "$FIX/calls"; exit 0 ;;
   "issue edit") echo "edit $3 ${*:6}" >> "$FIX/calls"; exit 0 ;;
+  "issue create") echo "create ${*:3}" >> "$FIX/calls"; echo "https://github.com/tacplus-dev/alpha/issues/900"; exit 0 ;;
 esac
 [[ "$1" == api ]] || { echo "stub gh: $*" >&2; exit 1; }
 shift; method=GET; jq=""; path=""; fields=()
@@ -36,6 +41,7 @@ while [[ $# -gt 0 ]]; do
     -H) shift 2 ;;
     --paginate) shift ;;
     -f) fields+=("$2"); shift 2 ;;
+    --paginate) shift ;;
     *) path="$1"; shift ;;
   esac
 done
@@ -44,6 +50,8 @@ if [[ "$method" == PUT ]]; then
   echo "merge $key ${fields[*]}" >> "$FIX/calls"
   [[ ! -e "$FIX/refuse" ]] || { echo "HTTP 405: not mergeable" >&2; exit 1; }
   out="{\"sha\": \"merge-of-${key}\"}"
+elif [[ "$method" != GET ]]; then
+  echo "$method $key ${fields[*]}" >> "$FIX/calls"; out='{}'
 else
   [[ -f "$FIX/api/$key" ]] || { echo "HTTP 404: Not Found ($path)" >&2; exit 1; }
   out="$(cat "$FIX/api/$key")"
@@ -99,7 +107,7 @@ mr() { # n issue [mergeable [state [labels-json [created]]]]
   local n="$1"
   jq -c --argjson n "$n" --arg ref "looper/alpha-$2" --argjson labels "${5:-[]}" --arg at "${6:-2026-11-26T00:00:0${n}Z}" \
     '. + [{number: $n, title: "t\($n)", draft: false, created_at: $at, labels: $labels, body: "",
-           head: {sha: "h\($n)", ref: $ref, repo: {full_name: "tacplus-dev/alpha"}}, base: {sha: "b\($n)"}}]' "$FIX/api/pulls" > "$FIX/api/pulls.new"
+           base: {ref: "main", sha: "b\($n)"}, head: {sha: "h\($n)", ref: $ref, repo: {full_name: "tacplus-dev/alpha"}}}]' "$FIX/api/pulls" > "$FIX/api/pulls.new"
   mv "$FIX/api/pulls.new" "$FIX/api/pulls"
   echo "{\"mergeable\": ${3:-true}}" > "$FIX/api/pulls_$n"
   echo '[{"filename": "notes.md"}]' > "$FIX/api/pulls_${n}_files"
@@ -301,6 +309,209 @@ has "$FIX/calls" "shadow alpha merge-of-pulls_2_merge"
 [[ "$(cut -f2- "$FIX/home/looper-merger/shadow.tsv" | cut -f1-5)" == "alpha	1	h1	merge-of-pulls_1_merge	1
 alpha	2	h2	merge-of-pulls_2_merge	1" ]] || fail "shadow.tsv: $(cat "$FIX/home/looper-merger/shadow.tsv")"
 has "$FIX/out" "#1: shadow compile of merge-o: exit 1"
+pass
+
+# --- pull requests into a release line (looper#317) ----------------------------
+# Nothing merged them: tacplus#390 held 25 issues for three weeks. A line's
+# .0 dated DAYS ago (none: no .0 tag, a line not released yet).
+line() { # x.y days
+  [[ "$2" == none ]] || jq -n --arg d "$(iso $((NOW - $2 * 86400)))" '{commit: {committer: {date: $d}}}' > "$FIX/api/commits_v$1.0"
+}
+# An open backport N of issue ISSUE into release/LINE, from backport/ISSUE-release-LINE:
+# mergeable MERGEABLE, its checks CHECKS (green, pending, red, none), BEHIND
+# commits behind its line, its main issue STATE, its merge's tree TREE (on:
+# its line's tree, its fix already there).
+bp() { # n issue line [mergeable [checks [behind [state [tree]]]]]
+  local n="$1" runs='[]' st='{"state": "pending", "statuses": []}'
+  jq -c --argjson n "$n" --arg ref "backport/$2-release-$3" --arg base "release/$3" --arg at "2026-11-2${n: -1}T00:00:00Z" \
+    '. + [{number: $n, title: "Backport of #\($n)", draft: false, created_at: $at, labels: [], body: "",
+           base: {ref: $base}, head: {sha: "h\($n)", ref: $ref, repo: {full_name: "tacplus-dev/alpha"}}}]' "$FIX/api/pulls" > "$FIX/api/pulls.new"
+  mv "$FIX/api/pulls.new" "$FIX/api/pulls"
+  jq -n --argjson m "${4:-true}" --arg n "$n" --arg b "b${3//./}" '{mergeable: $m, merge_commit_sha: "m\($n)", base: {sha: $b}, head: {sha: "h\($n)"}}' > "$FIX/api/pulls_$n"
+  echo '[]' > "$FIX/api/issues_${n}_comments"
+  case "${5:-green}" in
+    green) runs='[{"name": "ci", "status": "completed", "conclusion": "success"}, {"name": "lint", "status": "completed", "conclusion": "skipped"}]' ;;
+    pending) runs='[{"name": "ci", "status": "in_progress", "conclusion": null}]' ;;
+    red) runs='[{"name": "ci", "status": "completed", "conclusion": "failure"}]' ;;
+  esac
+  [[ "${5:-green}" == none ]] || st='{"state": "success", "statuses": [{"context": "x", "state": "success"}]}'
+  echo "{\"check_runs\": $runs}" > "$FIX/api/commits_h${n}_check-runs"
+  echo "$st" > "$FIX/api/commits_h${n}_status"
+  echo "{\"behind_by\": ${6:-0}}" > "$FIX/api/compare_b${3//./}...h$n"
+  echo "{\"object\": {\"sha\": \"b${3//./}\"}}" > "$FIX/api/git_ref_heads_release_$3"
+  echo "{\"state\": \"${7:-closed}\"}" > "$FIX/api/issues_$2"
+  echo "{\"tree\": {\"sha\": \"t-b${3//./}\"}}" > "$FIX/api/git_commits_b${3//./}"
+  if [[ "${8:-}" == on ]]; then echo "{\"tree\": {\"sha\": \"t-b${3//./}\"}}" > "$FIX/api/git_commits_m$n"
+  else echo "{\"tree\": {\"sha\": \"t-m$n\"}}" > "$FIX/api/git_commits_m$n"; fi
+}
+
+fixture release-merges
+line 2.6 30
+bp 1 368 2.6
+mr 2 41
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "merge pulls_1_merge sha=h1 merge_method=merge"
+has "$FIX/calls" "merge pulls_2_merge sha=h2"
+[[ "$(grep -c '^gate ' "$FIX/calls")" == 1 ]] || fail "the rolling check of main was asked for a release line's merge"
+has "$FIX/calls" "comment 368 The merger merged #1, its backport to release/2.6"
+has "$FIX/out" "#1 (release/2.6): merged h1 as merge-o, on its checks"
+pass
+
+fixture release-no-dot-zero
+line 2.8 none
+bp 1 368 2.8
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "merge pulls_1_merge sha=h1"
+pass
+
+fixture release-waits
+line 2.6 30
+bp 6 11 2.6 true pending
+bp 2 12 2.6 true none
+bp 3 13 2.6 true green 0 open
+bp 4 14 2.6 null
+bp 5 15 2.6; jq '.[-1].body = "" | .[-1].title = "a fix" | .[-1].head.ref = "fix-it"' "$FIX/api/pulls" > "$FIX/p" && mv "$FIX/p" "$FIX/api/pulls"
+[[ "$(merger)" == 0 ]] || fail "exit"
+[[ ! -s "$FIX/calls" ]] || fail "acted on one that waits"
+has "$FIX/out" "#6 (release/2.6): its checks are not done at h6: waits, its line's next"
+has "$FIX/out" "#2 (release/2.6): no check at h2: waits"
+has "$FIX/out" "#3 (release/2.6): its main issue #13 is open (the fix is not on main): waits"
+has "$FIX/out" "#4 (release/2.6): GitHub has not computed its mergeability yet"
+has "$FIX/out" "#5 (release/2.6): names no main issue"
+pass
+
+fixture release-behind
+line 2.6 30
+bp 1 11 2.6 true green 2
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "POST merges base=backport/11-release-2.6 head=b26 commit_message=Merge release/2.6 into backport/11-release-2.6 (the merger, looper#317)"
+hasnt "$FIX/calls" "merge pulls_1_merge"
+has "$FIX/out" "#1 (release/2.6): 2 commits behind its line: brought up to date, its checks run again"
+pass
+
+fixture release-unsupported
+line 2.0 400
+bp 1 11 2.0
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by none -->"
+has "$FIX/calls" "PATCH issues_1 state=closed"
+hasnt "$FIX/calls" "merge pulls_"
+has "$FIX/out" "#1 (release/2.0): closed: release/2.0 is not supported"
+pass
+
+# A line Jody retired before its year (main's release-lines.yaml, tacplus docs/VERSIONING.md) takes no backport.
+fixture release-retired
+line 0.1 30; line 0.2 30
+printf '# retired lines\nretired:\n  release/0.1: "2026-11-29, Jody: v0.3.0 carries it"\nother:\n  release/0.2: x\n' > "$FIX/api/contents_release-lines.yaml"
+bp 1 11 0.1; bp 2 12 0.2
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by none -->"
+has "$FIX/out" "#1 (release/0.1): closed: release/0.1 is retired (main's release-lines.yaml: 2026-11-29, Jody: v0.3.0 carries it)"
+has "$FIX/calls" "merge pulls_2_merge sha=h2"
+pass
+
+fixture release-on-line
+line 2.6 30
+bp 1 11 2.6 true green 0 closed on
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by none -->"
+has "$FIX/calls" "PATCH issues_1 state=closed"
+has "$FIX/out" "#1 (release/2.6): closed: its fix is on release/2.6 already"
+pass
+
+fixture release-duplicate
+line 2.6 30
+bp 1 11 2.6 false
+bp 2 11 2.6
+bp 3 11 2.7
+line 2.7 30
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by #2 -->"
+has "$FIX/calls" "PATCH issues_1 state=closed"
+hasnt "$FIX/calls" "create "
+has "$FIX/calls" "merge pulls_2_merge sha=h2"
+has "$FIX/calls" "merge pulls_3_merge sha=h3"
+has "$FIX/out" "#1 (release/2.6): closed: a duplicate of #2 (the same fix, #11, into release/2.6)"
+pass
+
+fixture release-conflict
+line 2.6 30
+bp 1 368 2.6 false
+bp 2 12 2.6 true red
+bp 3 13 2.6 true green 1
+bp 4 368 2.7 false; line 2.7 30
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "create --repo tacplus-dev/alpha --title Backport #368 again: #1 into release/2.6 conflicts with the line --body"
+has "$FIX/calls" "--label bug --label approved"
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by #900 -->"
+has "$FIX/calls" "PATCH issues_1 state=closed"
+has "$FIX/calls" "create --repo tacplus-dev/alpha --title Backport #12 again: #2 into release/2.6 has red checks --body"
+# One issue a fix: #368's backport into release/2.7 goes back to the same one.
+[[ "$(grep -c '^create .*Backport #368' "$FIX/calls")" == 1 ]] || fail "a second issue for #368"
+has "$FIX/calls" "comment 900 The merger sent back #4, the backport of #368 to \`release/2.7\`, too: it conflicts with release/2.7 at h4"
+has "$FIX/calls" "mark 4 <!-- looper-merger: closed; replaced by #900 -->"
+has "$FIX/calls" "PATCH issues_2 state=closed"
+hasnt "$FIX/calls" "merge pulls_"
+has "$FIX/out" "#1 (release/2.6): closed: it conflicts with release/2.6 at h1; sent back to #900"
+pass
+
+# A check that no other pull request into the line passes is the line's (the recap's line-red), not the fix's: it waits.
+fixture release-red-line
+line 2.6 30
+bp 1 11 2.6 true red
+bp 2 12 2.6 true red
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "create "
+hasnt "$FIX/calls" "PATCH "
+has "$FIX/out" "#1 (release/2.6): ci failed at h1, and no other pull request into release/2.6 passes it: the line's to mend, not the fix's: waits"
+pass
+
+fixture release-dry-run
+line 2.6 30; line 2.0 400
+bp 1 11 2.6; bp 2 12 2.6 false; bp 3 13 2.0; bp 4 14 2.6 true green 3
+[[ "$(merger -- --dry-run)" == 0 ]] || fail "exit"
+[[ ! -s "$FIX/calls" ]] || fail "a dry run wrote"
+has "$FIX/out" "#1 (release/2.6): would merge h1, on its checks"
+has "$FIX/out" "#2 (release/2.6): would close: it conflicts with release/2.6 at h2; sent back to a new issue"
+has "$FIX/out" "#3 (release/2.0): would close: release/2.0 is not supported"
+has "$FIX/out" "#4 (release/2.6): would bring it up to date (3 commits behind its line)"
+has "$FIX/out" "release lines: 4 open pull requests: 2 wanted (1 to merge, 1 waiting), 2 to close (1 unsupported, 0 on the line, 0 duplicates, 1 sent back)"
+pass
+
+# A line takes one at a time: after a merge the next is brought up to date on the new head, and the rest wait behind it.
+fixture release-queue
+line 2.6 30
+bp 1 11 2.6; bp 2 12 2.6; bp 3 13 2.6; bp 4 14 2.7; line 2.7 30
+echo '{"behind_by": 1}' > "$FIX/api/compare_merge-of-pulls_1_merge...h2"
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "merge pulls_1_merge sha=h1"
+has "$FIX/calls" "POST merges base=backport/12-release-2.6 head=merge-of-pulls_1_merge"
+hasnt "$FIX/calls" "merge pulls_2_merge"
+hasnt "$FIX/calls" "merge pulls_3_merge"
+has "$FIX/out" "#3 (release/2.6): behind #2, its line's next: waits"
+has "$FIX/calls" "merge pulls_4_merge sha=h4"
+pass
+
+# Checks running on the line's oldest ready one hold the line.
+fixture release-pending-holds
+line 2.6 30
+bp 1 11 2.6 true pending; bp 2 12 2.6
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "merge "
+has "$FIX/out" "#1 (release/2.6): its checks are not done at h1: waits, its line's next"
+has "$FIX/out" "#2 (release/2.6): behind #1, its line's next: waits"
+pass
+
+# A line's pass costs about 7 requests a pull request: every RELEASE_EVERY, not every pass.
+fixture release-every
+line 2.6 30
+bp 1 11 2.6 true pending
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/out" "release lines: 1 open pull requests"
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/out" "release lines:"
+[[ "$(merger LOOPER_MERGER_RELEASE_EVERY=0)" == 0 ]] || fail "exit"
+has "$FIX/out" "release lines: 1 open pull requests"
 pass
 
 # --- ROADMAP.md is Jody's: merged only as repo-looper --roadmap-allowed says (looper#273)

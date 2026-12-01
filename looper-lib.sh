@@ -627,6 +627,38 @@ forge_pr_issues() { # repo n
     | select(.repository.owner.login == $o and (.state // "OPEN") == "OPEN") | "\(.repository.name) \(.number)"' <<<"$out"
 }
 
+# Where a pull request goes (looper#317): "<base ref> <default branch>
+# <fork: true|false>" on a line, then its body; nothing for an issue, or on
+# GitLab. Fails when GitHub cannot be read.
+forge_pr_route() { # repo n
+  [[ "$LOOPER_FORGE" == github && "$1" != */* ]] || return 0
+  local out
+  out="$(gh api graphql -f query="{ p0: repository(owner: \"$LOOPER_ORG\", name: \"$1\") { issueOrPullRequest(number: $2) { __typename ... on PullRequest { baseRefName isCrossRepository body } } defaultBranchRef { name } } }" 2>/dev/null)" || true
+  jq -e '.data.p0 | type == "object"' <<<"$out" >/dev/null 2>&1 || return 1
+  jq -r '.data.p0 | (.defaultBranchRef.name // "main") as $d | .issueOrPullRequest | select(.__typename == "PullRequest")
+    | "\(.baseRefName) \($d) \(.isCrossRepository // false)\n\(.body // "")"' <<<"$out"
+}
+
+# The merger's word on a pull request it closed without merging (looper#317):
+# the REF of the newest `<!-- looper-merger: closed; replaced by REF -->` line
+# in its comments, `#M` (an issue or pull request of the same repository) or
+# `none` (nothing replaces it: nothing waits on it any more); nothing when it
+# has none. Only the merger's comments (MERGER_LOGINS: its app, tacplus-merger,
+# or the manager's it merges as until that exists, looper-vm) or a member's
+# (OWNER, MEMBER) are read: anyone may comment on a closed pull request. GitHub's
+# alone: nothing on GitLab. Fails when GitHub cannot be read.
+MERGER_LOGINS="${LOOPER_MERGER_LOGINS:-tacplus-merger[bot] tacplus-manager[bot]}"
+MERGER_CLOSED='<!-- looper-merger: closed; replaced by '
+forge_pr_replaced() { # repo n
+  [[ "$LOOPER_FORGE" == github && "$1" != */* ]] || return 0
+  local who out
+  # shellcheck disable=SC2086  # the logins, a word each
+  who="$(jq -nc '$ARGS.positional' --args $MERGER_LOGINS)"
+  out="$(gh api "repos/$LOOPER_ORG/$1/issues/$2/comments" --paginate --jq ".[] | select((.user.login // \"\" | IN(${who}[])) or (.author_association // \"\" | IN(\"OWNER\", \"MEMBER\")))
+          | .body // \"\" | split(\"\\n\")[] | sub(\"\\r\$\"; \"\") | capture(\"^$MERGER_CLOSED(?<r>#[0-9]+|none) -->\$\") | .r")" || return 1
+  [[ -z "$out" ]] || tail -n 1 <<<"$out"
+}
+
 # A file of a repository's default branch, raw.
 forge_file() { # repo path
   case "$LOOPER_FORGE" in

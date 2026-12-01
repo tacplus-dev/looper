@@ -35,7 +35,8 @@
 #                             model, no container socket, no project code. Every
 #                             LOOPER_MERGER_POLL seconds (default 60) one `looper-merger pass`
 #                             per repository (--repo's, or each ORG repository with an open
-#                             merge request into main, less --except's), one at a time, each
+#                             pull request, into main or a release line (looper#317), less
+#                             --except's), one at a time, each
 #                             at most LOOPER_MERGER_TIMEOUT seconds (default 900), as the
 #                             merger's identity (looper-token's merger role); until SIGTERM
 #                             (exit 0 at once: a pass holds no state, the next one starts over).
@@ -568,7 +569,8 @@ check_parent() {
 
 # The repositories a merger's pass may take, "NAME OPEN" a line: --repo's
 # (OPEN -, each passed), or (--org) each the org's that its token sees, less
-# --except's, OPEN its open merge requests into main. One GraphQL query, not a
+# --except's, OPEN its open pull requests, into main and its release lines
+# (looper#317) alike: the pass takes those. One GraphQL query, not a
 # search: tacplus-merger's installation token's `gh search prs` answered none
 # while there were (looper#295). A list that fails, or that sees no repository
 # at all, is no "none": it fails, GitHub's words (or its own) on stdout.
@@ -578,7 +580,7 @@ merger_repos() {
   # shellcheck disable=SC2016 # GraphQL's variables, not the shell's
   names="$(timeout -k 5 60 gh api graphql --paginate -f org="$ORG" -f query='query($org: String!, $endCursor: String) {
     organization(login: $org) { repositories(first: 100, after: $endCursor, isArchived: false) {
-      nodes { name pullRequests(states: OPEN, baseRefName: "main") { totalCount } } pageInfo { hasNextPage endCursor } } } }' \
+      nodes { name pullRequests(states: OPEN) { totalCount } } pageInfo { hasNextPage endCursor } } } }' \
     --jq '.data.organization.repositories.nodes[] | "\(.name) \(.pullRequests.totalCount)"' < /dev/null 2>&1)" ||
     { tail -n 1 <<<"$names" | cut -c1-300; return 1; }
   names="$(awk 'NF == 2 && $2 ~ /^[0-9]+$/' <<<"$names" | sort -u)"
@@ -630,7 +632,7 @@ merger_machine() {
     if all="$(merger_repos)"; then
       rs="$(awk '$2 != "0" {print $1}' <<<"$all")" seen="$(grep -c . <<<"$all" || true)"
       if [[ -n "$rs" ]]; then log "a pass of $(tr '\n' ' ' <<<"$rs" | sed 's/ *$//; s/ /, /g')${ORG:+ (of the $seen repositories it read)}"
-      else log "no repository of ${ORG:-$WHAT} has an open merge request into main (of the $seen repositories it read)"; fi
+      else log "no repository of ${ORG:-$WHAT} has an open pull request (of the $seen repositories it read)"; fi
     else log "the repositories of $ORG with a merge request could not be read: ${all:-no reason given}: none this pass"; rs=""; fi
     for r in $rs; do
       [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
