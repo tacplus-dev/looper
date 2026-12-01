@@ -2193,15 +2193,19 @@ label, then oldest:
   their mergeability on a private repository), **Commit statuses: read** and **Metadata: read**, installed on every
   repository of the org, and is a **bypass actor of main's ruleset** (`looper-ruleset apply` with
   `LOOPER_MERGER_APP_ID`): once the managers retire it is the only identity that merges. Its token asks for
-  contents and issues write alone, what the manager's App holds, so either serves on the org's public repositories
-  (a private one's merge requests need pull requests read too: PROPOSALS.md).
+  contents, issues and pull requests write (#314: `gh issue comment` on a merge request is GraphQL's `addComment`,
+  refused without pull requests write); from an App that does not grant pull requests write (the manager's) it is
+  minted without it, the log saying so, and merges all the same, sending no conflict back.
+- **A send-back GitHub refuses** (#314) is said, `#N: conflicts with main; could not send back: <GitHub's error>`,
+  and the pass goes on to the next merge request: one merge request never stops a repository. Its mark unwritten,
+  the next pass tries it again. Its issue's comment refused, the issue is freed all the same.
 
 ```sh
 looper-merger pass --repo NAME [--dry-run]   # one pass; --dry-run writes nothing
 looper-vm merger --org tacplus-dev           # the merger's machine: a pass per repository with a merge request, until SIGTERM
-tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head; held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250); a merge request changing ROADMAP.md merged only as repo-looper --roadmap-allowed says, else held once a head and its issue needs-decision, waiting when it cannot be told, held when it names no issue (#273)
+tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head, a refused send-back said and the pass going on to merge the next (#314); held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250); a merge request changing ROADMAP.md merged only as repo-looper --roadmap-allowed says, else held once a head and its issue needs-decision, waiting when it cannot be told, held when it names no issue (#273)
 tests/looper-vm.test.sh                      # merger-*: a pass per repository with a merge request, as the merger's token and settings, a failed pass costing its own turn, SIGTERM at once, no token no pass
-tests/looper-token.test.sh                   # merger: the merger's key and app as settings, its installation looked up, a looper VM refused
+tests/looper-token.test.sh                   # merger: the merger's key and app as settings, its installation looked up, pull requests write asked and done without from an App that lacks it (#314), a looper VM refused
 tests/looper-ruleset.test.sh                 # apply-merger: the merger's App a bypass actor once it is not the manager's
 ```
 

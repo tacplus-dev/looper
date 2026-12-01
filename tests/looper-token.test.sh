@@ -304,7 +304,15 @@ t="$(vm STUB_GCE_SA=merger LOOPER_MERGER_KEY=tacplus-manager LOOPER_MERGER_APP_I
   fail "the merger's account: no token"
 [[ "$t" == ghs_manager_* ]] && grep -qx 'signed tacplus-manager vm:merger' "$TMP/api.log" &&
   grep -qx 'installation tacplus-manager 41' "$TMP/api.log" &&
+  grep -q '^token tacplus-manager .* {"contents":"write","issues":"write","pull_requests":"write","metadata":"read"}$' "$TMP/api.log" || fail "$t $(cat "$TMP/api.log")"
+# Its app without pull requests write (the manager's): a token all the same,
+# without it, the log saying it sends no conflict back (looper#314).
+t="$(vm STUB_GCE_SA=merger STUB_UNGRANTED=tacplus-manager:pull_requests LOOPER_MERGER_KEY=tacplus-manager LOOPER_MERGER_APP_ID=401 "$ROOT/looper-token" mint merger 2>"$TMP/err")" ||
+  fail "no token without pull requests write"
+[[ "$t" == ghs_manager_* ]] && grep -q '^ungranted tacplus-manager pull_requests$' "$TMP/api.log" &&
   grep -q '^token tacplus-manager .* {"contents":"write","issues":"write","metadata":"read"}$' "$TMP/api.log" || fail "$t $(cat "$TMP/api.log")"
+grep -q 'tacplus-manager: GitHub refused a token with pull_requests: write; minted one without it, which cannot comment on a merge request' "$TMP/err" ||
+  fail "log: $(cat "$TMP/err")"
 vm STUB_GCE_SA=merger LOOPER_MERGER_KEY=tacplus-manager LOOPER_MERGER_APP_ID=401 LOOPER_MERGER_INSTALLATION_ID=41 "$ROOT/looper-token" mint merger >/dev/null 2>"$TMP/err" &&
   ! grep -q '^installation ' "$TMP/api.log" || fail "looked up an installation it was given: $(cat "$TMP/api.log")"
 ! vm STUB_GCE_SA=looper-vm-alpha LOOPER_MERGER_KEY=tacplus-manager LOOPER_MERGER_APP_ID=401 "$ROOT/looper-token" mint merger >/dev/null 2>"$TMP/err" ||

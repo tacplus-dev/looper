@@ -9,7 +9,8 @@
 # says why); only a trusted login's status read; the shadow compile measured,
 # never required. A stub gh plays GitHub:
 # `gh api PATH` answers $FIX/api/<PATH less repos/ORG/REPO/, / as _, no query>,
-# else HTTP 404; every write is a line of $FIX/calls.
+# else HTTP 404; every write is a line of $FIX/calls; $FIX/refuse-comment-N
+# refuses a comment on N, as GitHub refuses a token without its permission.
 # Run: tests/looper-merger.test.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
@@ -22,7 +23,8 @@ cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$1 $2" in
-  "issue comment") echo "comment $3 $(head -1 <<<"$7")" >> "$FIX/calls"; [[ "$7" != *"<!-- looper-merger"* ]] || echo "mark $3 $(tail -1 <<<"$7")" >> "$FIX/calls"; exit 0 ;;
+  "issue comment") [[ ! -e "$FIX/refuse-comment-$3" ]] || { echo "GraphQL: Resource not accessible by integration (addComment)" >&2; exit 1; }
+                   echo "comment $3 $(head -1 <<<"$7")" >> "$FIX/calls"; [[ "$7" != *"<!-- looper-merger"* ]] || echo "mark $3 $(tail -1 <<<"$7")" >> "$FIX/calls"; exit 0 ;;
   "issue edit") echo "edit $3 ${*:6}" >> "$FIX/calls"; exit 0 ;;
 esac
 [[ "$1" == api ]] || { echo "stub gh: $*" >&2; exit 1; }
@@ -173,6 +175,29 @@ jq -n '[{body: "The merger sent this back\n<!-- looper-merger: sent back h5 -->"
 [[ "$(merger)" == 0 ]] || fail "exit"
 [[ ! -s "$FIX/calls" ]] || fail "sent back twice"
 has "$FIX/out" "#5: conflicts with main; sent back already at h5"
+pass
+
+# A send-back GitHub refuses (looper#314: the app's token without pull
+# requests write) is said, and the pass goes on to the next merge request.
+fixture conflict-refused
+mr 5 51 false
+mr 6 61
+touch "$FIX/refuse-comment-5"
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/out" "#5: conflicts with main; could not send back: GraphQL: Resource not accessible by integration (addComment)"
+hasnt "$FIX/calls" "comment 51 "
+hasnt "$FIX/calls" "edit 51 "
+has "$FIX/calls" "merge pulls_6_merge sha=h6"
+pass
+
+# Its issue's comment refused, the issue is freed all the same.
+fixture conflict-issue-refused
+mr 5 51 false
+touch "$FIX/refuse-comment-51"
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "mark 5 <!-- looper-merger: sent back h5 -->"
+has "$FIX/out" "#51: could not comment: GraphQL: Resource not accessible by integration (addComment)"
+has "$FIX/calls" "edit 51 --remove-label looper:landing --remove-label looper:merge-request"
 pass
 
 fixture not-computed
