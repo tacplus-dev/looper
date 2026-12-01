@@ -162,6 +162,7 @@
 # token of its own read from Secret Manager by version when
 # LOOPER_RECAP_BUILD_TOKEN_SECRET (projects/<project>/secrets/<secret>/versions/
 # <version>) is set, with gcloud's own login (option A).
+import base64
 import datetime as dt
 import json
 import math
@@ -1572,21 +1573,81 @@ def pinned_at(org, repo, ref):
     return False
 
 
-def line_of(org, repo, line, x, y, until):
+def retired_lines(text):
+    """A release-lines.yaml's retired lines, {branch: decision}, as looper-build's retired_lines reads it
+    (looper#292); a malformed one is a ValueError, never read as none."""
+    out, inside, seen = {}, False, False
+    for n, raw in enumerate(text.splitlines(), 1):
+        if re.fullmatch(r"[ \t]*(#.*)?", raw):
+            continue
+        if re.fullmatch(r"retired:[ \t]*(\{\}[ \t]*)?(#.*)?", raw):
+            if seen:
+                raise ValueError(f"line {n}: retired: twice")
+            inside = seen = True
+            continue
+        if not raw[0] in " \t":
+            raise ValueError(f"line {n}: not retired: {raw}")
+        if not inside:
+            raise ValueError(f"line {n}: a line outside retired:")
+        m = re.match(r"[ \t]+(release/\d+\.\d+):[ \t]+", raw)
+        if not m:
+            raise ValueError(f"line {n}: not a release/X.Y and its decision: {raw}")
+        k, v = m.group(1), raw[m.end():].rstrip(" \t")
+        if v.startswith('"'):
+            if not re.fullmatch(r'"([^"\\]|\\.)*"', v):
+                raise ValueError(f"line {n}: {k}: an unterminated quote")
+            v = v[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+        elif v.startswith("'"):
+            if not re.fullmatch(r"'([^']|'')*'", v):
+                raise ValueError(f"line {n}: {k}: an unterminated quote")
+            v = v[1:-1].replace("''", "'")
+        else:
+            v = re.sub(r"[ \t]+#.*$", "", v)
+        if not v.strip(" \t"):
+            raise ValueError(f"line {n}: {k}: no date and decision")
+        if k in out:
+            raise ValueError(f"line {n}: {k} twice")
+        out[k] = v
+    return out
+
+
+def retired_of(org, repo):
+    """The lines main's release-lines.yaml retires before their year (looper#292), {branch: decision}: a 404
+    none; any other answer unreadable and a malformed file a ValueError, never read as none."""
+    try:
+        got = gh_json(f"repos/{org}/{repo}/contents/release-lines.yaml?ref=main")
+    except Unreadable as e:
+        if "HTTP 404" in str(e):
+            return {}
+        raise
+    try:
+        text = base64.b64decode(got.get("content") or "").decode()
+    except (ValueError, UnicodeDecodeError) as e:
+        raise ValueError(f"release-lines.yaml: not read: {e}") from None
+    try:
+        return retired_lines(text)
+    except ValueError as e:
+        raise ValueError(f"release-lines.yaml on main is malformed: {e}") from None
+
+
+def line_of(org, repo, line, x, y, until, retired=None):
     """A release line: its newest patch tag, whether it is supported (its .0 under twelve months old,
-    tacplus docs/VERSIONING.md), whether its head pins its build image (looper#282: the branch release
+    tacplus docs/VERSIONING.md, and not retired before its year by main's release-lines.yaml, looper#292:
+    retired, its decision), whether its head pins its build image (looper#282: the branch release
     skips a line with no pin), its commits past that tag, and its CI: the latest run of LINE_WORKFLOW."""
     tags = [t["ref"].removeprefix("refs/tags/") for t in gh_json(f"repos/{org}/{repo}/git/matching-refs/tags/v{x}.{y}.")]
     patches = sorted(int(t.rsplit(".", 1)[1]) for t in tags if re.fullmatch(rf"v{x}\.{y}\.\d+", t))
-    ln = {"line": line, "tag": None, "released": None, "supported": False, "pinned": pinned_at(org, repo, line),
-          "unreleased": 0, "unreleased_days": None, "ci": None}
+    ln = {"line": line, "tag": None, "released": None, "supported": False, "retired": retired,
+          "pinned": None if retired else pinned_at(org, repo, line), "unreleased": 0, "unreleased_days": None, "ci": None}
     if not patches:
         return ln
     ln["tag"] = f"v{x}.{y}.{patches[-1]}"
     if patches[0] == 0:
         d0 = when(((gh_json(f"repos/{org}/{repo}/commits/v{x}.{y}.0").get("commit") or {}).get("committer") or {}).get("date"))
         ln["released"] = stamp(d0) if d0 else None
-        ln["supported"] = d0 is not None and until - d0 < 365 * DAY
+        ln["supported"] = d0 is not None and until - d0 < 365 * DAY and not retired
+    if retired:
+        return ln
     cmp = gh_json(f"repos/{org}/{repo}/compare/{ln['tag']}...{line}")
     ln["unreleased"] = int(cmp.get("ahead_by") or 0)
     ds = [t for c in cmp.get("commits") or [] if (t := when(((c.get("commit") or {}).get("committer") or {}).get("date")))]
@@ -1665,7 +1726,8 @@ def backports(until, sources, items):
                             if (m := LINE.fullmatch((h.get("ref") or "").removeprefix("refs/heads/")))))
             if not lines:
                 continue
-            b = {"lines": [line_of(org, repo, line, x, y, until) for x, y, line in lines], "pulls": pulls_of(org, repo, until)}
+            retired = retired_of(org, repo)
+            b = {"lines": [line_of(org, repo, line, x, y, until, retired.get(line)) for x, y, line in lines], "pulls": pulls_of(org, repo, until)}
         except (Unreadable, ValueError, KeyError, TypeError, AttributeError) as e:
             bad.append(f"{repo} ({e})")
             continue
@@ -2211,6 +2273,11 @@ def backports_lines(night):
     if up:
         L[-1] += " With no pin (looper#282; the branch release starts no job for them, each one's relock filed): " + "; ".join(
             f"{r} {ln['line']}: unpinned, skipped" for r, ln in up) + "."
+    # And the lines retired before their year (looper#292): unsupported, nothing filed nor built for them.
+    gone = [(r, ln) for r, b in sorted(bp.items()) for ln in b["lines"] if ln.get("retired")]
+    if gone:
+        L[-1] += " Retired (main's release-lines.yaml, looper#292; unsupported, nothing filed nor built for them): " + "; ".join(
+            f"{r} {ln['line']} ({ln['retired']})" for r, ln in gone) + "."
     return L
 
 

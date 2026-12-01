@@ -5121,6 +5121,45 @@ kind_rule() { # kind
   printf '%s\n' "   A repository with release/MAJOR.MINOR branches: the fix is also backported as a pull request against each" \
     "   release branch whose .0 tag is under twelve months old (never pushed to one directly), whose description" \
     "   names the patch tag to cut on that branch once it merges."
+  retired_rule
+}
+
+# The lines main's release-lines.yaml retires before their year (looper#292),
+# for rule 7: no backport to them. Read as looper-build's plan reads it
+# (retired_lines there, the same awk) and looper-recap's: a malformed file
+# is said so, never read as none.
+retired_lines() { # file: "branch<TAB>decision", one a line; a malformed file, its why on stderr and 1
+  awk '
+    function bad(why) { printf "line %d: %s\n", NR, why > "/dev/stderr"; exit 1 }
+    /^[ \t]*(#.*)?$/ { next }
+    /^retired:[ \t]*(\{\}[ \t]*)?(#.*)?$/ { if (seen++) bad("retired: twice"); inside = 1; next }
+    /^[^ \t]/ { bad("not retired: " $0) }
+    {
+      if (!inside) bad("a line outside retired:")
+      if (!match($0, /^[ \t]+release\/[0-9]+\.[0-9]+:[ \t]+/)) bad("not a release/X.Y and its decision: " $0)
+      k = substr($0, 1, RLENGTH); v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", k); sub(/:[ \t]+$/, "", k); sub(/[ \t]+$/, "", v)
+      if (v ~ /^"/) { if (v !~ /^"([^"\\]|\\.)*"$/) bad(k ": an unterminated quote"); v = substr(v, 2, length(v) - 2); gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v) }
+      else if (v ~ /^\047/) { if (v !~ /^\047([^\047]|\047\047)*\047$/) bad(k ": an unterminated quote"); v = substr(v, 2, length(v) - 2); gsub(/\047\047/, "\047", v) }
+      else sub(/[ \t]+#.*$/, "", v)
+      if (v ~ /^[ \t]*$/) bad(k ": no date and decision")
+      if (got[k]++) bad(k " twice")
+      print k "\t" v
+    }' "$1"
+}
+retired_rule() {
+  local f rows err k v
+  f="$(mktemp)"
+  if ! git -C "$CHECKOUT" show origin/main:release-lines.yaml > "$f" 2>/dev/null; then rm -f "$f"; return 0; fi
+  rows="$(retired_lines "$f" 2>"$f.err")" || { err="$(head -n 1 "$f.err")"; err="${err:-unreadable}"; }
+  rm -f "$f" "$f.err"
+  if [[ -n "${err:-}" ]]; then
+    printf '%s\n' "   Main's release-lines.yaml, the lines retired before their year (looper#292), is malformed ($err): which" \
+      "   lines are retired cannot be told, so open no backport until it is mended, and say so in your outcome comment."
+    return 0
+  fi
+  [[ -n "$rows" ]] || return 0
+  echo "   Main's release-lines.yaml retires these lines before their year (looper#292): no backport to them, whatever their .0's age:"
+  while IFS=$'\t' read -r k v; do echo "   - \`$k\`: $v"; done <<<"$rows"
 }
 
 # How a report queues its commits with the manager (looper#70), for its prompt.

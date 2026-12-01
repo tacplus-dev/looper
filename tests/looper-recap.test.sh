@@ -718,6 +718,42 @@ FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/v.json" 2>/dev/null || fail 
 rmdir "$TMP/fx/gh/contents-tacplus-build.lock@release_2.6.json"
 pass
 
+# A line retired before its year (looper#292: operator's release/0.1, red against today's registry):
+# main's release-lines.yaml retires release/2.6, supported by its .0's age, red and unpinned. It is
+# reported unsupported and retired, its decision named, its CI neither read nor dispatched, and
+# nothing filed for it: no red-line issue, no relock, no unreleased item. A malformed file leaves
+# the repository out, named, never read as none.
+NAME=lines-retired
+rm -rf "$TMP/fx"; cp -r "$FX" "$TMP/fx"; rm "$TMP/fx/gh/contents-tacplus-build.lock@release_2.6.json"
+rl() { printf '{"content": "%s", "encoding": "base64"}\n' "$(printf '%s\n' "$@" | base64 -w0)" > "$TMP/fx/gh/contents-tacplus-release-lines.yaml@main.json"; }
+rl '# Lines retired before their year.' 'retired:' '  release/2.6: "2026-11-29, Jody: v3.0.0 carries all of it (tacplus-dev/tacplus#600)"'
+: > "$TMP/calls"; FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/rt.json" 2>/dev/null || fail "collect"
+r() { jq -r "$1" "$TMP/rt.json"; }
+[[ "$(r '[.backports.tacplus.lines[] | "\(.line) \(.supported) \(.retired) \(.ci) \(.unreleased)"] | join(", ")')" == \
+   "release/2.5 false null null 0, release/2.6 false 2026-11-29, Jody: v3.0.0 carries all of it (tacplus-dev/tacplus#600) null 0" ]] || fail "lines: $(r -c .backports.tacplus.lines)"
+has "$(cat "$TMP/calls")" "gh api repos/tacplus-dev/tacplus/contents/release-lines.yaml?ref=main"
+lacks "$(cat "$TMP/calls")" "branch=release/2.6"
+lacks "$(r '.items[].key')" "release/2.6"
+[[ "$(r '.sources["github-backports"]')" == ok ]] || fail "source: $(r -c .sources)"
+recap classify "$TMP/rt.json" > "$TMP/rt-classes.json" 2>/dev/null || fail "classify"
+recap report "$TMP/rt.json" "$TMP/rt-classes.json" > "$TMP/rt.md" || fail "report"
+has "$(cat "$TMP/rt.md")" "Supported lines' CI (dispatched nightly): none. Retired (main's release-lines.yaml, looper#292; unsupported, nothing filed nor built for them): tacplus release/2.6 (2026-11-29, Jody: v3.0.0 carries all of it (tacplus-dev/tacplus#600))."
+lacks "$(cat "$TMP/rt.md")" "unpinned"
+: > "$TMP/calls"; FX="$TMP/fx" recap act "$TMP/rt.json" > "$TMP/act.out" 2> "$TMP/act.err" || fail "act retired: $(cat "$TMP/act.err")"
+lacks "$(cat "$TMP/calls")" "gh issue create"; lacks "$(cat "$TMP/calls")" "gh workflow run"
+# The main fixture has none: every line as it was, no line retired.
+[[ "$(q '[.backports.tacplus.lines[].retired] | unique | join(",")')" == "" ]] || fail "retired with no release-lines.yaml: $(q -c .backports.tacplus.lines)"
+# Malformed, each: the repository left out, the file named.
+for bad in 'retired: release/2.6' $'retired:\n  release/2.6:' $'retired:\n  main: "no"' $'retired:\n  release/2.6: "a"\n  release/2.6: "b"' \
+           $'lines:\n  release/2.6: "a"' '  release/2.6: "a"' $'retired:\n  - release/2.6' $'retired:\n  release/2.6: "a'; do
+  rl "$bad"
+  FX="$TMP/fx" recap collect --until "$UNTIL" > "$TMP/v.json" 2>/dev/null || fail "collect: $bad"
+  [[ "$(jq -r '.backports | keys | join(" ")' "$TMP/v.json")" == "" ]] &&
+    has "$(jq -r '.sources["github-backports"]' "$TMP/v.json")" "partial: tacplus (release-lines.yaml on main is malformed: line " ||
+    fail "malformed ($bad): $(jq -c '.backports, .sources' "$TMP/v.json")"
+done
+pass
+
 # The open issues whose every Blocked-by is closed (looper#276: on 2026-11-28
 # seventeen, ten behind a merged pull request the kicker never read as closed),
 # oldest first, with their age, how long since their last blocker closed, and

@@ -1879,6 +1879,34 @@ templates
 push_fix; close_it
 run
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "no release on main yet"
+lacks "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "release-lines.yaml"
+pass
+
+# A line retired before its year (looper#292: operator's release/0.1) gets no
+# backport: the bug's prompt names main's release-lines.yaml's lines as none;
+# a malformed one is said so, never read as none.
+scenario bug-retired-line
+templates
+printf '%s\n' '# Retired before their year.' 'retired:' "  release/0.1: \"2026-11-29, Jody: v0.3.0 carries all of it (tacplus-dev/alpha#59)\"" > "$FIX/seed/release-lines.yaml"
+git -C "$FIX/seed" add release-lines.yaml && git -C "$FIX/seed" commit -qm "retire release/0.1" && git -C "$FIX/seed" push -q origin main
+push_fix; close_it
+run
+pp="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
+has "$pp" "backported as a pull request against each"
+has "$pp" "Main's release-lines.yaml retires these lines before their year (looper#292): no backport to them, whatever their .0's age:"
+has "$pp" "   - \`release/0.1\`: 2026-11-29, Jody: v0.3.0 carries all of it (tacplus-dev/alpha#59)"
+pass
+
+scenario bug-retired-malformed
+templates
+printf '%s\n' 'retired:' '  release/0.1:' > "$FIX/seed/release-lines.yaml"
+git -C "$FIX/seed" add release-lines.yaml && git -C "$FIX/seed" commit -qm "retire badly" && git -C "$FIX/seed" push -q origin main
+push_fix; close_it
+run
+pp="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
+has "$pp" "Main's release-lines.yaml, the lines retired before their year (looper#292), is malformed (line 2: not a release/X.Y and its decision:"
+has "$pp" "open no backport until it is mended"
+lacks "$pp" "retires these lines"
 pass
 
 # The nightly scan files its findings as bugs and never approves a feature

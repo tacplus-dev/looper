@@ -815,9 +815,56 @@ release_field() { # repo branch file key
 # slots of its own, BUILD_RELEASE_SLOTS (looper#281: on 2026-11-28 the first
 # branch release's 17 jobs waited four hours on nightly-slot-0 behind a stale
 # nightly); a release waits on nobody: the lands' builds never wait behind it.
+#
+# A line retired before its year (looper#292: operator's release/0.1, red on
+# every head move against today's registry) is skipped too, said "retired,
+# skipped": its repository's main lists it in release-lines.yaml, each line its
+# date and decision,
+#
+#   retired:
+#     release/0.1: "2026-11-29, Jody: v0.3.0 carries all of it (tacplus-dev/operator#59)"
+#
+# read as repo-looper's and looper-recap's read it. No file retires nothing; a
+# malformed or unreadable one fails the plan, never read as none.
+retired_lines() { # file: "branch<TAB>decision", one a line; a malformed file, its why on stderr and 1
+  awk '
+    function bad(why) { printf "line %d: %s\n", NR, why > "/dev/stderr"; exit 1 }
+    /^[ \t]*(#.*)?$/ { next }
+    /^retired:[ \t]*(\{\}[ \t]*)?(#.*)?$/ { if (seen++) bad("retired: twice"); inside = 1; next }
+    /^[^ \t]/ { bad("not retired: " $0) }
+    {
+      if (!inside) bad("a line outside retired:")
+      if (!match($0, /^[ \t]+release\/[0-9]+\.[0-9]+:[ \t]+/)) bad("not a release/X.Y and its decision: " $0)
+      k = substr($0, 1, RLENGTH); v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", k); sub(/:[ \t]+$/, "", k); sub(/[ \t]+$/, "", v)
+      if (v ~ /^"/) { if (v !~ /^"([^"\\]|\\.)*"$/) bad(k ": an unterminated quote"); v = substr(v, 2, length(v) - 2); gsub(/\\"/, "\"", v); gsub(/\\\\/, "\\", v) }
+      else if (v ~ /^\047/) { if (v !~ /^\047([^\047]|\047\047)*\047$/) bad(k ": an unterminated quote"); v = substr(v, 2, length(v) - 2); gsub(/\047\047/, "\047", v) }
+      else sub(/[ \t]+#.*$/, "", v)
+      if (v ~ /^[ \t]*$/) bad(k ": no date and decision")
+      if (got[k]++) bad(k " twice")
+      print k "\t" v
+    }' "$1"
+}
+# The retired lines of a repository's main, RETIRED[branch]=decision: GitHub's
+# 200 is its release-lines.yaml, a 404 none; anything else fails the plan.
+declare -A RETIRED=()
+read_retired() { # token repo
+  local f="$BUILD_OUT/release-lines.yaml" code rows k v
+  RETIRED=()
+  code="$(curl -sS -o "$f" -w '%{http_code}' -H "Authorization: Bearer $1" -H 'Accept: application/vnd.github.raw' \
+            "$BUILD_GITHUB_API/repos/$BUILD_ORG/$2/contents/release-lines.yaml?ref=main")" || code="${code:-000}"
+  case "$code" in
+    200) ;;
+    404) rm -f "$f"; return 0 ;;
+    *) rm -f "$f"; verdict fail "cannot read $BUILD_ORG/$2's release-lines.yaml on main: GitHub answered $code" ;;
+  esac
+  rows="$(retired_lines "$f" 2>"$f.err")" || verdict fail "$BUILD_ORG/$2's release-lines.yaml on main is malformed: $(head -n 1 "$f.err")"
+  rm -f "$f" "$f.err"
+  while IFS=$'\t' read -r k v; do [[ -z "$k" ]] || RETIRED[$k]="$v"; done <<<"$rows"
+}
+
 plan_release_fanout() {
   mkdir -p "$BUILD_OUT"
-  local token list r b br c had scratch="$BUILD_OUT/plan-src" pairs=() skipped=() unpinned=()
+  local token list r b br c had scratch="$BUILD_OUT/plan-src" pairs=() skipped=() unpinned=() retired=()
   [[ "$BUILD_RELEASE" == branches || "$BUILD_RELEASE" =~ $RELEASE_BRANCH ]] ||
     verdict fail "BUILD_RELEASE '$BUILD_RELEASE' is not a release branch (main, release/X.Y) or branches"
   [[ -z "${BUILD_SHA:-}${BUILD_TAG:-}" && "${BUILD_NIGHTLY:-}" != true && "${BUILD_VERIFY:-}" != true ]] ||
@@ -842,7 +889,12 @@ plan_release_fanout() {
         verdict fail "cannot list the release branches of $BUILD_ORG/$r"
       b="$(sed -n 's:^[0-9a-f]*\trefs/heads/::p' <<<"$b" | { grep -E "$RELEASE_BRANCH" || true; } | LC_ALL=C sort -V)"
     else b="$BUILD_RELEASE"; fi
+    RETIRED=(); [[ "$b" == main || -z "$b" ]] || read_retired "$token" "$r"
     for br in $b; do
+      if [[ -n "${RETIRED[$br]:-}" ]]; then
+        log "release: $r $br: retired, skipped (main's release-lines.yaml: ${RETIRED[$br]})"
+        retired+=("$r $br"); continue
+      fi
       if ! c="$(release_head "$scratch" "$r" "$br")"; then skipped+=("$r $br (no $(release_ref "$br" | sed 's:^refs/heads/::'))"); continue; fi
       had="$(release_field "$r" "$br" record commit)"
       if [[ "$had" == "$c" ]]; then skipped+=("$r $br (nothing new: ${c:0:7} is its release)"); continue; fi
@@ -855,7 +907,7 @@ plan_release_fanout() {
   done
   rm -rf "$scratch"
   write_release_fanout_pipeline "${pairs[@]}" > "$BUILD_OUT/build-gates.yml"
-  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_RELEASE_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none); unpinned, skipped: $( ((${#unpinned[@]})) && printf '%s, ' "${unpinned[@]}" | sed 's/, $//' || echo none)"
+  log "plan: the release of ${#pairs[@]} branches of $BUILD_ORG, $BUILD_RELEASE_SLOTS at a time on $BUILD_NIGHTLY_TAGS: $( ((${#pairs[@]})) && printf '%s, ' "${pairs[@]}" | sed 's/, $//' || echo none); skipped: $( ((${#skipped[@]})) && printf '%s, ' "${skipped[@]}" | sed 's/, $//' || echo none); unpinned, skipped: $( ((${#unpinned[@]})) && printf '%s, ' "${unpinned[@]}" | sed 's/, $//' || echo none); retired, skipped: $( ((${#retired[@]})) && printf '%s, ' "${retired[@]}" | sed 's/, $//' || echo none)"
 }
 
 write_release_fanout_pipeline() { # "repo branch"...
