@@ -50,6 +50,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   verdicts. A check in the plan that `default.image`'s looper-build is
   at least the one a release needs (a version the image reports) would make a stale copy fail by name, not as
   `the build failed`.
+- **A merge request that changes the `Dockerfile` builds and scans the image before it merges** (2026-12-01, #270):
+  #337 moved the base to build:2.7 with its full gates green, but no gate builds the image, so its `looper-scan image`
+  step first ran in image.yml on main (run 46726366278). It failed on the new base's buildkitd and buildctl (otel
+  v1.46.0, GO-2026-6974/6975, tacplus-dev/tacplus#1109), which left main red until a second merge request fixed it.
+  Next: when the diff touches `/Dockerfile`, `--build` and `--land` also build the image (linux/arm64, the scan step
+  included) on the VM's builder, or the merger waits for image.yml on the merge request's head. Why: a base bump
+  is the change most likely to bring new findings in, and today those findings first show up on main.
 - **A release line's merges checked as main's are** (2026-12-01, #317): the merger merges a pull request into
   `release/X.Y` on its own checks, up to date with the line, so what merges is what its checks built; the line's
   head is checked only by the nightly `ci.yml` the recap dispatches (#275). A rolling check per supported line
