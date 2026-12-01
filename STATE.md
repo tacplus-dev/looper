@@ -187,7 +187,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-29 by lo
   `BUILD_SCAN_REQUESTS` (`2 8Gi 3500m 12Gi`), a build's gitleaks not on the generated code (a nightly's is), and a
   land's Semgrep on the generated code reading only the files its base's build read differently
   (`semgrep-generated.sha256`, published with the findings), the base's findings for the rest (#207: a tacplus land's
-  job took 49 minutes, Semgrep 29 of them on the generated sets; under 15 is to be seen on a tacplus land); the policy fails a secret and a HIGH/CRITICAL finding with a fix unless
+  job took 49 minutes, Semgrep 29 of them on the generated sets; under 15 is to be seen on a tacplus land); a build's scan stored by what it scanned (`security-<repo>/scan-<key hash>`: the tree, the gates' `built/` and `generated/`, the tools, the rules, `looper-scan`) and reused by a build of the same key within `BUILD_SCAN_REUSE_HOURS` (24), the policy run again, the nightly and a release always scanning (#309: the security jobs' run-minutes fall, not their count; the hub's census before and after to be seen); the policy fails a secret and a HIGH/CRITICAL finding with a fix unless
   an unexpired `security-exceptions.yaml` entry accepts it (only in its `where`, a path or a glob, when it has one, a dependency's
   file too: `go.mod` for `golang.org/x/text@0.3.0 (go.mod)`, #183; an entry without one accepts its id everywhere and the report warns, #182); a land (a build with a base) fails only on the blocking
   findings it adds: its base commit's (`security-<repo>/<sha>`, each build's findings published as its commit's too)

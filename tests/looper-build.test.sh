@@ -563,6 +563,11 @@ case "\$method \$url" in
     echo "package-get \$auth \${url#*/generic/}" >> "$TMP/api.log"
     [[ -f "$TMP/latest-summary.md" ]] || exit 22
     cp "$TMP/latest-summary.md" "\$out" ;;
+  # A build's stored scan (looper#309): what a report put, kept while \$TMP/scans is there.
+  "GET https://gitlab.example/api/v4/projects/42/packages/generic/security-demo/scan-"*)
+    echo "package-get \$auth \${url#*/generic/}" >> "$TMP/api.log"
+    f="$TMP/scans/\${url#*/generic/}"; [[ -f "\$f" ]] || exit 22
+    cp "\$f" "\$out" ;;
   # A commit's Semgrep read of its generated code (looper#207): a land's base's, \$TMP/base-semgrep.sha256.
   "GET https://gitlab.example/api/v4/projects/42/packages/generic/security-demo/"*"/semgrep-generated.sha256")
     echo "package-get \$auth \${url#*/generic/}" >> "$TMP/api.log"
@@ -600,6 +605,7 @@ case "\$method \$url" in
     if [[ -n "\$out" ]]; then cp "\$f" "\$out"; else cat "\$f"; fi ;;
   "PUT https://gitlab.example/api/v4/projects/42/packages/generic/"*)
     [[ "\$url" != */release-* ]] || { p="$TMP/put/\${url#*/generic/}"; mkdir -p "\${p%/*}"; cp "\$up" "\$p"; }
+    [[ "\$url" != */security-demo/scan-* || ! -d "$TMP/scans" ]] || { p="$TMP/scans/\${url#*/generic/}"; mkdir -p "\${p%/*}"; cp "\$up" "\$p"; }
     echo "package-put \$auth \${url#*/generic/} \$(sha256sum < "\$up" | cut -c1-12)" >> "$TMP/api.log" ;;
   # fleet-seatrials' pipeline trigger (looper#262): \$TMP/trigger-refused, GitLab refuses it.
   "POST https://gitlab.example/api/v4/projects/tacplus-dev%2Ffleet-seatrials/trigger/pipeline")
@@ -3186,6 +3192,112 @@ grep -q "^package-put JOB-TOKEN: glcbt-stub security-demo/latest/summary.md " "$
 grep -qxF "package-put JOB-TOKEN: glcbt-stub security-demo/${SHA[scanvuln]}/findings.json $(sha256sum < "$v/security/findings.json" | cut -c1-12)" "$TMP/api.log" ||
   fail "not published as its commit's: $(cat "$TMP/api.log")"
 grep -q '^## Security checks: demo ' "$TMP/report.out" || fail "the summary is not in the job's log"
+pass
+
+# looper#309: the same content was scanned at its merge request's gate, again
+# on main and again by the nightly (197 security jobs for 35 merges). A
+# build's scan is stored by what was scanned (the tree, the gates' built/ and
+# generated/, the tools and rules, looper-scan itself) and a build of the same
+# key within BUILD_SCAN_REUSE_HOURS reuses it; the policy always runs again.
+reused() { grep -q 'security: reused the result of ' "$TMP/err"; }
+scanned_because() { # why
+  ! reused && grep -qF "security: scanned, not reused: $1" "$TMP/err" || fail "not scanned because '$1': $(grep 'security' "$TMP/err" | tail -5)"
+}
+scan_ran() { grep -q '] semgrep: source: done in ' "$TMP/err"; }
+NAME="security: a build of a tree scanned by the same tools reuses its scan, the policy run again; the nightly and a release always scan (looper#309)"
+rm -rf "$TMP/scans"; mkdir -p "$TMP/scans"
+J1=https://gitlab.com/tacplus-dev/build/-/jobs/31
+if scan BUILD_SHA="${SHA[scanvuln]}" CI_JOB_URL="$J1" -- run 2>"$TMP/err"; then fail "passed"; fi
+scanned_because "no stored scan of this tree and these tools"
+scan_ran || fail "the scanners did not run"
+SCAN_V="$(jq -r .version "$OUT/security/scan/key.json")"
+[[ "$SCAN_V" =~ ^scan-[0-9a-f]{64}$ ]] || fail "key: $(cat "$OUT/security/scan/key.json")"
+jq -e --arg t "$(git -C "$work" rev-parse "${SHA[scanvuln]}^{tree}")" '.key.tree == $t and .key.built == "none" and .key.generated == "none" and .key.kind == "build"
+  and (.key.tools | has("gosec")) and .key.semgrep_config == "p/default" and (.key.looper_scan | test("^[0-9a-f]{64}$")) and .job == "'"$J1"'"' \
+  "$OUT/security/scan/key.json" >/dev/null || fail "key: $(cat "$OUT/security/scan/key.json")"
+cp "$OUT/security/verdict" "$TMP/first-verdict"; jq -S . "$OUT/security/findings.json" > "$TMP/first-findings.json"
+v="$OUT"
+scan BUILD_SHA="${SHA[scanvuln]}" BUILD_OUT="$v" -- report 2>"$TMP/err" >/dev/null || fail "report failed: $(cat "$TMP/err")"
+for f in scan.tgz key.json; do
+  grep -q "^package-put JOB-TOKEN: glcbt-stub security-demo/$SCAN_V/$f " "$TMP/api.log" || fail "$f not stored: $(cat "$TMP/api.log")"
+done
+# The same commit again: its scan reused, the same verdict and findings, the scanners not run, nothing stored again.
+if scan BUILD_SHA="${SHA[scanvuln]}" -- run 2>"$TMP/err"; then fail "a reused scan passed"; fi
+reused || fail "not reused: $(grep security "$TMP/err" | tail -5)"
+grep -q "security: reused the result of $J1 " "$TMP/err" || fail "the log does not name whose: $(grep reused "$TMP/err")"
+! scan_ran || fail "the scanners ran"
+cmp -s "$OUT/security/verdict" "$TMP/first-verdict" || fail "verdict: $(cat "$OUT/security/verdict") vs $(cat "$TMP/first-verdict")"
+cmp -s <(jq -S . "$OUT/security/findings.json") "$TMP/first-findings.json" || fail "findings: $(diff "$TMP/first-findings.json" <(jq -S . "$OUT/security/findings.json"))"
+grep -q "^Reused (looper#309): the scan of $J1, " "$OUT/security/summary.md" || fail "summary: $(head -8 "$OUT/security/summary.md")"
+for f in sbom.cdx.json sbom.spdx.json durations.json databases.json tools.json findings.sarif; do [[ -s "$OUT/security/$f" ]] || fail "no $f"; done
+ls "$OUT/security/raw" | grep -q '^osv-scanner-source.json$' || fail "no raw report: $(ls "$OUT/security/raw")"
+[[ ! -e "$OUT/security/scan" ]] || fail "a reused scan is stored again (its age would restart)"
+# A merge commit whose tree is the merge request's head's: reused.
+same="$(git -C "$work" commit-tree "${SHA[scanvuln]}^{tree}" -p "${SHA[scanvuln]}" -m "a merge, its tree the head's")"
+git -C "$work" push -q "$SRV/repos/github.com/tacplus-dev/demo.git" "$same:refs/heads/scansametree"
+if scan BUILD_SHA="$same" -- run 2>"$TMP/err"; then fail "passed"; fi
+reused || fail "a commit of the same tree was not reused: $(grep security "$TMP/err" | tail -5)"
+# The policy runs again: a land on a base with the same findings passes, them standing.
+cp "$TMP/vuln-findings.json" "$TMP/base-findings.json"
+scan BUILD_SHA="$same" BUILD_BASE="$BASE_SHA" -- run 2>"$TMP/err" || fail "the land failed on its base's findings: $(cat "$OUT/security/verdict")"
+reused || fail "not reused"
+jq -e '[.[] | select(.blocking)] | length >= 2 and all(.standing)' "$OUT/security/findings.json" >/dev/null || fail "standing: $(standing)"
+rm -f "$TMP/base-findings.json"
+# The nightly and a release always scan, and never ask for a stored scan.
+if scan BUILD_SHA="${SHA[scanvuln]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "passed"; fi
+! reused && scan_ran || fail "the nightly did not scan"
+grep -q 'always scanned' "$TMP/err" || fail "$(grep security "$TMP/err" | tail -5)"
+! grep -q 'security-demo/scan-' "$TMP/api.log" || fail "the nightly asked for a stored scan: $(cat "$TMP/api.log")"
+[[ ! -e "$OUT/security/scan" ]] || fail "the nightly's scan is stored as a build's"
+if scan BUILD_SHA="${SHA[scanvuln]}" "${NIGHTLY[@]}" BUILD_SCAN_KIND=release -- run 2>"$TMP/err"; then fail "passed"; fi
+! reused && ! grep -q 'security-demo/scan-' "$TMP/api.log" || fail "a release reused a build's scan"
+pass
+
+NAME="security: any difference scans: the tree, the gates' output, a tool, the rules; a stale, missing, unreadable or mismatched stored scan too (looper#309)"
+K="$TMP/scans/security-demo/$SCAN_V"; cp "$K/key.json" "$TMP/key.good"; cp "$K/scan.tgz" "$TMP/scan.good"
+again() { # why [VAR=value...]: scanvuln scanned, not reused, because why
+  local why="$1"; shift
+  if scan BUILD_SHA="${SHA[scanvuln]}" "$@" -- run 2>"$TMP/err"; then fail "passed"; fi
+  scanned_because "$why"; scan_ran || fail "the scanners did not run"
+}
+scan BUILD_SHA="${SHA[scanclean]}" -- run 2>"$TMP/err" || fail "the clean commit failed"
+scanned_because "no stored scan of this tree and these tools"
+mkdir -p "$TMP/out-$((n + 1))/built"; printf 'more\n' > "$TMP/out-$((n + 1))/built/extra.txt"
+again "no stored scan of this tree and these tools"
+mkdir -p "$TMP/out-$((n + 1))/generated/model"; printf 'package model\n' > "$TMP/out-$((n + 1))/generated/model/model.go"
+again "no stored scan of this tree and these tools"
+W="$TMP/gosec-next"; mkdir -p "$W"
+printf '#!/usr/bin/env bash\n[[ "$1" != -version ]] || { echo "Version: 2.31.0"; exit; }\nPATH="${PATH#*:}" exec gosec "$@"\n' > "$W/gosec"; chmod +x "$W/gosec"
+again "no stored scan of this tree and these tools" PATH="$W:$TMP/bin:$( ((REAL_SCAN)) || echo "$SB:")$PATH"
+again "no stored scan of this tree and these tools" BUILD_SEMGREP_CONFIG=p/ci
+# Stale: older than BUILD_SCAN_REUSE_HOURS (24 by default); 0, never reused.
+jq --arg t "$(date -u -d '-25 hours' +%Y-%m-%dT%H:%M:%SZ)" '.scanned_at = $t' "$TMP/key.good" > "$K/key.json"
+again "it is 25h old, past BUILD_SCAN_REUSE_HOURS (24)"
+scan BUILD_SHA="${SHA[scanvuln]}" BUILD_SCAN_REUSE_HOURS=48 -- run 2>"$TMP/err" || true
+reused || fail "within BUILD_SCAN_REUSE_HOURS=48, not reused: $(grep security "$TMP/err" | tail -5)"
+cp "$TMP/key.good" "$K/key.json"
+again "BUILD_SCAN_REUSE_HOURS is 0" BUILD_SCAN_REUSE_HOURS=0
+! grep -q 'security-demo/scan-' "$TMP/api.log" || fail "asked for a stored scan with BUILD_SCAN_REUSE_HOURS=0"
+if scan BUILD_SHA="${SHA[scanvuln]}" BUILD_SCAN_REUSE_HOURS=a -- run 2>"$TMP/err"; then fail "passed"; fi
+scan_verdict_is "fail: BUILD_SCAN_REUSE_HOURS 'a' is not a number of hours"
+# Mismatched, unreadable, missing.
+jq '.key.tree = "0000000000000000000000000000000000000000"' "$TMP/key.good" > "$K/key.json"
+again "its stored key cannot be read or is not this scan's"
+echo 'not json' > "$K/key.json"
+again "its stored key cannot be read or is not this scan's"
+cp "$TMP/key.good" "$K/key.json"; head -c 100 "$TMP/scan.good" > "$K/scan.tgz"
+again "its scan.tgz is not a whole scan"
+tar -czf "$K/scan.tgz" -C "$TMP" key.good
+again "its scan.tgz is not a whole scan"
+rm "$K/scan.tgz"
+again "its scan.tgz cannot be read"
+rm -rf "$K"
+again "no stored scan of this tree and these tools"
+# Whole again, reused again.
+mkdir -p "$K"; cp "$TMP/key.good" "$K/key.json"; cp "$TMP/scan.good" "$K/scan.tgz"
+if scan BUILD_SHA="${SHA[scanvuln]}" -- run 2>"$TMP/err"; then fail "passed"; fi
+reused || fail "not reused: $(grep security "$TMP/err" | tail -5)"
+rm -rf "$TMP/scans"
 pass
 
 # looper#210: a security job killed, OOM-killed, timed out, never scheduled or
