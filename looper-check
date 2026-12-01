@@ -24,7 +24,10 @@
 #                                merger's always-on machine, which starts the check's): does
 #                                main's head lack the check's verdict (no looper/rolling-check
 #                                status, or pending: a check under way or cut off)? exit 0
-#                                needed, 1 not (checked, or it pins no build image), 2 unreadable
+#                                needed, 1 not (checked, or it pins no build image), 2 unreadable;
+#                                its line says how long main has waited, and when the check
+#                                is down (none started in one gate's age) or lost (pending
+#                                LOOPER_CHECK_LOST minutes, default two gates' age: looper#331)
 #   looper-check gate --repo NAME --sha SHA [--branch BRANCH] [--dir CLONE]
 #                                the merger's question before each clean merge (looper#251,
 #                                LOOPER_MERGER_GATE; CLONE its clone, made if absent): may
@@ -89,7 +92,10 @@
 # (looper-vm check), which ends once main is unmoved; the orchestrator, the
 # merger's always-on machine, asks `looper-check needed` of each repository and
 # starts the check's machine when one says so. A verdict GitHub refused is
-# posted again before an idle check ends, so it is not needed forever.
+# posted again before an idle check ends, so it is not needed forever. A check
+# cut off under way (SIGTERM: its machine stopped, or replaced by a re-pin)
+# says so on the head, still pending, so the next start checks it again at
+# once (looper#331); a closed state stays as it is.
 #
 # The gate (looper#251 asks it of each clean merge, on the merger's machine:
 # GitHub read with the merger's token, main fetched into CLONE). Closed, its
@@ -104,7 +110,9 @@
 #   - the bound (D2, the panel's 7): LOOPER_CHECK_MAX_UNCHECKED (4) merges or
 #     more on main after main-green (its first-parent commits since it), or the
 #     oldest of them LOOPER_CHECK_MAX_AGE minutes old or more (one gate's age:
-#     full's minutes in main's gates.yaml, else 70 for tacplus, 30 the others).
+#     full's minutes in main's gates.yaml, else 70 for tacplus, 30 the others);
+#     its line says when none of those merges has a state of the check: the
+#     check is down, not slow (looper#331).
 #   - the head builds on a merge main reverted (the merge or its merged side an
 #     ancestor) with no revert of that revert since (the panel's 10): merging
 #     the same branch again would bring back only its later commits. Its work
@@ -119,7 +127,9 @@
 # LOOPER_MERGER_CONTEXT (the merger's: default looper/rolling-check and
 # looper/gates); LOOPER_CHECK_LOGIN (the check's login, whose statuses alone
 # the gate reads, and needed (unset, any): tacplus-check[bot] on the merger's
-# machine, looper#295), LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE.
+# machine, looper#295), LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE,
+# LOOPER_CHECK_LOST (minutes a check may be pending before needed calls it
+# lost; default twice one gate's age).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -174,6 +184,14 @@ set_state() { # state description
 own_state() { # sha
   gh api "repos/$LOOPER_ORG/$REPO/commits/$1/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "${LOOPER_CHECK_LOGIN:-}" '
     first(.[] | select(.context == $ctx and ($l == "" or (.creator.login // "") == $l))) | .state // empty'
+}
+
+# The check's newest status on a commit, as own_state reads it: "STATE EPOCH
+# DESCRIPTION" (EPOCH when it was posted), or nothing. Fails as own_state.
+own_status() { # sha
+  gh api "repos/$LOOPER_ORG/$REPO/commits/$1/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "${LOOPER_CHECK_LOGIN:-}" '
+    first(.[] | select(.context == $ctx and ($l == "" or (.creator.login // "") == $l))) |
+      "\(.state) \((.created_at // .updated_at // "") | fromdateiso8601? // 0) \(.description // "")"'
 }
 
 # The one open issue the check filed with this title's start, if any.
@@ -428,8 +446,22 @@ $(tail_of "$RED_LOG")")" || n="?"
   set_state success "outside #$n: $* red on main-green too"
 }
 
+# SIGTERM (its machine stopped, or replaced by a re-pin) while it checks a head
+# (looper#331): the builds stopped and the loss said on the head, still
+# pending (needed says yes, so the next start checks it again at once); a
+# closed state stays as it is.
+cut_off() {
+  local st
+  [[ ${#BUILD_PIDS[@]} -eq 0 ]] || kill -TERM "${BUILD_PIDS[@]}" ${WATCH:+"$WATCH"} 2>/dev/null
+  st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
+  if [[ ${#BUILD_PIDS[@]} -gt 0 && -n "$H" && "$st" == "pending checking $(s7 "$H")" ]]; then
+    set_state pending "checking $(s7 "$H"): cut off (SIGTERM: its machine stopped or replaced), checked again at its next start"
+  fi
+  log "SIGTERM: stopped"; exit 0
+}
+
 check_loop() {
-  trap '[[ ${#BUILD_PIDS[@]} -eq 0 ]] || kill -TERM "${BUILD_PIDS[@]}" ${WATCH:+"$WATCH"} 2>/dev/null; log "SIGTERM: stopped"; exit 0' TERM INT
+  trap cut_off TERM INT
   log "the rolling check of $LOOPER_ORG/$REPO: groups ${CHECK_GROUPS[*]}, $( ((UNTIL_IDLE)) && echo "until main is unmoved" || echo "a look every ${POLL}s while main is unmoved")"
   local z rc st
   while :; do
@@ -479,14 +511,15 @@ max_age() {
 }
 
 # The check's state, as the merger's gate reads it: the newest status CTX by
-# LOOPER_CHECK_LOGIN on main's first-parent line from H down to G; "STATE
-# DESCRIPTION", or nothing. Fails when GitHub cannot be read.
+# LOOPER_CHECK_LOGIN on main's first-parent line from H down to G; "SHA STATE
+# DESCRIPTION" (SHA the commit it is on), or nothing. Fails when GitHub cannot
+# be read.
 read_state() { # sha...
   local c st
   for c in "$@"; do
     st="$(gh api "repos/$LOOPER_ORG/$REPO/commits/$c/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "$LOOPER_CHECK_LOGIN" '
       first(.[] | select(.context == $ctx and (.creator.login // "") == $l)) | "\(.state) \(.description // "")"')" || return 1
-    [[ -z "$st" ]] || { echo "$st"; return 0; }
+    [[ -z "$st" ]] || { echo "$c $st"; return 0; }
   done
 }
 
@@ -502,7 +535,7 @@ others_of() { # sha...
 }
 
 gate() {
-  local why walk=() st desc allow unchecked max_u max_a age
+  local why walk=() st at desc allow unchecked max_u max_a age down=""
   refresh || closed "origin cannot be read"
   if ! g cat-file -e "$SHA_Q^{commit}" 2>/dev/null; then
     [[ -n "$BRANCH_Q" ]] && g fetch -q origin "+refs/heads/$BRANCH_Q:refs/remotes/origin/$BRANCH_Q" 2>/dev/null || true
@@ -521,7 +554,11 @@ gate() {
     why="$(others_of "${walk[@]}" "$G")"
     closed "no $CTX status by $LOOPER_CHECK_LOGIN on main since main-green $(s7 "$G")${why:+ (its statuses there are ${why//,/, }'s: LOOPER_CHECK_LOGIN is not the check's login)}: the rolling check is down"
   fi
+  at="${st%% *}"; st="${st#* }"
   desc="${st#* }"; st="${st%% *}"
+  # No state since main-green on any merge after it: the check has not started
+  # on them, it is down, not slow (looper#331: tacplus's, two days).
+  [[ "$at" != "$G" ]] || down="; none of them has a state of the check since main-green $(s7 "$G"): the check is down, not slow"
   case "$st" in
     success|pending) ;;
     *)
@@ -534,10 +571,10 @@ gate() {
       closed "the rolling check is red on $(s7 "$H") ($desc): merging reopens with its next green check" ;;
   esac
   max_u="${LOOPER_CHECK_MAX_UNCHECKED:-4}"; max_a="$(max_age)"
-  (( unchecked < max_u )) || closed "$unchecked merges on main are unchecked (at most $max_u)"
+  (( unchecked < max_u )) || closed "$unchecked merges on main are unchecked (at most $max_u)$down"
   if (( unchecked )); then
     age=$(( ($(date +%s) - $(g log -1 --format=%ct "${walk[-1]}")) / 60 ))
-    (( age < max_a )) || closed "main's oldest unchecked merge, $(s7 "${walk[-1]}"), is ${age}m old (one gate's age, ${max_a}m)"
+    (( age < max_a )) || closed "main's oldest unchecked merge, $(s7 "${walk[-1]}"), is ${age}m old (one gate's age, ${max_a}m)$down"
   fi
   why="$(reverted_in "$SHA_Q")"; [[ -z "$why" ]] || closed "$why"
   open_ "$unchecked merge(s) unchecked (at most $max_u), the check's state: $desc"
@@ -545,13 +582,43 @@ gate() {
 
 # --- needed -----------------------------------------------------------------------
 
+# Its line says how long main has waited (looper#331): with no verdict, since
+# its oldest merge after main-green, the check down when that is one gate's
+# age or more and none of those merges has a state of the check; pending, since
+# that state was posted, the check lost (cut off, its machine gone) at
+# LOOPER_CHECK_LOST minutes (default two gates' age: one waiting for a build
+# slot, one building). Its exit is the same either way: the orchestrator starts
+# the check's machine.
 needed() {
-  local st
+  local st at desc now age max_a lost walk=() c
   refresh || { echo "origin cannot be read ($REMOTE)"; exit 2; }
   pins "$H" || { echo "not needed: main $(s7 "$H") pins no build image"; exit 1; }
-  st="$(own_state "$H")" || { echo "the statuses of main $(s7 "$H") cannot be read"; exit 2; }
+  st="$(own_status "$H")" || { echo "the statuses of main $(s7 "$H") cannot be read"; exit 2; }
+  now=$(date +%s); max_a="$(max_age)"
+  if [[ -z "$st" ]]; then
+    [[ -z "$G" ]] || mapfile -t walk < <(g rev-list --first-parent -n 500 "$G..$H")
+    if [[ -z "$G" ]]; then echo "needed: main $(s7 "$H") has no verdict of the check (no main-green yet)"; exit 0; fi
+    if (( ${#walk[@]} == 0 )); then echo "needed: main $(s7 "$H") has no verdict of the check"; exit 0; fi
+    age=$(( (now - $(g log -1 --format=%ct "${walk[-1]}")) / 60 ))
+    if (( age < max_a )); then
+      echo "needed: main $(s7 "$H") has no verdict of the check (main waiting ${age}m since main-green $(s7 "$G"))"; exit 0
+    fi
+    # Down or slow: whether any merge since main-green has a state of the check
+    # (H's newest 50, read each minute while it is needed: the orchestrator's).
+    for c in "${walk[@]:1:50}"; do
+      [[ -z "$(own_state "$c" 2>/dev/null)" ]] || { echo "needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G"), over one gate's age (${max_a}m)"; exit 0; }
+    done
+    echo "needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G") (its oldest unchecked merge $(s7 "${walk[-1]}")), over one gate's age (${max_a}m), none started: the check is down"
+    exit 0
+  fi
+  read -r st at desc <<<"$st"
   case "$st" in
-    ""|pending) echo "needed: main $(s7 "$H") has ${st:-no} verdict of the check"; exit 0 ;;
+    pending)
+      lost="${LOOPER_CHECK_LOST:-$(( 2 * max_a ))}"
+      age=$(( at > 0 ? (now - at) / 60 : 0 ))
+      if (( age < lost )); then echo "needed: main $(s7 "$H") has a check pending ${age}m ($desc)"
+      else echo "needed: main $(s7 "$H") has a check pending ${age}m ($desc), over $([[ -n "${LOOPER_CHECK_LOST:-}" ]] && echo LOOPER_CHECK_LOST || echo "two gates' age") (${lost}m): it is lost, to be checked again"; fi
+      exit 0 ;;
     *) echo "not needed: main $(s7 "$H") is checked ($st)"; exit 1 ;;
   esac
 }
@@ -576,7 +643,7 @@ done
 [[ -z "$SHA_Q" || "$SHA_Q" =~ ^[0-9a-f]{40}$ ]] || die "--sha '$SHA_Q' is not a commit's sha"
 [[ "$SUB" != gate || -n "$SHA_Q" ]] || die "gate needs --sha, the merge request's head"
 [[ "$SUB" != gate || -n "${LOOPER_CHECK_LOGIN:-}" ]] || die "gate needs LOOPER_CHECK_LOGIN, the check's login, whose state alone it reads"
-for v in LOOPER_CHECK_MAX_UNCHECKED LOOPER_CHECK_MAX_AGE; do [[ "${!v:-1}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a whole number"; done
+for v in LOOPER_CHECK_MAX_UNCHECKED LOOPER_CHECK_MAX_AGE LOOPER_CHECK_LOST; do [[ "${!v:-1}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a whole number"; done
 [[ "$POLL" =~ ^[0-9]+$ ]] || die "LOOPER_CHECK_POLL '$POLL' is not a number"
 need git; need jq; need gh
 REMOTE="${LOOPER_CHECK_REMOTE:-https://github.com/$LOOPER_ORG/$REPO.git}"

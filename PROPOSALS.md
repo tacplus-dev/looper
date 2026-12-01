@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A down check posts its state on main, and the recap reads the orchestrator's lines** (2026-12-01, #331;
+  tacplus-dev/roadmap suggestions/2026-12-01-tacplus-s-rolling-check-has-not-run-since-2026-11-29-...): #331 makes
+  `looper-check needed`'s line say when the check is down (no state since main-green over one gate's age) or lost
+  (pending over `LOOPER_CHECK_LOST`), and the gate's held line say "down, not slow". But both lines reach only the
+  orchestrator's Cloud Logging and the merger's log, which no looper and no recap reads. Next: when `needed` says down
+  and the start fails, the kick posts `looper/rolling-check` error `check down: <its line>` on main's head (the
+  merger's token reads statuses only today: the check's App, or a statuses write for tacplus-merger, is Jody's
+  setting). And the merger machine publishes its kick lines as the looper VMs publish run records, so `looper-recap`'s
+  `check-lag/<repo>` names the cause. Why: tacplus's check was down two days, seen only by a diagnose job
+  (tacplus-dev/cloud#143 is the start itself).
 - **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136, whose
   approval it does not inherit): cloud#136's Cloud Run proxy reaches the looper container as `LOOPER_CRATES_MIRROR`.
   `looper-vm build`, the one path behind every report's build, pre-land gate and check-machine build, would probe its

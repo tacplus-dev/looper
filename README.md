@@ -2229,7 +2229,15 @@ only while used). A repository's check ends once its main is unmoved (`--until-i
 the merger's always-on machine (cloud#111): it asks `looper-check needed --repo NAME` of each repository (exit 0 when
 main's head has no `looper/rolling-check` verdict yet, or only `pending`: a check under way or cut off; GitHub's API
 and a git fetch, no build) and starts the check's machine when one says so. A verdict GitHub refused is posted again
-before an idle check ends, so `needed` does not stay true for a head already checked.
+before an idle check ends, so `needed` does not stay true for a head already checked. **A check that is down or lost
+says so** (looper#331: tacplus's machine did not start for two days while `needed` said only "needed" every minute,
+and each re-pin's replaced machines cut off the org's checks under way): `needed`'s line, which the orchestrator logs,
+says how long main has waited since `main-green`, and that the check is down when none of the merges since has a
+state of the check in one gate's age; a check `pending` over `LOOPER_CHECK_LOST` minutes (default two gates' age: one
+waiting for a build slot, one building) is lost. A check cut off under way (SIGTERM: its machine stopped, or replaced
+by a re-pin) posts the loss on the head, still `pending` (`checking <sha7>: cut off ...`), so `needed` says yes and
+the next start checks it again at once; a closed state stays closed. Whether a re-pin replaces a running check
+machine at all is cloud's (its instance groups' update policy).
 
 - **Green** moves `main-green` (the branch `refs/heads/main-green`) to the commit, which gets the status
   `looper/rolling-check` success. **Loopers build on `main-green`**: on a looper VM a report's new branch starts there
@@ -2268,17 +2276,18 @@ before an idle check ends, so `needed` does not stay true for a head already che
   merger is live only with it. Closed while the check is red, but for the branch its state allows, which merges past
   the bound too: the recovery is what reopens merging. Closed at `LOOPER_CHECK_MAX_UNCHECKED` (4) merges on main after
   `main-green`, or the oldest of them `LOOPER_CHECK_MAX_AGE` minutes old (one gate's age: full's `minutes` in main's
-  `gates.yaml`, else 70 for tacplus and 30 for the others). Closed for a head that builds on a merge main reverted
+  `gates.yaml`, else 70 for tacplus and 30 for the others), its line saying when none of those merges has a state of
+the check: down, not slow. Closed for a head that builds on a merge main reverted
   (the merge or its merged side an ancestor) with no revert of that revert: merging the same branch again would bring
   back only its later commits.
 
 ```sh
 looper-vm check --repo NAME | --org ORG [--except NAME,...]   # a check machine: a looper-check per repository, exit 0 once all are idle
-looper-check needed --repo NAME   # the orchestrator's: exit 0 main's head needs a check, 1 not (checked, or unpinned), 2 unreadable
+looper-check needed --repo NAME   # the orchestrator's: exit 0 main's head needs a check (its line: how long main waited, down, lost), 1 not (checked, or unpinned), 2 unreadable
 looper-check --repo NAME [--until-idle]   # the check, back to back, until SIGTERM (or main unmoved)
 looper-check once --repo NAME  # one pass: exit 0 green, unmoved or unpinned, 1 red (handled), 2 no verdict or GitHub unreadable
 looper-check gate --repo NAME --sha SHA [--branch BRANCH] [--dir CLONE]   # the merger's, before each clean merge: exit 0 open, 1 closed (down, red but for its branch, the bound, a reverted change)
-tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again)
+tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again); down and lost (needed's line: main's wait, down past one gate's age with none started, a pending check lost past LOOPER_CHECK_LOST, the gate's held line down, not slow); cut off (SIGTERM under way: the loss posted, still pending, checked again; a red state kept)
 tests/looper-vm.test.sh        # check-machine: a looper-check per repository of the org less --except's, as the check's app, one that ends started again while another checks, SIGTERM; check-idle: every check idle, exit 0
 ```
 
