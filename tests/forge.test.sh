@@ -281,9 +281,12 @@ lib() { # snippet
     HTTPS_PROXY="http://127.0.0.1:$PORT" GIT_SSL_CAINFO="$SRV/cert.pem" \
     bash -c "set -euo pipefail; source '$ROOT/looper-lib.sh'; $1"
 }
+# The managers are retired (looper#273), but a GitLab forge's flow is the old
+# one, kept whole by LOOPER_MANAGERS=1 until step 2 of looper#273 deletes it:
+# these scenarios test it so.
 dispatch() { # args...
   env -u LOOPER_RUNNING_COPY -u LOOPER_SELF -u LOOPER_ROADMAP_REPO -u LOOPER_FORGE_URL -u CI_PROJECT_ID -u CI_JOB_ID \
-    PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" ORG="$ORG" PIPELINE="$ORG/tools/looper" TOKEN="$TOKEN" CI_PIPELINE_SOURCE="${SOURCE:-}" \
+    LOOPER_MANAGERS=1 PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" ORG="$ORG" PIPELINE="$ORG/tools/looper" TOKEN="$TOKEN" CI_PIPELINE_SOURCE="${SOURCE:-}" \
     LOOPER_FORGE="$FORGE" LOOPER_ORG="$ORG" LOOPER_FORGE_TOKEN="$TOKEN" GH_TOKEN="$TOKEN" GITLAB_TOKEN=pipeline-token \
     LOOPER_PIPELINE="$ORG/tools/looper" LOOPER_LIB="$ROOT/looper-lib.sh" CI_API_V4_URL=https://gitlab.com/api/v4 \
     LOOPER_JOB_IMAGE="ghcr.io/tacplus-dev/looper@sha256:$(printf '0%.0s' {1..64})" \
@@ -588,7 +591,7 @@ E2E=(env -u GITLAB_TOKEN -u LOOPER_RUNNING_COPY -u LOOPER_SELF -u LOOPER_RUN -u 
   -u CI_JOB_TIMEOUT -u CI_JOB_STARTED_AT -u LOOPER_ROADMAP_REPO -u LOOPER_FORGE_URL \
   PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" ORG=seabeam PIPELINE=seabeam/tools/looper TOKEN="$TOKEN" \
   LOOPER_FORGE=gitlab LOOPER_ORG=seabeam LOOPER_FORGE_TOKEN="$TOKEN" LOOPER_LIB="$ROOT/looper-lib.sh" LOOPER_WORK="$FIX/work" \
-  LOOPER_MODEL_USERS=0 LOOPER_WATCH_INTERVAL=1 LOOPER_DONE_GRACE=1 HTTPS_PROXY="http://127.0.0.1:$PORT" GIT_SSL_CAINFO="$SRV/cert.pem")
+  LOOPER_MANAGERS=1 LOOPER_MODEL_USERS=0 LOOPER_WATCH_INTERVAL=1 LOOPER_DONE_GRACE=1 HTTPS_PROXY="http://127.0.0.1:$PORT" GIT_SSL_CAINFO="$SRV/cert.pem")
 "${E2E[@]}" "$ROOT/repo-looper" --repo tools/looper --issue 21 > "$FIX/out" 2>&1 || fail "repo-looper: $(tail -n 20 "$FIX/out")"
 # Its HISTORY.md line is queued for the manager (looper#70), which adds it.
 "${E2E[@]}" LOOPER_MANAGER_POLL=1 LOOPER_MANAGER_LINGER=0 "$ROOT/repo-looper" --repo tools/looper --manage >> "$FIX/out" 2>&1 || fail "the manager: $(tail -n 20 "$FIX/out")"

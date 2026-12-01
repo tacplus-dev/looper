@@ -38,6 +38,15 @@
 #              issue's looper:landing and looper:merge-request (a VM report's
 #              hold, looper#250) removed so it is ready again. Once per
 #              head: the merge request's comment carries the head it sent back.
+#   ROADMAP.md  clean and green, and it changes ROADMAP.md, which is Jody's
+#              (looper#123): merged only as the managers' lands were, before they
+#              were retired (looper#273): its issue at Jody's request, or its
+#              change the issue's inherited line alone (looper#264), as
+#              LOOPER_MERGER_ROADMAP (default `repo-looper`, beside this script)
+#              --repo NAME --roadmap-allowed ISSUE BASE HEAD says from the forge.
+#              Refused (or no issue named), it is held: a comment on the merge
+#              request and on the issue, once per head, and the issue
+#              needs-decision for a member. One it cannot tell about waits.
 # A merged one gets "The merger merged" on its issue, and its looper:landing
 # and looper:merge-request removed, so the issue's next run reports and closes it.
 #
@@ -69,7 +78,7 @@
 # pass, a reader's for --dry-run), LOOPER_ORG, LOOPER_MERGER_TRUSTED,
 # LOOPER_MERGER_CONTEXT, LOOPER_MERGER_GATE, LOOPER_MERGER_GATE_TIMEOUT
 # (seconds, default 300), LOOPER_MERGER_SHADOW, LOOPER_MERGER_SHADOW_TIMEOUT,
-# LOOPER_MERGER_DIR; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
+# LOOPER_MERGER_DIR, LOOPER_MERGER_ROADMAP; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
 # whose statuses alone it reads; LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,6 +91,7 @@ GATE_TIMEOUT="${LOOPER_MERGER_GATE_TIMEOUT:-300}"
 SHADOW="${LOOPER_MERGER_SHADOW:-}"
 SHADOW_TIMEOUT="${LOOPER_MERGER_SHADOW_TIMEOUT:-600}"
 DIR="${LOOPER_MERGER_DIR:-$HOME/looper-merger}"
+read -ra ROADMAP <<<"${LOOPER_MERGER_ROADMAP:-$HERE/repo-looper}"
 
 usage() { sed -n '/^#   looper-merger pass/,/^#$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
@@ -130,12 +140,41 @@ $mark"
   log "#$pr: sent back (conflicts with main)${n:+ to #$n}"
 }
 
+# A clean, green merge request may merge as far as ROADMAP.md goes: it does
+# not change it, or its issue may (repo-looper --roadmap-allowed). Held
+# otherwise, said once per head; 1 when it is not merged this pass.
+roadmap_ok() { # pr head issue base
+  local pr="$1" head="$2" n="$3" files why rc=0 mark="<!-- looper-merger: ROADMAP.md held $2 -->"
+  files="$(gh api "repos/$R/pulls/$pr/files?per_page=100" --paginate --jq '.[].filename')" ||
+    { log "#$pr: its files could not be read: the next pass"; return 1; }
+  grep -qxF ROADMAP.md <<<"$files" || return 0
+  if [[ -z "$n" ]]; then why="it names no issue whose text could ask for it"; rc=1
+  else why="$(timeout -k 10 "$GATE_TIMEOUT" "${ROADMAP[@]}" --repo "$REPO" --roadmap-allowed "$n" "$4" "$head" 2>>"$DIR/roadmap.log")" || rc=$?; fi
+  case "$rc" in
+    0) log "#$pr: changes ROADMAP.md, as #$n may"; return 0 ;;
+    1) why="$(tail -n 1 <<<"$why")" ;;
+    *) log "#$pr: changes ROADMAP.md, and whether #$n may could not be told (exit $rc): the next pass"; return 1 ;;
+  esac
+  if gh api "repos/$R/issues/$pr/comments?per_page=100" --jq '.[].body' | grep -qF -- "$mark"; then
+    log "#$pr: changes ROADMAP.md, refused ($why): held already at ${head:0:7}"; return 1
+  fi
+  if [[ -n "$DRY" ]]; then log "#$pr: would hold: it changes ROADMAP.md, refused ($why)"; return 1; fi
+  forge_issue_comment "$REPO" "$pr" "The merger holds this: it changes ROADMAP.md, which only Jody changes, through an agent at his request, and $why (looper#123, looper#264, looper#273). A member decides: the issue's text says it is at Jody's request, or the change goes.
+$mark" || log "#$pr: could not comment"
+  if [[ -n "$n" ]]; then
+    forge_issue_comment "$REPO" "$n" "The merger holds #$pr: it changes ROADMAP.md, and $why (looper#273). This issue is \`$LABEL_DECISION\` until a member decides." || log "#$n: could not comment"
+    forge_issue_edit "$REPO" "$n" --add-label "$LABEL_DECISION" || log "#$n: could not add $LABEL_DECISION"
+  fi
+  log "#$pr: held: it changes ROADMAP.md, refused ($why)"
+  return 1
+}
+
 pass() {
   local prs pr head ref body n iss mergeable st sha merged=()
   log "$R: a merger's pass${DRY:+ (dry run)}"
   prs="$(gh api "repos/$R/pulls?state=open&base=main&per_page=100" | jq -c --arg repo "$R" "
     map(select(.draft | not) | . + {createdAt: .created_at, fork: (.head.repo.full_name != \$repo)})
-    | sort_by($ISSUE_ORDER)[] | {number, title, sha: .head.sha, ref: .head.ref, body: (.body // \"\"), fork}")" ||
+    | sort_by($ISSUE_ORDER)[] | {number, title, sha: .head.sha, ref: .head.ref, base: .base.sha, body: (.body // \"\"), fork}")" ||
     die "$R: could not list its merge requests"
   [[ -n "$prs" ]] || { log "$R: no open merge request"; return 0; }
   mkdir -p "$DIR/clones"
@@ -151,6 +190,7 @@ pass() {
       false) send_back "$n" "$head" "$iss"; continue ;;
       *) log "#$n: GitHub has not computed its mergeability yet: the next pass"; continue ;;
     esac
+    roadmap_ok "$n" "$head" "$iss" "$(jq -r '.base // empty' <<<"$pr")" || continue
     # A conflict goes back whatever the gate says; a clean merge waits for it.
     gate "$ref" "$head" || { log "#$n: clean and green at ${head:0:7}: held, $GATE_SAYS"; continue; }
     if [[ -n "$DRY" ]]; then log "#$n: would merge ${head:0:7}, unbuilt"; continue; fi

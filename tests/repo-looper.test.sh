@@ -121,8 +121,11 @@ case "$cmd" in
   # Main's head (looper#181): origin's.
   api\ repos/*/branches/main) jq -n --arg s "$(git -C "$FIX/origin.git" rev-parse main)" '{commit: {sha: $s}}' | jq -r "$q" ;;
   # A push's files (looper#213): origin's diff from one sha to another.
+  # Each with its patch, as GitHub's: the file's hunks, no header (looper#273).
   api\ repos/*/compare/*) c="${cmd##*/compare/}"
-    git -C "$FIX/origin.git" diff --name-only --no-renames "${c%...*}" "${c#*...}" | jq -R '{filename: .}' | jq -s '{files: .}' | jq -r "$q" ;;
+    git -C "$FIX/origin.git" diff --name-only --no-renames "${c%...*}" "${c#*...}" | while IFS= read -r f; do
+      jq -n --arg f "$f" --arg p "$(git -C "$FIX/origin.git" diff --no-renames "${c%...*}" "${c#*...}" -- "$f" | sed '1,/^+++ /d')" '{filename: $f, patch: $p}'
+    done | jq -s '{files: .}' | jq -r "$q" ;;
   # The repository's comments (looper#253): every issue's, each with its issue's URL.
   api\ repos/*/issues/comments\?*)
     shopt -s nullglob; files=("$FIX/issues/$(cut -d/ -f3 <<<"${cmd#api }")"-*.json); shopt -u nullglob
@@ -497,8 +500,12 @@ looper() { # [VAR=value...] -- repo-looper args
       -u GIT_CONFIG_PARAMETERS -u LOOPER_MANAGER_POLL -u LOOPER_MANAGER_LINGER -u LOOPER_MANAGER_SAY -u LOOPER_IMAGE -u LOOPER_JOB_IMAGE LOOPER_MODEL_USERS=0 LOOPER_LAND_POLL=1 \
       PATH="$TMP/bin:$PATH" FIX="$FIX" ROOT="$ROOT" LOOPER_LIB="$ROOT/looper-lib.sh" LOOPER_WORK="$FIX/work" LOOPER_RULESET="$TMP/bin/looper-ruleset-stub" \
       LOOPER_RUNS="$FIX/project/looper-runs" CI_PROJECT_DIR="$FIX/project" CI_JOB_URL=https://gl.test/jobs/77 \
-      "${vars[@]+"${vars[@]}"}" "$ROOT/repo-looper" "$@"
+      LOOPER_MANAGERS=1 "${vars[@]+"${vars[@]}"}" "$ROOT/repo-looper" "$@"
 }
+# The managers are retired (looper#273), but LOOPER_MANAGERS=1 keeps them and
+# the merge train whole, and these scenarios test them that way until step 2
+# of looper#273 deletes them; a scenario of the retirement passes LOOPER_MANAGERS=.
+RETIRED=(LOOPER_MANAGERS=)
 run() { # [VAR=value...]: work alpha#4, the manager beside its report (looper#70)
   local p rc=0
   manager_start "$@"
@@ -6511,6 +6518,166 @@ run LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1
 b="$(cat "$FIX/build-4")"
 has "$b" "it is waiting for a build slot: all 1 of this looper VM's (LOOPER_VM_BUILDS) are taken: beta#9 abcdef0"
 has "$b" "it took build slot 1 of 1 after 2s waiting"; has "$b" "verdict: success: the gates docs passed"; has "$b" "rc 0"
+pass
+
+# --- the managers retired (looper#273) -------------------------------------------
+
+# The merger's ROADMAP.md check (looper#273): --roadmap-allowed, from the forge
+# alone (no checkout), as the manager's: at Jody's request, yes; else no and why.
+scenario retired-roadmap-allowed
+at_request 4; issue alpha 5 OPEN approved,bug x; at_request 5; jq '.body = "Fix it."' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
+base="$(origin rev-parse main)"
+git -C "$FIX/seed" checkout -q -b mr && echo "the critical path" > "$FIX/seed/ROADMAP.md" && git -C "$FIX/seed" add -A &&
+  git -C "$FIX/seed" commit -qm roadmap && git -C "$FIX/seed" push -q origin mr
+head="$(origin rev-parse mr)"
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 4 "$base" "$head" 2>&1)" || { echo "$OUT"; fail "#4 refused"; }
+rc=0; OUT="$(looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 5 "$base" "$head" 2>/dev/null)" || rc=$?
+(( rc == 1 )) || fail "#5: exit $rc"; [[ "$OUT" == "#5's text does not say it is at Jody's request" ]] || fail "#5: $OUT"
+rc=0; looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 5 main "$head" >/dev/null 2>&1 || rc=$?
+(( rc == 2 )) || fail "a base that is no commit: exit $rc"
+[[ ! -e "$FIX/work/alpha/checkout" ]] || fail "it made a checkout"
+pass
+
+# --manage, --verdict and --merge, as a job an old CI file still plans: they
+# say so and exit 0, touching nothing.
+scenario retired-modes
+for m in --manage "--verdict $FIX/verdict" "--merge $FIX/verdict"; do
+  # shellcheck disable=SC2086 # the mode and its directory, two words
+  OUT="$(looper "${RETIRED[@]}" -- --repo alpha $m 2>&1)" || { echo "$OUT"; fail "$m exited non-zero"; }
+  has "$OUT" "the managers are retired (looper#273)"; has "$OUT" "${m%% *} does nothing"
+done
+main_unchanged
+[[ ! -e "$FIX/work/alpha/checkout" && ! -e "$FIX/verdict" ]] || fail "a retired mode touched its checkout or verdict"
+pass
+
+# --land outside a looper VM queues nothing: no manager takes it.
+scenario retired-land
+echo 'git commit -q --allow-empty -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --land --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"' >> "$FIX/claude.sh"
+run_alone "${RETIRED[@]}"
+l="$(cat "$FIX/land-4")"
+has "$l" "nothing queued: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this run is on no looper VM."
+has "$l" "rc 1"; lacks "$l" "queued: the manager of"
+! origin cat-file -e looper/alpha-4:.looper/land 2>/dev/null || fail "a land queued: $(origin show looper/alpha-4:.looper/land)"
+lacks "$(labels alpha 4)" "looper:landing"
+main_unchanged
+pass
+
+# A closed issue's HISTORY.md line waits on its branch, no land and no label;
+# the nightly scan commits it with the missing planning files and each recent
+# release's line (an old tag is not the scan's), deletes the branch, and adds
+# nothing the next night.
+scenario retired-history
+templates; : > "$FIX/scan.sh"
+report "Done, closing."; close_it
+run_alone "${RETIRED[@]}"
+[[ "$(origin show looper/alpha-4:.looper/history)" =~ ^-\ [0-9-]{10}\ looper\ issue\ Issue\ 4\ \(#4\)$ ]] || fail "the line: $(origin show looper/alpha-4:.looper/history 2>&1)"
+! origin cat-file -e looper/alpha-4:.looper/land 2>/dev/null || fail "queued with a manager"
+lacks "$(labels alpha 4)" "looper:landing"
+has "$OUT" "#4: HISTORY.md's line is on looper/alpha-4 for the nightly scan (looper#273)"
+main_unchanged
+# An old release (before the retirement, the managers') and a new one.
+GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git -C "$FIX/seed" commit -q --allow-empty -m old --date=2026-01-01T00:00:00Z
+git -C "$FIX/seed" tag v0.9.0 && git -C "$FIX/seed" push -q origin main v0.9.0
+git -C "$FIX/seed" commit -q --allow-empty -m new && git -C "$FIX/seed" tag v1.2.3 && git -C "$FIX/seed" push -q origin main v1.2.3
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+h="$(history)"
+has "$h" "# HISTORY: alpha"; has "$h" "looper issue Issue 4 (#4)"; has "$h" "looper release v1.2.3 ("; lacks "$h" "v0.9.0"
+[[ "$(grep -c '^- ' <<<"$h")" == 2 ]] || fail "HISTORY.md: $h"
+[[ "$(origin show main:STATE.md)" == "$(sed 's/<repo>/alpha/' "$FIX/templates/STATE.md")" ]] || fail "STATE.md: $(origin show main:STATE.md 2>&1)"
+origin cat-file -e main:PROPOSALS.md || fail "no PROPOSALS.md"
+! origin cat-file -e main:ROADMAP.md 2>/dev/null || fail "ROADMAP.md created"
+[[ "$(origin log -1 --format=%s main)" == "HISTORY.md and the planning files: the nightly's (looper#273)" ]] || fail "main: $(origin log --oneline main)"
+! origin rev-parse -q --verify refs/heads/looper/alpha-4 >/dev/null || fail "the branch is left"
+has "$OUT" "#4: its HISTORY.md line is on main: deleted looper/alpha-4"
+m="$(origin rev-parse main)"; rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+[[ "$(origin rev-parse main)" == "$m" ]] || fail "the next night changed main: $(origin log --oneline main)"
+pass
+
+# An open issue's branch (reopened, its next run's) is left alone, its line not taken.
+scenario retired-history-reopened
+templates; : > "$FIX/scan.sh"
+report "Done, closing."; close_it
+run_alone "${RETIRED[@]}"
+issue alpha 4 OPEN approved,bug "Fix it, again."
+b="$(origin rev-parse looper/alpha-4)"
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+lacks "$(history)" "looper issue"; [[ "$(origin rev-parse looper/alpha-4)" == "$b" ]] || fail "the branch moved"
+pass
+
+# Lands queued with a manager before the retirement: a queued HISTORY.md line
+# is the scan's like any other; every issue looper:landing is freed, and one
+# whose branch holds a queued land told once that --land again opens a merge
+# request; its branch kept.
+scenario retired-landing-queued
+templates; : > "$FIX/scan.sh"
+issue alpha 4 OPEN approved,bug,looper:landing "Fix it."; issue alpha 6 CLOSED approved,bug,looper:landing "Done."
+issue alpha 7 OPEN approved,bug,looper:landing "Stale: nothing queued."
+queued_on() { # issue file content [history line]
+  git -C "$FIX/seed" checkout -q -B "q$1" main && mkdir -p "$FIX/seed/.looper" && printf 'id=x-%s\nstate=queued\n' "$1" > "$FIX/seed/.looper/land" &&
+    echo "$3" > "$FIX/seed/$2" && { [[ -z "${4:-}" ]] || echo "$4" > "$FIX/seed/.looper/history"; } &&
+    git -C "$FIX/seed" add -Af && git -C "$FIX/seed" commit -qm "q$1" && git -C "$FIX/seed" push -q origin "q$1:refs/heads/looper/alpha-$1" &&
+    git -C "$FIX/seed" checkout -q main && rm -rf "$FIX/seed/.looper"
+}
+queued_on 4 fix.txt fix; queued_on 6 .looper/x x "- 2026-11-29 looper issue Issue 6 (#6)"
+b4="$(origin rev-parse looper/alpha-4)"
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$(history)" "- 2026-11-29 looper issue Issue 6 (#6)"
+for n in 4 6 7; do [[ "$(labels alpha $n)" == approved,bug ]] || fail "#$n labels $(labels alpha $n)"; done
+has "$(cat "$FIX/comments")" "alpha#4 Its land queued on \`looper/alpha-4\` will not be merged: the managers are retired (looper#273)."
+[[ "$(grep -c 'the managers are retired' "$FIX/comments")" == 1 ]] || fail "told more than #4: $(cat "$FIX/comments")"
+[[ "$(origin rev-parse looper/alpha-4)" == "$b4" ]] || fail "#4's branch moved"
+! origin rev-parse -q --verify refs/heads/looper/alpha-6 >/dev/null || fail "#6's branch is left"
+pass
+
+# The relock is a merge request (looper#273): the commit on main pushed to the
+# bug's looper/mr-alpha-N, its pull request opened, the bug
+# looper:merge-request for the kicker's build status; no land, no manager. The
+# next night leaves the open one to itself.
+scenario retired-relock
+: > "$FIX/scan.sh"
+printf '# Written by `tacplus pin`.\ntacplus: 2.6.1\nbuild_image: %s:2.6.1@%s\n' "$B" "$(dg a)" > "$FIX/seed/tacplus.lock"
+git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
+echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false}]' > "$FIX/releases.json"
+mkdir -p "$FIX/registry/tacplus-dev/tacplus/build"; dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"
+main0="$(origin rev-parse main)"
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+[[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
+[[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
+! origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "a land's branch: $(origin log --oneline looper/alpha-5)"
+sha="$(origin rev-parse refs/heads/looper/mr-alpha-5)"
+[[ "$(origin rev-parse "$sha^")" == "$main0" ]] || fail "the merge request's branch: $(origin log --oneline "$sha")"
+[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == "tacplus.lock" ]] || fail "the relock: $(origin diff --stat main "$sha")"
+pr="$(cat "$FIX/pulls/alpha-101.json")"
+[[ "$(jq -r '.head.ref + " " + .head.sha' <<<"$pr")" == "looper/mr-alpha-5 $sha" ]] || fail "the merge request: $pr"
+has "$(jq -r .title <<<"$pr")" "#5: Pinned images behind their lines: relock"
+b="$(jq -r .body <<<"$pr")"; has "$b" "- tacplus.lock: tacplus 2.6.1 → 2.6.13"; has "$b" "<!-- looper-mr issue=5 -->"; has "$b" "\`looper/gates\`"
+has "$(body alpha 5)" "The looper opens it as this issue's merge request"
+has "$OUT" "maintenance: the merge request #101 of looper/mr-alpha-5 for #5, https://github.com/tacplus-dev/alpha/pull/101"
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$OUT" "maintenance: #5's merge request is open: left to it (looper#273)"
+[[ "$(origin rev-parse refs/heads/looper/mr-alpha-5)" == "$sha" ]] || fail "pushed again"
+[[ ! -e "$FIX/pulls/alpha-102.json" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "opened or filed again"
+pass
+
+# A proposal on a looper VM (looper#273): its --land opens a merge request,
+# as a report's, never a manager's land.
+scenario retired-propose-vm
+templates; pin_seed; vm_stub
+issue alpha 4 OPEN approved,feature "Add a thing."
+platform "- Nothing here"
+cat > "$FIX/propose.sh" <<'EOS'
+gh issue comment 4 --repo tacplus-dev/alpha --body "Design: do it this way."
+echo "- **A thing** (#4)" >> PROPOSALS.md && git add PROPOSALS.md && git commit -qm "PROPOSALS.md: #4" && "$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
+EOS
+m="$(origin rev-parse main)"
+run_alone "${RETIRED[@]}" LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1
+l="$(cat "$FIX/land-4")"
+has "$l" "opened: the merge request #101 of looper/alpha-4"; has "$l" "rc 0"; lacks "$l" "nothing queued"
+[[ "$(labels alpha 4)" == "approved,feature,looper:merge-request,needs-decision" ]] || fail "labels $(labels alpha 4)"
+[[ "$(origin rev-parse main)" == "$m" ]] || fail "main moved"
+has "$(origin show looper/mr-alpha-4:PROPOSALS.md)" "A thing"
 pass
 
 echo "repo-looper: all scenarios pass"

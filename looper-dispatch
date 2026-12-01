@@ -7,11 +7,16 @@
 # tacplus-dev/looper; looper#24): nothing runs on the Mac. Each pass clears
 # looper:in-progress from issues no looper job holds any more, then starts that
 # pipeline when a tacplus-dev repository has a ready issue no report job holds
-# (however many reports it has: no per-repository cap, looper#107), or commits
-# queued to land (an issue labelled looper:landing) and no manager job; the pipeline's
+# (however many reports it has: no per-repository cap, looper#107); the pipeline's
 # plan runs repo-looper in ghcr.io/tacplus-dev/looper, by the digest of main's
 # attested build (looper#115). The nightly scan
-# is its other schedule.
+# is its other schedule. The managers are retired (looper#273): the VM loopers
+# open merge requests (looper#250), the merger merges them (looper#251), so no
+# manager job is planned or kicked, and no report runs here (one outside a
+# looper VM cannot land): a pass starts a ready issue's VM, not the pipeline.
+# LOOPER_MANAGERS=1 keeps the old flow (a report here,
+# commits queued to land, an issue labelled looper:landing, kicking its manager)
+# until step 2 of looper#273 deletes it.
 #
 #   looper-dispatch run                one pass: start the pipeline if a repository needs it
 #   looper-dispatch run --for SECONDS  a pass every LOOPER_INTERVAL seconds (default 180) for
@@ -20,10 +25,11 @@
 #   looper-dispatch status             the looper jobs in GitLab, and what is ready
 #   looper-dispatch ready              each repository's next ready issue, "<repo> <issue>", in the
 #                                      order the plan takes them: priority:high first (looper#31)
-#   looper-dispatch plan               the pipeline's child jobs: a report per ready issue (every
-#                                      one, looper#107), and its manager (with the apps, its verdict
-#                                      and manager jobs, looper#90; on a schedule, a scan per
-#                                      repository), as YAML
+#   looper-dispatch plan               the pipeline's child jobs: on a schedule, a scan per
+#                                      repository; else none (looper#273), or with LOOPER_MANAGERS=1
+#                                      a report per ready issue (every one, looper#107), and its
+#                                      manager (with the apps, its verdict and manager jobs,
+#                                      looper#90), as YAML
 #                                      on stdout (ci/instance.gitlab-ci.yml, ci/tacplus-dev.gitlab-ci.yml)
 #   looper-dispatch uninstall          remove the launchd job earlier versions installed on a Mac
 #
@@ -285,7 +291,9 @@ mr_status() { # repo issue pr url
 # One pass: release the orphans, then start the pipeline for the first
 # repository with a ready issue no report job holds, in the order of ready_all_by_repo (priority:high first,
 # looper#31), and ready read itself (ready_itself: the search lags, looper#175),
-# or with commits queued to land and no manager job (looper#70).
+# or with commits queued to land and no manager job (looper#70); with the
+# managers retired (looper#273, LOOPER_MANAGERS unset), neither: a repository's
+# reports run on its looper VM alone, and a land is its merge request's.
 # Nothing during the looper's hold (looper#157).
 # Projects on their own looper VM (looper#241; tacplus-dev/roadmap
 # decisions/looper-build-vms-2026-11-24.md): LOOPER_VM_REPOS, the repositories
@@ -299,10 +307,14 @@ mr_status() { # repo issue pr url
 # looper-vm-<group> (LOOPER_VM_PROJECT, LOOPER_VM_ZONE) from 0 to 1 as this
 # job's Google identity (looper-token gcp-token), and the plan gives it no
 # report job; the VM works every ready issue itself and sizes its group back
-# to 0 when idle. Its lands are still the manager's, here (decision point 6).
-# A VM the kicker cannot read or start is no reason to stall: the repository's
-# reports are planned here as before, and the log says why.
+# to 0 when idle. Its lands are its merge requests' (looper#250, looper#251):
+# the managers are retired (looper#273), so a VM the kicker cannot read or
+# start leaves its issues waiting for it, the log says why, and a repository on
+# no VM gets no report at all. With LOOPER_MANAGERS=1 (the old flow, until step
+# 2 of looper#273 deletes it) both run their reports here, and the lands are
+# the manager's (decision point 6).
 VM_REPOS="${LOOPER_VM_REPOS:-}"
+managers_on() { [[ "${LOOPER_MANAGERS:-}" == 1 ]]; }
 # The repository's VM group (its looper-vm-<group> name's end), or 1 when it has none.
 vm_group() { # repo
   local e d=""
@@ -381,13 +393,16 @@ pass() {
     if unguarded "$repo"; then log "$repo#$n is not started: $WHY"; continue; fi
     if vm_repo "$repo"; then
       if vm_start "$repo"; then log "$repo#$n is ready: $repo's looper VM is up or started (looper-vm-$(vm_group "$repo")); its VM works it"; continue; fi
+      managers_on || { log "$repo#$n is not started: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM"; continue; }
       log "$repo's looper VM did not start ($WHY): its reports run here instead"
+    elif ! managers_on; then
+      log "$repo#$n is not started: $repo is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)"; continue
     fi
     start_pipeline
     log "started the $PIPELINE pipeline ($repo#$n is ready)"
     return 0
   done <<<"$ready"
-  for repo in $([[ "$landing" == "?" ]] || sort -u <<<"$landing"); do
+  for repo in $([[ "$landing" == "?" ]] || ! managers_on || sort -u <<<"$landing"); do
     grep -qx "$(manager_job "$repo")" <<<"$jobs" && continue
     start_pipeline
     log "started the $PIPELINE pipeline ($repo has commits queued to land and no manager)"
@@ -406,7 +421,10 @@ pass() {
 # an issue whose report is active, every other ready issue (no per-repository
 # cap, looper#107: "loopers are never blocked"; when GitLab cannot be read,
 # every ready issue), each sized by `repo-looper --job-timeout` and one at a time per issue
-# (resource_group looper-<repo>-<issue>); and for each repository with a report
+# (resource_group looper-<repo>-<issue>), none with the managers retired
+# (looper#273) for an issue not on a looper VM or whose VM did not start (it
+# waits for its VM); and, only with LOOPER_MANAGERS=1 (the old flow, until step
+# 2 of looper#273 deletes it), for each repository with a report
 # planned or commits queued to land (looper:landing), its manager,
 # looper-<repo>-manager running repo-looper --manage, the only job that merges
 # to its main (resource_group looper-<repo>-main), unless one is already
@@ -451,14 +469,18 @@ plan() {
       if unguarded "$repo"; then log "$repo#$n is not planned: $WHY" >&2; continue; fi
       if vm_repo "$repo"; then
         if vm_start "$repo"; then log "$repo#$n is not planned: $repo's looper VM works it (looper-vm-$(vm_group "$repo"))" >&2; continue; fi
+        managers_on || { log "$repo#$n is not planned: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM" >&2; continue; }
         log "$repo's looper VM did not start ($WHY): $repo#$n is planned here, its report claiming it (looper#250): the VM may yet start" >&2
+      elif ! managers_on; then
+        log "$repo#$n is not planned: $repo is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" >&2; continue
       fi
       t="$("$HERE/repo-looper" --repo "$repo" --job-timeout "$n")" || t=5h
       [[ "$t" =~ ^[0-9]{1,2}h$ ]] || t=5h
       reports+="$(PLAN_CLAIM="$(! vm_repo "$repo" || echo 1)" plan_job "looper-$repo-$n" "$t" "looper-$repo-$n" --repo "$repo" --issue "$n")"$'\n'; any=1
       [[ "$managed" == *" $repo "* ]] || managed+="$repo "
     done <<<"$ready"
-    landing="$(landing_repos)" || landing=""
+    # Retired (looper#273): no report planned above, and no lands: no manager.
+    if managers_on; then landing="$(landing_repos)" || landing=""; else landing=""; fi
     for repo in $landing; do [[ "$managed" == *" $repo "* ]] || managed+="$repo "; done
     for repo in $managed; do
       if split_manager "$repo"; then

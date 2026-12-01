@@ -23,6 +23,9 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # issue files, null (and exit 1, as gh does) for a missing one;
 # $FIX/rate-limited refuses it.
 mkdir -p "$TMP/bin"
+# The managers' flow (looper#273 retires it; LOOPER_MANAGERS=1 keeps it until
+# step 2 deletes it): every scenario but the retired-* ones at the end.
+export LOOPER_MANAGERS=1
 cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1569,6 +1572,46 @@ pass
 scenario vm-fallback-claims
 PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
 grep -A40 '^looper-alpha-4:' <<<"$PLAN" | grep -q '    LOOPER_CLAIM: "1"' || fail "the fallback report does not claim: $PLAN"
+pass
+
+# The managers retired (looper#273): without LOOPER_MANAGERS=1 the plan gives no
+# repository a manager (nor a verdict and merge pair), and no report runs here:
+# one outside a looper VM cannot land. A VM project's issue whose VM did not
+# start waits for it; a repository on no VM is not planned. The kicker starts no
+# pipeline for either, nor for commits queued to land.
+unset LOOPER_MANAGERS
+scenario retired-plan-vm-up
+echo 1 > "$FIX/vm-alpha"
+issue alpha 6 OPEN "Land it." looper:landing
+issue beta 2 OPEN "Land it." looper:landing
+PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
+! grep -qE '^looper-[a-z]+-(4|manager|verdict):' <<<"$PLAN" || fail "a report or a manager planned with the managers retired: $PLAN"
+grep -q '^looper-none:' <<<"$PLAN" || fail "nothing to plan, and no job says so: $PLAN"
+pass
+scenario retired-plan-vm-down
+PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
+! grep -q '^looper-alpha-4:' <<<"$PLAN" || fail "a report planned here with the managers retired: $PLAN"
+grep -qF "alpha#4 is not planned: alpha's looper VM did not start (" "$FIX/err" && grep -qF "cannot land since the managers are retired (looper#273): the issue waits for its VM" "$FIX/err" ||
+  fail "the log: $(cat "$FIX/err")"
+pass
+scenario retired-plan-no-vm
+plan_jobs
+! grep -q '^looper-alpha-' <<<"$PLAN" || fail "a repository on no VM planned with the managers retired: $PLAN"
+grep -qF "alpha#4 is not planned: alpha is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" "$FIX/err" ||
+  fail "the log: $(cat "$FIX/err")"
+pass
+scenario retired-kick
+dispatch run
+! started || fail "started a pipeline for a repository on no VM: $OUT"
+grep -qF "alpha#4 is not started: alpha is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" <<<"$OUT" || fail "the log: $OUT"
+rm "$FIX/issues/alpha-4.json"; issue beta 2 OPEN "Land it." looper:landing
+dispatch run
+! started || fail "started a pipeline for commits queued to land: $OUT"
+pass
+scenario retired-kick-vm-down
+vm_kick
+! started || fail "started a pipeline for a VM project whose VM did not start: $OUT"
+grep -qF "alpha#4 is not started: alpha's looper VM did not start (" <<<"$OUT" && grep -qF "the issue waits for its VM" <<<"$OUT" || fail "the log: $OUT"
 pass
 
 echo "looper-dispatch: all scenarios pass"

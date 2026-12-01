@@ -26,7 +26,8 @@
 # both quoted when present. CLONE is a clone of the repository holding main to
 # `checked`: the lands' changed paths and their gates.yaml are read there.
 #
-# A land is the manager's verdict on its issue (repo-looper, looper#70): a
+# A land is the manager's verdict on its issue (repo-looper, looper#70; none
+# since the managers were retired, looper#273, which each nothing-filed says): a
 # comment by one of LOOPER_GATEMISS_TRUSTED (logins, comma-separated; default
 # tacplus-manager[bot]) with `<!-- looper-land id=ID rc=0 landed=BEFORE..AFTER
 # set=SET -->` (no set: full) and the set's reasons in its text, its AFTER
@@ -45,6 +46,9 @@
 set -euo pipefail
 
 TRUSTED="${LOOPER_GATEMISS_TRUSTED:-tacplus-manager[bot]}"
+# The managers are retired (looper#273): no verdict of theirs comes, and a
+# merge request's red is the rolling check's to bisect and file (looper#249).
+RETIRED=" (the managers are retired, looper#273: a merge request's culprit is the rolling check's bisect and issue, looper#249)"
 # A commit changing these alone is the looper's own record, no land's (they merge by union).
 OWN_RECORD='^(HISTORY|PROPOSALS)\.md$'
 
@@ -120,11 +124,11 @@ file_record() { # dir repo clone
            [[ -n "$k" ]] || continue; read -r n before after set <<<"$k"
            [[ " $(git -C "$clone" rev-list "$before..$after" | paste -sd' ' -) " == *" $culprit"* ]] && printf '%s\t%s\n' "$k" "$lwhy"
          done <<<"$all" | head -n 1)"
-    [[ -n "$l" ]] || { log "the culprit ${culprit:0:7} is no land of the manager's: nothing filed"; return 0; }
+    [[ -n "$l" ]] || { log "the culprit ${culprit:0:7} is no land of the manager's: nothing filed$RETIRED"; return 0; }
   elif [[ -n "$all" && "$(wc -l <<<"$all")" == 1 && -z "$stray" ]]; then
     l="$all"
   else
-    log "no single culprit of the red at ${checked:0:7} since ${green:0:7} ($(grep -c . <<<"$all" || true) land(s)${stray:+, and commits no land holds:$stray}) and no bisect: nothing filed"
+    log "no single culprit of the red at ${checked:0:7} since ${green:0:7} ($(grep -c . <<<"$all" || true) land(s)${stray:+, and commits no land holds:$stray}) and no bisect: nothing filed$([[ -n "$all" ]] || echo "$RETIRED")"
     return 0
   fi
   IFS=$'\t' read -r k lwhy <<<"$l"; read -r n before after set <<<"$k"

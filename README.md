@@ -410,12 +410,38 @@ tests/looper-trace.test.sh     # a fixture service in Go and in Rust (one causal
 tests/repo-looper.test.sh      # other-repo-half-approved: the prompt's rule 1 files an issue's other-repository half approved, its Parent line naming it, and the issue waits on it; other-repo-half-unapproved: one it waits on filed without approved is approved with it, said on it, one whose Parent line names another issue, or none, is not (#218)
 tests/repo-looper.test.sh      # prompt-trace-rule, scan-trace: the rule in the work prompt, the scan's check on main and its item 5
 tests/repo-looper.test.sh      # scan-blocked-on: STATE.md's Blocked on read against the issues' states, the closed ones the scan's item 6 (#132)
+tests/repo-looper.test.sh      # retired-modes, retired-land, retired-history, retired-history-reopened, retired-relock, retired-propose-vm: the managers retired (LOOPER_MANAGERS unset): --manage, --verdict and --merge exit 0 touching nothing; --land off a VM queues nothing; a closed issue's HISTORY.md line waits on its branch and the nightly scan commits it with the planning files and a recent release's line (not an old one's), deletes the branch, and adds nothing the next night, leaving a reopened issue's; the relock a merge request on looper/mr-alpha-N, left to itself while open; a proposal's --land on a VM a merge request (#273)
+tests/looper-dispatch.test.sh  # retired-plan-vm-up, retired-plan-vm-down, retired-plan-no-vm, retired-kick, retired-kick-vm-down: no manager planned or kicked, no report planned for a repository on no VM or whose VM did not start (#273)
 tests/repo-looper.test.sh      # scan-relock: the pins behind their line's newest patch or their tag's digest moved, one approved bug filed and the relock queued on its branch, which the manager lands; queued already, left; a newer patch, the open bug's next relock; none behind, or the releases unread, nothing filed (#212)
 tests/repo-looper.test.sh      # scan-pin-from: a release Dockerfile's floating FROMs (a builder stage, a global ARG's default, no tag as latest) pinned at their tags' digests where they are written, as one land; a CI image's and a test's Dockerfiles not; a ref of ARGs or of an ARG with no default unread; the next night a pinned ARG's default moved to its tag's digest (#234)
 tests/repo-looper.test.sh      # scan-maintenance: build.lock's CI image at its line's floating tag, and a FROM at a dated tag, moved to the line's newest dated build by digest (its line from the release branch holding its commit), every file naming the old ref with it but markdown; the model's CI tool fixes (a bump, an exception) landed with them as one land on one issue naming the advisories, its other changes left out; at work already, the model told and nothing pushed; a dated pin of no line unread (#226)
 ```
 
 ### Managers and direct reports
+
+**The managers are retired** (looper#273; step 6 of `tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`,
+Jody, 2026-11-30: "yes to both"). A looper VM's report opens a merge request ([The merge request](#the-merge-request)),
+[the merger](#the-merger) merges it and [the rolling check](#the-rolling-check-of-main) checks main, so nothing queues
+with a manager any more, and this section is the old flow, kept whole behind `LOOPER_MANAGERS=1` (the hub's rollback,
+and the tests') until step 2 of looper#273 deletes it with the merge train:
+
+- **The plan and the kicker** start no manager (nor a verdict and manager pair), and run no report in a GitLab job: a
+  repository on no looper VM gets none, and one whose VM did not start waits for it, the log says why (a report there
+  could not land). The nightly scan's pipeline is unchanged.
+- **`--land`** on a looper VM opens the merge request; anywhere else it queues nothing and says so (exit 1). A
+  proposal's run (an unroadmapped feature's design) lands its `PROPOSALS.md` entry the same way, by a merge request.
+- **What only the managers did**, each moved or dropped on purpose: a closed issue's `HISTORY.md` line waits on its
+  branch (`.looper/history`, no land, no `looper:landing`), and the nightly scan commits the day's lines on main, with
+  each new release's (a `vX.Y.Z` tag `HISTORY.md` does not name, made in the last `LOOPER_RELEASE_DAYS`, 7) and the
+  missing planning files ([Planning files](#planning-files)); the scan's relock and maintenance are a merge request on
+  the bug's `looper/mr-NAME-N`, labelled `looper:merge-request` for the kicker's `looper/gates` build; the ROADMAP.md
+  check at merge is the merger's; a stale `looper:landing` needs no clearing, since nothing sets it (the hub sweeps the
+  last ones at the cut-over); the train's regeneration of generated files, its union of `HISTORY.md` and `PROPOSALS.md`
+  and its dropping of a `STATE.md`-only commit go: the merger sends a conflict back to the report. `looper-gatemiss`
+  and the recap say the managers are retired where their output was.
+- **`--manage`, `--verdict` and `--merge`** say they are retired and exit 0, touching nothing, so a job an old CI file
+  still plans ends quietly. The `tacplus-manager` app stays: the scan commits to main with it, `looper-check` signs as
+  it, and it is a ruleset bypass actor.
 
 **One GitLab job per issue, a manager per repository that owns main** (Jody, 2026-11-03, looper#70;
 `tacplus-dev/roadmap:decisions/looper-job-per-issue-2026-11-03.md`). It replaces the parent and its in-job
@@ -935,13 +961,15 @@ Every tacplus-dev repository carries `ROADMAP.md`, `PROPOSALS.md`, `STATE.md` an
 (tacplus-dev/roadmap `decisions/repo-roadmap-files-2026-10-27.md`, templates in its `templates/repo/`;
 looper#13). The loopers keep them:
 
-- **repo-looper, mechanically, by the manager** (#70): as it starts, a missing `STATE.md`, `PROPOSALS.md` or
-  `HISTORY.md` is created on main from its template (`<repo>` filled in), never `ROADMAP.md`. After a
-  report's run, a closed issue gets one line at the end of `HISTORY.md` (its report queues it on its branch),
+- **repo-looper, mechanically, by the nightly scan** (looper#273; the manager's, #70, before the managers were
+  retired): each night a missing `STATE.md`, `PROPOSALS.md` or `HISTORY.md` is created on main from its template
+  (`<repo>` filled in), never `ROADMAP.md`. A closed issue gets one line at the end of `HISTORY.md` (its report
+  leaves it on its branch, `.looper/history`, and the scan deletes the branch once the line is on main),
   `- <YYYY-MM-DD> looper issue <title> (#N, <commit>)` (the run's last commit on main, if it pushed), and
-  each release (a new `vX.Y.Z` tag while the manager runs) one more, `- <YYYY-MM-DD> looper release <vX.Y.Z> (<release link>)`.
-  These are the looper's own commits on main, made in a scratch worktree and made again if the push is
-  rejected.
+  each release (a `vX.Y.Z` tag `HISTORY.md` does not name, made in the last 7 days) one more,
+  `- <YYYY-MM-DD> looper release <vX.Y.Z> (<release link>)`. They are one commit of the scan's on main,
+  `HISTORY.md and the planning files: the nightly's (looper#273)`, made in a scratch worktree and made again if the
+  push is rejected; a line is a day late at most.
 - **The model** (the prompt's rule 6): updates `STATE.md` when its change changes what it states, puts
   follow-ups, debt and ideas in `PROPOSALS.md`, and never edits `ROADMAP.md` (Jody's, changed only by an
   agent at his request) nor `HISTORY.md`.
@@ -950,10 +978,9 @@ looper#13). The loopers keep them:
   still keeps all the work. Commits already on origin (an agent's, at Jody's request) are not the push's.
   A land may change it only at Jody's request (looper#123): its issue carries `approved`, last added by a
   member (write access, not a bot), and its own text, a member's, says it is at Jody's request, as the
-  hub's ROADMAP lines do. The manager checks it when it judges the land, before the gates (and the manager
-  job of a split batch again before it pushes), and lets through to main only those commits; any other
-  ROADMAP.md change gets its verdict once (`The manager refused`, exit 7) and `needs-decision`, and is not
-  tried again.
+  hub's ROADMAP lines do. [The merger](#the-merger) checks it before it merges a merge request that changes
+  ROADMAP.md (looper#273; the manager did, before it was retired) and holds any other, said once a head, its
+  issue `needs-decision`.
 - Hub and agent deploys and agent decisions are appended to `HISTORY.md` by the agent, not the looper.
 
 **The CI check** is the reusable workflow `.github/workflows/planning-files.yml`
@@ -2041,8 +2068,8 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
 
 **On a looper VM a report's `--land` opens a merge request instead of queueing a land** (looper#250;
 `tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`, step 4 of the flow, the panel's items 3, 5, 6 and 13).
-A pinned repository on GitHub; anywhere else, or with `LOOPER_VM_MR=0` in the VM's environment (the hub's switch, say
-until the merger takes merge requests, looper#251), `--land` queues with the manager, as before.
+A pinned repository on GitHub; anywhere else, or with `LOOPER_VM_MR=0` in the VM's environment, `--land` queues nothing
+and says so: the managers are retired (looper#273; with `LOOPER_MANAGERS=1` it queues with the manager, as before).
 
 - **On `main-green`, never main's tip.** Its own commits (those since its branch left main) are rebased onto
   `main-green` (`LOOPER_MAIN_GREEN`), the last main the rolling check found green (looper#249), with `git rebase
@@ -2116,6 +2143,11 @@ label, then oldest:
 - **Conflicting** (green, not mergeable): **sent back** to its issue (the branch `looper/NAME-N` or a VM report's
   `looper/mr-NAME-N`, else a `Closes #N`), once per head, whose next report resolves it: the merger resolves nothing
   (item 4). The issue loses `looper:landing` and `looper:merge-request` and is ready again.
+- **ROADMAP.md** (looper#123, #264, #273): a clean, green merge request that changes it merges only as the managers'
+  lands did, its issue at Jody's request or its change the issue's inherited line alone, which `repo-looper --repo NAME
+  --roadmap-allowed ISSUE BASE HEAD` (`LOOPER_MERGER_ROADMAP`) tells from the forge. Refused, or naming no issue, it is
+  held: said on the merge request and the issue once a head, the issue `needs-decision` for a member. One it cannot
+  tell about waits for the next pass.
 - **The bound** (item 7, D2) is the rolling check's to say (looper#249): before each clean merge the merger asks
   `looper-check gate --repo NAME --branch BRANCH --sha HEAD --dir CLONE` (`LOOPER_MERGER_GATE`), exit 0 open,
   anything else closed, its one line the reason the merger logs. Closed with no `main-green` or no state of the check,
@@ -2150,7 +2182,7 @@ label, then oldest:
 ```sh
 looper-merger pass --repo NAME [--dry-run]   # one pass; --dry-run writes nothing
 looper-vm merger --org tacplus-dev           # the merger's machine: a pass per repository with a merge request, until SIGTERM
-tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head; held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250)
+tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head; held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250); a merge request changing ROADMAP.md merged only as repo-looper --roadmap-allowed says, else held once a head and its issue needs-decision, waiting when it cannot be told, held when it names no issue (#273)
 tests/looper-vm.test.sh                      # merger-*: a pass per repository with a merge request, as the merger's token and settings, a failed pass costing its own turn, SIGTERM at once, no token no pass
 tests/looper-token.test.sh                   # merger: the merger's key and app as settings, its installation looked up, a looper VM refused
 tests/looper-ruleset.test.sh                 # apply-merger: the merger's App a bypass actor once it is not the manager's
