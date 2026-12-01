@@ -501,6 +501,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   OSV-Scanner with otel v1.47.0 (GO-2026-6974) and gosec with gorilla/websocket's untagged fix (GO-2026-6278), versions
   upstream did not test, smoke-scanned (#199), until a release of each requires them; it replaces `build:2.7`'s gh
   (2.103.2: otel/trace v1.44.0, GO-2026-6974; gorilla/websocket v1.5.3, GO-2026-6278) with gh 2.105.0 built here on the same
-  websocket fix (#199) until `build:2.7` carries a fixed gh (tacplus-dev/tacplus#969)
+  websocket fix (#199) until `build:2.7` carries a fixed gh (tacplus-dev/tacplus#969); it replaces `build:2.7`'s buildkitd and
+  buildctl (BuildKit 0.34.2: otel and otel/sdk v1.46.0, GO-2026-6974/6975, reachable; main 8fa049b's image build failed on
+  them) with the same release built here with otel v1.47.0 (#270) until `build:2.7` carries the fix (tacplus-dev/tacplus#1109)
 - **Blocked on:** #15 (the looper image separate from the build image) waits on the build pipeline (#17);
   publishing waits on tacplus-dev/tacplus#223 (Artifact Registry and WIF)
