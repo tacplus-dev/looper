@@ -1972,6 +1972,15 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
   works: as many as there are, with no limit, each with children of its own (the model, its builds, sub-agents). A
   report that ended is not started again for `LOOPER_VM_COOLDOWN` seconds (300). A list or a report that hangs holds
   up nothing. Its records are in the cache's `vm/` (`running`, a log per report).
+- **The forge's API limits** (looper#256, looper#304). The reports' app's installation has one hourly budget for the
+  kicker, the scan, the plan, every report's own calls and the VMs' lists. A list starts at most every
+  `LOOPER_VM_LIST_EVERY` seconds (300). An org's VM (`--org`) lists with **one search** of the org's open approved
+  issues (REST, the search's own limit), their labels and bodies in the cache's `vm/issues.json`, which each
+  repository's `--list` reads (`LOOPER_LIST_ISSUES`) instead of a GraphQL list and a read of each issue; its
+  blockers are still read, and a report reads its issue itself before it works it (the search lags by minutes). A
+  list the forge refuses on a spent limit says so on a line of its own, `the list of ... stopped on the forge's rate
+  limit (graphql 0/5750): no list before <time>, its reset` (GitHub's `rate_limit`, which no limit counts), and no
+  list starts before that reset.
 - **SIGTERM (a spot reclaim gives about 30 s):** the parent signals its whole tree once, each child and every
   descendant by parent pid (a `timeout` or `setsid` child included); each report checkpoints (its branch, within
   `LOOPER_VM_CHECKPOINT_SECONDS`, 15) and comments on its issue that the VM stopped it, the issue staying

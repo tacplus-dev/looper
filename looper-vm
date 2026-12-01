@@ -73,6 +73,15 @@
 # (default 15), it exits 0 and the VM shuts down (the kicker starts it again
 # when the project has work: scale to zero). A list that fails counts as none.
 #
+# The forge's API limits (looper#256, looper#304): the reports' app's
+# installation has one hourly budget for the kicker, the scan, the plan,
+# every report's own calls and the VMs' lists. A list starts at most every
+# LOOPER_VM_LIST_EVERY seconds; an org's is one search of the org's approved
+# issues (REST, the search's own limit), each repository's --list reading its
+# issues there (LOOPER_LIST_ISSUES), not GraphQL; and a list the forge
+# refuses on a spent limit says so on a line of its own and is not tried
+# again before that limit's reset.
+#
 # The cache (point 3), LOOPER_CACHE (default /cache; the cache disk, else any
 # directory: it is only a cache). It must be at the same path on the VM's host
 # (LOOPER_CACHE_HOST, if it is not), since the build containers bind-mount it:
@@ -236,7 +245,7 @@ tree_of() { # pid...
 }
 
 declare -A CHILD=() ENDED=()   # REPO#N -> pid; REPO#N -> when its report ended
-LISTER="" LISTED=0 LISTED_AT=0 IDLE_SINCE="" STOPPING="" STATE="" SLOTS=1
+LISTER="" LISTED=0 LISTED_AT=0 LIST_AFTER=0 IDLE_SINCE="" STOPPING="" STATE="" SLOTS=1
 
 record() { # the running children, for a person or a test to read
   local n
@@ -254,31 +263,64 @@ start_report() { # REPO#N
   log "$k: its report started (pid $!, log $STATE/$r-$n.log)"
 }
 
+# The org's open approved issues (--org's), their repository, number, labels,
+# body and createdAt, a JSON array in $STATE/issues.json: one search (REST,
+# its own limit), not a list and a read of each issue a repository, GraphQL,
+# whose hourly budget the report app's every run shares (looper#304: a list a
+# repository spent it each hour's end). Only public ones, as the kicker's
+# search, unless LOOPER_PRIVATE_REPORTS is 1. The search's error on stderr.
+org_issues() {
+  local vis=(--visibility public)
+  [[ "${LOOPER_PRIVATE_REPORTS:-}" != 1 ]] || vis=()
+  timeout -k 5 60 gh search issues --owner "$ORG" --state open --label "${LOOPER_VM_LABEL:-approved}" --limit 1000 \
+    --json repository,number,labels,body,createdAt "${vis[@]}" < /dev/null > "$STATE/issues.json.new" &&
+    jq -e 'type == "array"' "$STATE/issues.json.new" >/dev/null && mv -f "$STATE/issues.json.new" "$STATE/issues.json"
+}
+
 # The repositories this parent works, one a line: those --repo named, or
-# (--org) the org's with an open approved issue (one search, not a list per
-# repository: an org has dozens), less --except's. Only public ones, as the
-# kicker's search, unless LOOPER_PRIVATE_REPORTS is 1.
+# (--org) those of the org's open approved issues (org_issues', read last),
+# less --except's.
 vm_repos() {
   if [[ -z "$ORG" ]]; then printf '%s\n' "${REPOS[@]}"; return 0; fi
-  local vis=(--visibility public) names
-  [[ "${LOOPER_PRIVATE_REPORTS:-}" != 1 ]] || vis=()
-  names="$(timeout -k 5 60 gh search issues --owner "$ORG" --state open --label "${LOOPER_VM_LABEL:-approved}" --limit 1000 \
-    --json repository --jq '.[].repository.name' "${vis[@]}" < /dev/null)" || return 1
-  local skip=(-e '') x
+  local names skip=(-e '') x
+  names="$(jq -r '.[].repository.name' "$STATE/issues.json")" || return 1
   for x in ${EXCEPT//,/ }; do skip+=(-e "$x"); done
   sort -u <<<"$names" | grep -vxF "${skip[@]}" || true
 }
 
+# The forge's rate limits spent, as "<the last one's reset, epoch> <which>"
+# (graphql 0/5750): GitHub's rate_limit, which no limit counts. Nothing when
+# none is spent, or it cannot be read.
+limit_spent() {
+  timeout -k 5 30 gh api rate_limit --jq '[.resources | to_entries[] | select(.key | IN("core", "graphql", "search")) | select(.value.remaining == 0)]
+    | select(length > 0) | "\(map(.value.reset) | max) \(map("\(.key) \(.value.remaining)/\(.value.limit)") | join(", "))"' < /dev/null 2>/dev/null || true
+}
+
 # The lister, a child: each repository's `repo-looper --list`, its issues as
 # "REPO N" lines. One repository whose list fails costs only its own issues,
-# not the others' (it says so and exits 1).
+# not the others' (it says so and exits 1). One the forge refuses on its rate
+# limit ends the list (the others' would be refused too), and $STATE/list.limit
+# holds the limit's reset and which (limit_spent; empty, unread) for the
+# parent, which lists no more before it (looper#304).
 list_all() {
-  local r rs rc=0 out
-  rs="$(vm_repos)" || { log "the repositories of $ORG could not be read (gh search)" >&2; return 1; }
+  local r rs rc=0 out err="$STATE/list.err" env=()
+  if [[ -n "$ORG" ]]; then
+    if ! org_issues 2> "$err"; then
+      cat "$err" >&2; log "the repositories of $ORG could not be read (gh search)" >&2
+      ! grep -qi 'rate limit' "$err" || limit_spent > "$STATE/list.limit"
+      return 1
+    fi
+    env=(LOOPER_LIST_ISSUES="$STATE/issues.json")
+  fi
+  rs="$(vm_repos)" || { log "the repositories of $ORG could not be read (the search's issues)" >&2; return 1; }
   for r in $rs; do
-    if out="$(timeout -k 5 "$LIST_TIMEOUT" env LOOPER_VM="$SELF" LOOPER_WORK="$CACHE/work" "$REPO_LOOPER" --repo "$r" --list < /dev/null)"; then
+    if out="$(timeout -k 5 "$LIST_TIMEOUT" env LOOPER_VM="$SELF" LOOPER_WORK="$CACHE/work" "${env[@]+"${env[@]}"}" "$REPO_LOOPER" --repo "$r" --list < /dev/null 2> "$err")"; then
+      cat "$err" >&2
       sed -n "s/^\([0-9][0-9]*\)\$/$r \1/p" <<<"$out"
-    else rc=1; log "the list of $r's ready issues failed" >&2; fi
+    else
+      rc=1; cat "$err" >&2; log "the list of $r's ready issues failed" >&2
+      if grep -qi 'rate limit' "$err"; then limit_spent > "$STATE/list.limit"; break; fi
+    fi
   done
   return "$rc"
 }
@@ -296,7 +338,24 @@ reap() {
     rc=0; wait "$LISTER" 2>/dev/null || rc=$?
     mv -f "$STATE/list.new" "$STATE/list"
     (( rc == 0 )) || log "the list of $WHAT failed (exit $rc): only what it named is taken: $(tail -n 2 "$STATE/vm.log" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+    [[ ! -e "$STATE/list.limit" ]] || limited
     LISTER=""; LISTED=1
+  fi
+}
+
+# A list the forge refused on its rate limit (looper#304): said on a line of
+# its own, and no list before the limit's reset (at most an hour off, the
+# limit's window), else LIST_EVERY after it as any.
+limited() {
+  local reset what now; now=$(date +%s)
+  read -r reset what < "$STATE/list.limit" || true
+  rm -f "$STATE/list.limit"
+  if [[ "$reset" =~ ^[0-9]+$ ]] && (( reset > now )); then
+    (( reset <= now + 3600 )) || reset=$(( now + 3600 ))
+    LIST_AFTER=$reset
+    log "the list of $WHAT stopped on the forge's rate limit ($what): no list before $(date -u -d "@$reset" +%FT%TZ), its reset"
+  else
+    log "the list of $WHAT stopped on the forge's rate limit: its reset could not be read; the next list in ${LIST_EVERY}s"
   fi
 }
 
@@ -304,7 +363,8 @@ reap() {
 pass() {
   local r n k now; now=$(date +%s)
   reap
-  if [[ -z "$LISTER" ]] && (( now - LISTED_AT >= LIST_EVERY )); then
+  if [[ -z "$LISTER" ]] && (( now - LISTED_AT >= LIST_EVERY && now >= LIST_AFTER )); then
+    rm -f "$STATE/list.limit"
     list_all > "$STATE/list.new" 2>> "$STATE/vm.log" < /dev/null &
     LISTER=$!; LISTED_AT=$now
   fi
@@ -419,7 +479,7 @@ parent() {
   (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
   trap stop TERM INT
   cache_ready
-  STATE="$CACHE/vm"; mkdir -p "$STATE"; rm -f "$STATE/list" "$STATE/list.new"
+  STATE="$CACHE/vm"; mkdir -p "$STATE"; rm -f "$STATE/list" "$STATE/list.new" "$STATE/list.limit" "$STATE/issues.json"
   vm_credentials
   vm_identity
   log "looper-vm of $WHAT: cache $CACHE, a pass every ${POLL}s, idle exit after $(( IDLE / 60 ))m, $SLOTS local build(s) at once"

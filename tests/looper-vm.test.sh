@@ -35,13 +35,15 @@ mkdir -p "$3"; echo "github.com: {oauth_token: stub}" > "$3/hosts.yml"; echo "to
 EOF
 chmod +x "$TMP/bin/looper-token"
 
-# The stub repo-looper: --list prints $FIX/ready-REPO, else $FIX/ready (or hangs, with $FIX/list-hang);
+# The stub repo-looper: --list prints $FIX/ready-REPO, else $FIX/ready (or hangs, with $FIX/list-hang;
+# or fails on the API's rate limit, with $FIX/limited);
 # --issue N records its start and runs $FIX/issue-N.sh (default: until $FIX/end-N).
 cat > "$TMP/bin/repo-looper" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 case "$3" in
-  --list) echo "list gh=${GH_CONFIG_DIR:-none}" >> "$FIX/calls"; [[ ! -e "$FIX/list-hang" ]] || { sleep 1000 & wait; }
+  --list) echo "list gh=${GH_CONFIG_DIR:-none} issues=${LOOPER_LIST_ISSUES:-none}" >> "$FIX/calls"; [[ ! -e "$FIX/list-hang" ]] || { sleep 1000 & wait; }
+          [[ ! -e "$FIX/limited" ]] || { echo "GraphQL: API rate limit already exceeded for installation ID 179024135." >&2; exit 1; }
           if [[ -f "$FIX/ready-$2" ]]; then cat "$FIX/ready-$2"; else cat "$FIX/ready" 2>/dev/null || true; fi ;;
   --issue)
     n="$4"; echo "start $n $$ repo=$2 vm=${LOOPER_VM:+set} work=$LOOPER_WORK store=$LOOPER_GIT_STORE" >> "$FIX/calls"
@@ -100,7 +102,8 @@ pass
 # --- an org's shared VM (decision point 12) ------------------------------------
 # One parent works several repositories: --org lists the org's repositories
 # with an approved issue (one search, the stub gh's $FIX/org), less --except's,
-# and each one's ready issues; a report runs per REPO#N, with that
+# and each one's ready issues from that search's issues (their labels and
+# bodies, LOOPER_LIST_ISSUES: looper#304); a report runs per REPO#N, with that
 # repository's store. A repository whose list fails costs only its own issues.
 cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -110,21 +113,24 @@ echo "gh $*" >> "$FIX/calls"
 cat "$FIX/org"
 EOF
 chmod +x "$TMP/bin/gh"
+org_issues() { jq -Rn '[inputs | {repository: {name: .}, number: 1, labels: [{name: "approved"}], body: "", createdAt: "2026-11-30T00:00:00Z"}]'; } # names on stdin
 fixture org
-printf 'alpha\nbeta\ngamma\nbeta\n' > "$FIX/org"
+printf 'alpha\nbeta\ngamma\nbeta\n' | org_issues > "$FIX/org"
 echo 3 > "$FIX/ready-beta"; echo 5 > "$FIX/ready-gamma"; echo 9 > "$FIX/ready-alpha"
 ARGS=(--org tacplus-dev --except alpha)
 vm PATH="$TMP/bin:$PATH"
 until_true "beta#3 and gamma#5 started" eval 'grep -q "^start 3 .* repo=beta " "$FIX/calls" && grep -q "^start 5 .* repo=gamma " "$FIX/calls"'
 grep -q '^start 9 ' "$FIX/calls" && fail "alpha, on its own VM, was worked"
 has "$(cat "$FIX/calls")" "repo=beta vm=set work=$FIX/cache/work store=$FIX/cache/git/beta.git"
-has "$(cat "$FIX/calls")" "gh search issues --owner tacplus-dev --state open --label approved"
+has "$(cat "$FIX/calls")" "gh search issues --owner tacplus-dev --state open --label approved --limit 1000 --json repository,number,labels,body,createdAt"
+has "$(cat "$FIX/calls")" "list gh=$FIX/cache/vm/gh issues=$FIX/cache/vm/issues.json"
+cmp -s "$FIX/org" "$FIX/cache/vm/issues.json" || fail "the lists were given: $(cat "$FIX/cache/vm/issues.json")"
 has "$(cat "$FIX/vm.out")" "looper-vm of tacplus-dev (but alpha)"
 grep -q '^beta#3 ' "$FIX/cache/vm/running" && grep -q '^gamma#5 ' "$FIX/cache/vm/running" || fail "running: $(cat "$FIX/cache/vm/running")"
 kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
 pass
 fixture org-search-fails
-touch "$FIX/gh-fails"; printf 'beta\n' > "$FIX/org"; echo 3 > "$FIX/ready-beta"
+touch "$FIX/gh-fails"; echo beta | org_issues > "$FIX/org"; echo 3 > "$FIX/ready-beta"
 ARGS=(--org tacplus-dev)
 vm PATH="$TMP/bin:$PATH" LOOPER_VM_IDLE_MINUTES=0
 rc=0; wait "$VM" || rc=$?; VM=""
@@ -154,6 +160,49 @@ echo 2 >> "$FIX/ready"; sleep 4
 started 2 && fail "2 started before the next list was due"
 (( $(grep -c '^list ' "$FIX/calls") == 1 )) || fail "listed more than once in the interval: $(grep -c '^list ' "$FIX/calls")"
 kill -0 "$VM" 2>/dev/null || fail "the parent stopped"
+kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
+pass
+
+# --- the API's rate limit spent: no list before its reset (looper#304) ----------
+# A list the forge refuses on the installation's rate limit says so on a line
+# of its own, with the limit's reset (GitHub's rate_limit, which no limit
+# counts), and the next list waits for that reset, not LOOPER_VM_LIST_EVERY:
+# listing again each interval and failing (16 lists refused on 2026-11-30)
+# took nothing up and spent what the reports had left.
+cat > "$TMP/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+[[ "$1 $2" == "api rate_limit" ]] || exit 1
+echo "gh $*" >> "$FIX/calls"
+[[ -f "$FIX/rate_limit" ]] || exit 1
+jq -r "$4" "$FIX/rate_limit"
+EOF
+chmod +x "$TMP/bin/gh"
+fixture list-limited
+echo 1 > "$FIX/ready"; touch "$FIX/limited"
+reset=$(( $(date +%s) + 10 ))
+jq -n --argjson r "$reset" '{resources: {core: {limit: 5750, remaining: 4000, reset: ($r + 100)}, graphql: {limit: 5750, remaining: 0, reset: $r},
+  search: {limit: 30, remaining: 30, reset: $r}, integration_manifest: {limit: 5000, remaining: 0, reset: ($r + 500)}}}' > "$FIX/rate_limit"
+vm PATH="$TMP/bin:$PATH"
+until_true "the limit said" grep -q "rate limit" "$FIX/vm.out"
+rm "$FIX/limited"
+has "$(cat "$FIX/vm.out")" "the list of alpha failed (exit 1)"
+grep -qx "\[[0-9TZ:-]*\] the list of alpha stopped on the forge's rate limit (graphql 0/5750): no list before $(date -u -d "@$reset" +%FT%TZ), its reset" "$FIX/vm.out" ||
+  fail "the limit's line: $(cat "$FIX/vm.out")"
+sleep 3
+(( $(grep -c '^list ' "$FIX/calls") == 1 )) || fail "listed again before the reset: $(grep -c '^list ' "$FIX/calls")"
+started 1 && fail "1 started with no list"
+until_true "1 started after the reset" started 1
+(( $(date +%s) >= reset )) || fail "listed before the reset"
+kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
+pass
+# Its reset unread (rate_limit refused): the next list LOOPER_VM_LIST_EVERY after, as any.
+fixture list-limited-unread
+echo 1 > "$FIX/ready"; touch "$FIX/limited"
+vm PATH="$TMP/bin:$PATH"
+until_true "the limit said" grep -q "rate limit" "$FIX/vm.out"
+rm "$FIX/limited"
+has "$(cat "$FIX/vm.out")" "the list of alpha stopped on the forge's rate limit: its reset could not be read; the next list in 0s"
+until_true "1 started" started 1
 kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
 pass
 
@@ -297,7 +346,7 @@ printf '1\n' > "$FIX/ready"
 vm
 until_true "1 started" started 1
 grep -q "^token report $FIX/cache/vm/gh\$" "$FIX/calls" || fail "no report token for the lister: $(cat "$FIX/calls")"
-grep -q "^list gh=$FIX/cache/vm/gh\$" "$FIX/calls" || fail "the lister has no GH_CONFIG_DIR: $(cat "$FIX/calls")"
+grep -q "^list gh=$FIX/cache/vm/gh issues=none$" "$FIX/calls" || fail "the lister has no GH_CONFIG_DIR: $(cat "$FIX/calls")"
 kill_tree "$VM"; wait "$VM" 2>/dev/null || true; VM=""
 pass
 fixture list-identity-refused

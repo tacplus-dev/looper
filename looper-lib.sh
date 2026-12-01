@@ -501,8 +501,12 @@ forge_mr_open() { # repo head title body
 # it or fixes what came back. One GitHub cannot say about keeps its label.
 # Prints "<n> <state>" for each released.
 forge_mr_release() { # repo
-  local r="$1" n s st k url c
-  for n in $(forge_issue_list "$r" open 100 number '.[].number' "$LABEL_MR"); do
+  local r="$1" n s st k url c ns
+  # A looper VM's list (LOOPER_LIST_ISSUES, looper#304) has them from its
+  # search, whose labels lag: each is read itself before it is released.
+  if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then ns="$(listed "$r" "map(select(any(.labels[]; .name == \"$LABEL_MR\"))) | .[].number")" || return 1
+  else ns="$(forge_issue_list "$r" open 100 number '.[].number' "$LABEL_MR")" || return 1; fi
+  for n in $ns; do
     s="$(forge_mr_state "$r" "$(forge_mr_branch "$r" "$n")")" || continue
     read -r st k url c <<<"$s"
     case "$st" in
@@ -511,6 +515,7 @@ forge_mr_release() { # repo
       closed) c="Its merge request [#$k]($url) was closed without merging (sent back: its comments say why): the issue is \`$LABEL_MR\` no more, and its next run fixes what came back and opens it again (looper#250)." ;;
       *) c="It has no merge request from \`$(forge_mr_branch "$r" "$n")\`: the issue is \`$LABEL_MR\` no more, and its next run opens one (looper#250)." ;;
     esac
+    [[ -z "${LOOPER_LIST_ISSUES:-}" ]] || forge_issue_view "$r" "$n" state,labels 'select(.state == "OPEN") | .labels[].name' | grep -qxF "$LABEL_MR" || continue
     forge_issue_edit "$r" "$n" --remove-label "$LABEL_MR" >/dev/null || continue
     forge_issue_comment "$r" "$n" "$c" >/dev/null || true
     echo "$n $st"
@@ -685,12 +690,31 @@ forge_cmd() { # view|close|label|list repo [n] [label] | file repo path | repos
 
 # --- the issues -----------------------------------------------------------------
 
+# A looper VM's list of an org (looper#304) reads the issues of its lister's
+# one search, LOOPER_LIST_ISSUES (the org's open issues with their
+# repository, number, labels, body and createdAt), not the forge's list and
+# each issue's read: those are GraphQL, the app's hourly budget, which a list
+# a repository spent. Its approved issues in repo, the jq filter applied to
+# their array. The search lags an issue by minutes (looper#175): a report
+# reads its issue itself before it works it.
+listed() { # repo jq
+  jq -r --arg r "$1" --arg a "$LABEL_APPROVED" "[.[] | select(.repository.name == \$r and any(.labels[]; .name == \$a))] | $2" "$LOOPER_LIST_ISSUES"
+}
+# One listed issue's field (labels: their names, a line each); fails when it is
+# not listed.
+listed_issue() { # repo n body|labels
+  local f=.body; [[ "$3" != labels ]] || f='.labels[].name'
+  listed "$1" "map(select(.number == $2)) | if length == 0 then error(\"not listed\") else first | $f // \"\" end"
+}
+
 # Open approved issues in one repository that no run holds or parked, in
 # ISSUE_ORDER (by priority, then oldest first), as "number" lines.
 approved_issues() { # repo
-  forge_issue_list "$1" open 200 number,labels,createdAt "
+  local q="
       [.[] | select(all(.labels[].name; . != \"$LABEL_IN_PROGRESS\" and . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_LANDING\" and . != \"$LABEL_MR\"))]
-      | sort_by($ISSUE_ORDER) | .[].number" "$LABEL_APPROVED"
+      | sort_by($ISSUE_ORDER) | .[].number"
+  if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then listed "$1" "$q"; return; fi
+  forge_issue_list "$1" open 200 number,labels,createdAt "$q" "$LABEL_APPROVED"
 }
 
 # The issues an issue waits on: lines `Blocked-by: #N` (same repository),
@@ -746,7 +770,8 @@ issue_state() { # repo n
 # (backoff_over, looper#181). Any forge error along the way means not ready.
 ready() { # repo issue
   local body
-  body="$(forge_issue_view "$1" "$2" body .body)" || return 1
+  if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then body="$(listed_issue "$1" "$2" body)" || return 1
+  else body="$(forge_issue_view "$1" "$2" body .body)" || return 1; fi
   ready_body "$1" "$body" "$2"
 }
 ready_body() { # repo body issue
