@@ -130,7 +130,9 @@
 # LOOPER_VM_IDLE_MINUTES, LOOPER_VM_STOP_GRACE, LOOPER_VM_LIST_TIMEOUT (seconds,
 # default 300), LOOPER_VM_COOLDOWN (seconds, default 300), LOOPER_VM_DOCKER, LOOPER_VM_BUILDS,
 # LOOPER_VM_DIND_IMAGE (a build's dockerd, by digest; empty, none), LOOPER_VM_DIND_WAIT
-# (seconds it is given to answer, default 60),
+# (seconds it is given to answer, default 60), LOOPER_GHCR_MIRROR (the ghcr.io
+# cache, cloud#134: a ghcr.io image a build pulls and runs is pulled through it;
+# unset, from ghcr.io),
 # LOOPER_VM_REPO_LOOPER (default the repo-looper beside this script),
 # LOOPER_VM_LOOPER_BUILD (likewise, looper-build), LOOPER_VM_LOOPER_CHECK (likewise,
 # looper-check), LOOPER_VM_CHECK_RESTART, LOOPER_VM_MERGER (likewise,
@@ -166,6 +168,10 @@ DOCKER="${LOOPER_VM_DOCKER:-docker}"
 # Each local build's own container runtime (looper#267): empty, none.
 DIND="${LOOPER_VM_DIND_IMAGE-docker:29.10.1-dind@sha256:fbbc96e0af32cdc190aff92ba97a1281a115351a723afe21af78879cc55126b0}"
 DIND_WAIT="${LOOPER_VM_DIND_WAIT:-60}"
+# The ghcr.io cache (looper#307, tacplus-dev/cloud#134): an Artifact Registry
+# remote repository of ghcr.io reached over Private Google Access, off the NAT
+# whose data processing the build images' pulls were most of. Empty, none.
+MIRROR="${LOOPER_GHCR_MIRROR:-}"; MIRROR="${MIRROR%/}"
 # The cache's layout: a cache with another stamp is discarded.
 STAMP="looper-vm cache 1"
 
@@ -843,16 +849,53 @@ host_path() { local h="${LOOPER_CACHE_HOST:-$CACHE}"; echo "$h${1#"$CACHE"}"; } 
 SIDECAR=""
 runtime() { # name dir
   mkdir -p "$2/root"
-  "$DOCKER" pull -q "$DIND" >/dev/null 2>&1 {SLOT_FD}>&- || true   # by digest, as the build image
+  pull "$DIND" "its dockerd's image"   # by digest, as the build image
   SIDECAR="$1"
   "$DOCKER" run -d --privileged --name "$1" --label "looper-vm=$REPO" -v "$(host_path "$CACHE"):$CACHE" \
-    "$DIND" dockerd --host="unix://$2/docker.sock" --data-root "$2/root" >/dev/null {SLOT_FD}>&- || return 1
+    "$PULLED" dockerd --host="unix://$2/docker.sock" --data-root "$2/root" >/dev/null {SLOT_FD}>&- || return 1
   local i; for (( i = 0; i < DIND_WAIT; i++ )); do
     "$DOCKER" exec "$1" docker --host "unix://$2/docker.sock" version >/dev/null 2>&1 && return 0
     sleep 1
   done
   "$DOCKER" logs --tail 20 "$1" 2>&1 || true
   return 1
+}
+
+# The ghcr.io cache's credential (cloud#134): the VM's account's token from the
+# metadata server, which this container reaches (on the host's network) and the
+# builds do not (cloud#111), logged in to the cache's host alone in a Docker
+# configuration of this build's own, outside the cache the build container
+# mounts (so never in it), removed with the build. Its directory in CREDS; none
+# (said) when there is no token or the login fails.
+CREDS=""
+mirror_login() {
+  local host="${MIRROR%%/*}" t d
+  t="$(curl -fsS --max-time 20 -H 'Metadata-Flavor: Google' \
+    http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token {SLOT_FD}>&- 2>/dev/null |
+    jq -r '.access_token // empty' 2>/dev/null)" || t=""
+  [[ -n "$t" ]] || { echo "the ghcr.io cache: no token from the metadata server for $host: its images from ghcr.io (through the NAT)"; return 0; }
+  d="$(mktemp -d "${TMPDIR:-/tmp}/looper-vm-docker.XXXXXX")" && chmod 0700 "$d" || return 0
+  if printf '%s' "$t" | DOCKER_CONFIG="$d" "$DOCKER" login -u oauth2accesstoken --password-stdin "https://$host" >/dev/null 2>&1 {SLOT_FD}>&-; then
+    CREDS="$d"
+  else
+    rm -rf "$d"; echo "the ghcr.io cache: $host refused the VM's token: its images from ghcr.io (through the NAT)"
+  fi
+}
+
+# An image, pulled (by digest: a failure here is the run's to say), and the
+# reference to run it as in PULLED: a ghcr.io one through the cache, the same
+# digest, said; ghcr.io's own when the cache does not give it, said.
+PULLED=""
+pull() { # image what
+  PULLED="$1"
+  if [[ -n "$CREDS" && "$1" == ghcr.io/* ]]; then
+    local ref="$MIRROR/${1#ghcr.io/}"
+    if DOCKER_CONFIG="$CREDS" "$DOCKER" pull -q "$ref" >/dev/null 2>&1 {SLOT_FD}>&-; then
+      PULLED="$ref"; echo "$2 through the ghcr.io cache: $ref"; return 0
+    fi
+    echo "the ghcr.io cache did not give $ref: $2 from ghcr.io (through the NAT)"
+  fi
+  "$DOCKER" pull -q "$1" >/dev/null 2>&1 {SLOT_FD}>&- || true
 }
 
 build() {
@@ -873,11 +916,11 @@ build() {
   : > "$logf"
   exec >> "$logf" 2>&1
   cache_dirs
-  local b objects image id rc=0 cargo m=() rt=()
+  local b objects image run id rc=0 cargo m=() rt=()
   b="$(mktemp -d "$CACHE/builds/$REPO-XXXXXX")"; chmod 0755 "$b"
   # The sidecar first: its data root is under the build's directory.
   # shellcheck disable=SC2064
-  trap "slot_ended \$?; [[ -z \"\$SIDECAR\" ]] || \"\$DOCKER\" rm -f -v \"\$SIDECAR\" >/dev/null 2>&1; rm -rf '$b' '$CACHE/vm/slots/wait-$$' '$CACHE/vm/slots/run-$$'" EXIT
+  trap "slot_ended \$?; [[ -z \"\$SIDECAR\" ]] || \"\$DOCKER\" rm -f -v \"\$SIDECAR\" >/dev/null 2>&1; [[ -z \"\$CREDS\" ]] || rm -rf \"\$CREDS\"; rm -rf '$b' '$CACHE/vm/slots/wait-$$' '$CACHE/vm/slots/run-$$'" EXIT
   trap 'echo "verdict: failure: ended before its gates ran: the VM is stopping, or a newer local build of this issue took its place in the queue"; exit 143' TERM
   # Its own checkout of the commit, borrowing the report's objects (and through
   # them the shared store's): the report's own work tree is the model's.
@@ -891,8 +934,9 @@ build() {
   echo "local build of $REPO ${sha:0:7}, the gates ${gates:-full}${base:+ on base ${base:0:7}}, in $image (container $id)"
   take_slot "$REPO${issue:+#$issue} ${sha:0:7}"
   # The slot's lock is this script's alone: what a build leaves running does not hold it.
-  "$DOCKER" pull -q "$image" >/dev/null 2>&1 {SLOT_FD}>&- || true   # by digest: a failure here is the run's to say
-  cargo="$(image_env "$image" CARGO_HOME)" || cargo=""
+  [[ -z "$MIRROR" ]] || mirror_login
+  pull "$image" "its build image"; run="$PULLED"
+  cargo="$(image_env "$run" CARGO_HOME)" || cargo=""
   [[ -n "$cargo" ]] || cargo=/root/.cargo
   m=(-v "$(host_path "$CACHE"):$CACHE"
      -v "$(host_path "$CACHE/deps/cargo/registry"):$cargo/registry" -v "$(host_path "$CACHE/deps/cargo/git"):$cargo/git")
@@ -908,7 +952,7 @@ build() {
     -e BUILD_SRC="$b/src" -e BUILD_OUT="$b/out" \
     -e GOMODCACHE="$CACHE/deps/go/mod" -e GOCACHE="$CACHE/deps/go/build" -e npm_config_cache="$CACHE/deps/npm" \
     -e GRADLE_USER_HOME="$CACHE/deps/gradle" -e SCCACHE_DIR="$CACHE/deps/sccache" -e CCACHE_DIR="$CACHE/deps/ccache" \
-    "$image" bash "$b/looper-build" gates-local < /dev/null {SLOT_FD}>&- || rc=$?
+    "$run" bash "$b/looper-build" gates-local < /dev/null {SLOT_FD}>&- || rc=$?
   local v; v="$(cat "$b/out/build-verdict" 2>/dev/null)" || v=""
   if [[ "$v" == pass && "$rc" == 0 ]]; then echo "verdict: success: the gates ${gates:-full} passed"; exit 0; fi
   echo "verdict: failure: ${v:-the build container exited $rc with no verdict}"

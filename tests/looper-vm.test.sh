@@ -449,7 +449,9 @@ pass
 cat > "$TMP/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in
-  pull) exit 0 ;;
+  pull) echo "$* DOCKER_CONFIG=${DOCKER_CONFIG:-}" >> "$FIX/docker-pulls"; [[ ! -e "$FIX/mirror-down" || "$*" != *docker.pkg.dev* ]] ;;
+  login) echo "$* DOCKER_CONFIG=${DOCKER_CONFIG:-} password=$(cat)" >> "$FIX/docker-logins"
+    [[ -n "${DOCKER_CONFIG:-}" ]] && echo '{"auths":{"stub":{}}}' > "$DOCKER_CONFIG/config.json" ;;
   image) echo "PATH=/usr/bin"; echo "CARGO_HOME=/usr/local/cargo"; exit 0 ;;
   run)
     echo "$*" >> "$FIX/docker-runs"; shift
@@ -559,6 +561,82 @@ rm -f "$FIX/dind-down" "$FIX/docker-runs"
 rb "$FIX/none.log" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/none.log")"
 has "$(cat "$FIX/none.log")" "DOCKER_HOST=none"
 ! grep -q -- '^run -d ' "$FIX/docker-runs" || fail "a dockerd with LOOPER_VM_DIND_IMAGE empty"
+pass
+
+# Through the ghcr.io cache (looper#307, cloud#134): LOOPER_GHCR_MIRROR set,
+# the build image and the build's dockerd, when on ghcr.io, are pulled and run
+# as $LOOPER_GHCR_MIRROR/<the rest>, the same digest, its log saying so; the
+# cache's credential is the VM's token from the metadata server, logged in to
+# the cache's host alone in a Docker configuration of the build's own, outside
+# the cache (never in the build container), removed after. The gates still see
+# the pin as BUILD_IMAGE. A cache that refuses the pull, or no token: ghcr.io's
+# own, said. Unset: nothing changes, no token asked for. An image not on
+# ghcr.io (docker:dind) is not rewritten.
+fixture build-mirror
+mkdir -p "$TMP/mbin"
+cat > "$TMP/mbin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FIX/curls"
+[[ ! -e "$FIX/no-metadata" ]] || exit 22
+echo '{"access_token":"ya29.stub","expires_in":3599,"token_type":"Bearer"}'
+EOF
+chmod +x "$TMP/mbin/curl"
+git init -q -b main "$FIX/clone"
+pin="ghcr.io/tacplus-dev/build:1.0.0@sha256:$(printf 'b%.0s' {1..64})"
+mirror=us-central1-docker.pkg.dev/tacplus-ci/ghcr
+echo "build_image: $pin" > "$FIX/clone/build.lock"
+printf 'full:\n  run: '"'"'echo "BUILD_IMAGE=$BUILD_IMAGE DOCKER_CONFIG=${DOCKER_CONFIG:-none}"'"'"'\n' > "$FIX/clone/gates.yaml"
+git -C "$FIX/clone" add -A; git -C "$FIX/clone" commit -qm c; c="$(git -C "$FIX/clone" rev-parse HEAD)"
+mb() { # log env...
+  local l="$1"; shift
+  rm -f "$FIX/docker-runs" "$FIX/docker-pulls" "$FIX/docker-logins" "$FIX/curls"
+  env FIX="$FIX" PATH="$TMP/mbin:$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" TMPDIR="$FIX/tmp" "$@" \
+    "$ROOT/looper-vm" build --repo alpha --dir "$FIX/clone" --sha "$c" --log "$l"
+}
+mkdir -p "$FIX/tmp"
+mb "$FIX/m.log" LOOPER_GHCR_MIRROR="$mirror/" LOOPER_VM_DIND_IMAGE="ghcr.io/tacplus-dev/dind:1@sha256:$(printf 'd%.0s' {1..64})" ||
+  fail "exited $?: $(cat "$FIX/m.log")"
+l="$(cat "$FIX/m.log")"
+has "$l" "its build image through the ghcr.io cache: $mirror/tacplus-dev/build:1.0.0@sha256:"
+has "$l" "BUILD_IMAGE=$pin DOCKER_CONFIG=none"
+has "$l" "verdict: success: the gates full passed"
+has "$(cat "$FIX/curls")" "-H Metadata-Flavor: Google http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+login="$(cat "$FIX/docker-logins")"
+has "$login" "login -u oauth2accesstoken --password-stdin https://us-central1-docker.pkg.dev DOCKER_CONFIG=$FIX/tmp/"
+has "$login" "password=ya29.stub"
+pulls="$(cat "$FIX/docker-pulls")"
+has "$pulls" "pull -q $mirror/tacplus-dev/build:1.0.0@sha256:"
+has "$pulls" "pull -q $mirror/tacplus-dev/dind:1@sha256:"
+! grep -q 'pull -q ghcr.io/' <<<"$pulls" || fail "pulled from ghcr.io: $pulls"
+grep -q -- "^run --rm .* $mirror/tacplus-dev/build:1.0.0@sha256:b* bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+grep -q -- "^run -d --privileged .* $mirror/tacplus-dev/dind:1@sha256:d* dockerd " "$FIX/docker-runs" || fail "dockerd ran in: $(cat "$FIX/docker-runs")"
+! grep -q 'ya29\|DOCKER_CONFIG' "$FIX/docker-runs" || fail "the credential reached a container: $(cat "$FIX/docker-runs")"
+! grep -rq ya29 "$FIX/cache" || fail "the credential is in the cache"
+[[ -z "$(ls -A "$FIX/tmp")" ]] || fail "the build's Docker configuration left: $(ls "$FIX/tmp")"
+# Docker Hub's docker:dind (the default) is not rewritten: it crosses the NAT still.
+mb "$FIX/hub.log" LOOPER_GHCR_MIRROR="$mirror" || fail "exited $?: $(cat "$FIX/hub.log")"
+has "$(cat "$FIX/docker-pulls")" "pull -q docker:29.10.1-dind@sha256:"
+has "$(cat "$FIX/docker-pulls")" "pull -q $mirror/tacplus-dev/build:1.0.0@sha256:"
+# The cache refuses the pull: ghcr.io's own, said.
+touch "$FIX/mirror-down"
+mb "$FIX/down.log" LOOPER_GHCR_MIRROR="$mirror" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/down.log")"
+has "$(cat "$FIX/down.log")" "the ghcr.io cache did not give $mirror/tacplus-dev/build:1.0.0@sha256:"
+has "$(cat "$FIX/docker-pulls")" "pull -q $pin DOCKER_CONFIG="
+grep -q -- "^run --rm .* $pin bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+rm -f "$FIX/mirror-down"
+# No token from the metadata server: ghcr.io's own, said, no login.
+touch "$FIX/no-metadata"
+mb "$FIX/nometa.log" LOOPER_GHCR_MIRROR="$mirror" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/nometa.log")"
+has "$(cat "$FIX/nometa.log")" "the ghcr.io cache: no token from the metadata server for us-central1-docker.pkg.dev"
+[[ ! -e "$FIX/docker-logins" ]] || fail "logged in with no token: $(cat "$FIX/docker-logins")"
+grep -q -- "^run --rm .* $pin bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+rm -f "$FIX/no-metadata"
+# Unset: as before, no token asked for.
+mb "$FIX/unset.log" || fail "exited $?: $(cat "$FIX/unset.log")"
+[[ ! -e "$FIX/curls" && ! -e "$FIX/docker-logins" ]] || fail "a token asked for with no mirror"
+! grep -q 'ghcr.io cache' "$FIX/unset.log" || fail "unset: $(cat "$FIX/unset.log")"
+has "$(cat "$FIX/docker-pulls")" "pull -q $pin DOCKER_CONFIG="
+grep -q -- "^run --rm .* $pin bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
 pass
 
 # --- build slots (looper#248) --------------------------------------------------------

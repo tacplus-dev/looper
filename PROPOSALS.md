@@ -1560,6 +1560,16 @@ the looper then marks it `promoted` or `declined` here with the date.
   `looper-check` (`NAME.checked`, its clones) goes with it. Since #295 a lost record costs no build (main at
   `main-green` is checked by it), only a clone and a status read per repository; a cache disk of its own, kept across
   replacements, would keep the clones and the dependency caches warm too.
+- **The gates' own ghcr.io and Docker Hub pulls off the NAT** (2026-11-30, #307, tacplus-dev/cloud#134): `looper-vm`
+  now pulls the build image (and a ghcr.io dockerd image) through `LOOPER_GHCR_MIRROR`, but what a gate pulls inside
+  its dockerd sidecar (tacplus's `images` set building `FROM ghcr.io/tacplus-dev/...`) still crosses the NAT, and the
+  sidecar starts empty each build, so it pulls again every time. dockerd's `registry-mirrors` mirrors Docker Hub only,
+  so ghcr.io cannot be rewritten in the sidecar transparently, and the cache's credential is never to be in a build
+  container. Options: the sidecar's data root kept across builds on the cache (its image store, not its containers),
+  or the parent pre-pulling a gate's `FROM` digests through the cache and loading them into the sidecar
+  (`docker save | docker load`). The default sidecar image, Docker Hub's `docker:29.10.1-dind`, is ~104 MiB (arm64,
+  compressed), pulled once a VM through the NAT: a remote repository of Docker Hub in tacplus-ci (a cloud change) would
+  take it off too.
 - **A project VM's list from one search too** (2026-12-01, #304): an org's VM (`--org`) now lists from one search of
   the org's approved issues (`LOOPER_LIST_ISSUES`), but a project's own VM (`looper-vm --repo tacplus`) still runs
   `repo-looper --list` the old way: a GraphQL list of the approved issues, another of the `looper:in-progress` ones
