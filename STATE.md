@@ -341,7 +341,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   alone: a merge request with a trusted login's green `looper/gates` status on its head (the kicker's build's, #285)
   merged at once, unbuilt, as one merge commit at that head, while the rolling check's gate (`looper-check gate`,
   #249) is open, asked for each merge, a gate that cannot be asked closed; a conflicting one sent back to its issue
-  once per head; an optional shadow compile measured, never required. `looper-vm merger --org ORG` is its machine's
+  once per head, a send-back GitHub refuses said and the pass going on (#314: its token asks pull requests write,
+  which a comment on a merge request needs, and does without it from an App that lacks it); an optional shadow compile measured, never required. `looper-vm merger --org ORG` is its machine's
   process (tacplus-dev/cloud#111: no socket, no model): a pass per repository with a merge request, as looper-token's
   `merger` role (its key and app settings, the manager's until tacplus-merger exists), and `looper-ruleset` adds the
   merger's own App as a bypass actor once it has one. Every line that process writes is `[time] merger: ...` (#295,
