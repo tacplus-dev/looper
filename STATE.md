@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by looper (#315).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by looper (#307).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -323,7 +323,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   step 4 of `tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`): its own commits rebased onto
   `main-green` (main's head until #249 makes it), the set their diff calls for built locally (each local build's
   gates with a dockerd of their own, a privileged `docker:dind` sidecar as their `DOCKER_HOST`, #267, so an
-  image-building set such as tacplus's `images` can pass on a VM; unchecked on the VM itself yet), and only on green
+  image-building set such as tacplus's `images` can pass on a VM; unchecked on the VM itself yet; with
+  `LOOPER_GHCR_MIRROR` set, its build image and a ghcr.io dockerd image pulled through the ghcr.io cache off the NAT,
+  the VM's metadata token in a Docker configuration outside the build, #307, tacplus-dev/cloud#134; the gates' own
+  pulls in the sidecar still cross the NAT), and only on green
   `looper/mr-NAME-N` pushed at that commit and its pull request opened with its evidence (commit, base, gate set,
   verdict, the log on the run's checkpoint); red, no verdict or a conflict opens nothing; the issue
   `looper:merge-request` while it is open, freed by the VM's list and the kicker once merged or closed, its next run
