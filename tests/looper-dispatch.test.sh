@@ -112,7 +112,7 @@ if [[ "$cmd" == "attestation verify" ]]; then
   jq -n --arg d "$d" '[{verificationResult: {statement: {subject: [{name: "ghcr.io/tacplus-dev/looper", digest: {sha256: $d}}]}}}]'
   exit 0
 fi
-repo=""; n=""; q="."; label=""; rm=""; add=""; body=""; vis=""
+repo=""; n=""; q="."; label=""; rm=""; add=""; body=""; has_body=""; vis=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo) repo="${2##*/}"; shift 2 ;;
@@ -121,7 +121,7 @@ while [[ $# -gt 0 ]]; do
     --label) label="$2"; shift 2 ;;
     --remove-label) rm="$2"; shift 2 ;;
     --add-label) add="$2"; shift 2 ;;
-    --body) body="$2"; shift 2 ;;
+    --body) body="$2"; has_body=1; shift 2 ;;
     --owner|--state|--limit|--json) shift 2 ;;
     *) n="$1"; shift ;;
   esac
@@ -151,7 +151,10 @@ case "$cmd" in
     jq -s --arg l "${label:-approved}" 'map(select(.state == "OPEN" and any(.labels[]; .name == $l)))' "${files[@]+"${files[@]}"}" < /dev/null | jq -r "$q" ;;
   "issue view") jq -r "$q" "$f" ;;
   "repo list") jq -R '{name: .}' "$FIX/repos" | jq -s . | jq -r "$q" ;;   # $FIX/repos: the org's, one a line
-  "issue edit") t="$(jq --arg l "$rm" --arg a "$add" '.labels |= map(select(.name != $l)) + (if $a == "" then [] else [{name: $a}] end)' "$f")"; printf '%s\n' "$t" > "$f" ;;
+  # --body replaces its body (looper#317: a Blocked-by repointed), each edit's to $FIX/edits.
+  "issue edit") [[ -z "$has_body" ]] || printf '%s#%s\n' "$repo" "$n" >> "$FIX/edits"
+    t="$(jq --arg l "$rm" --arg a "$add" --arg b "$body" --arg hb "$has_body" '.labels |= map(select(.name != $l)) + (if $a == "" then [] else [{name: $a}] end)
+           | if $hb == "" then . else .body = $b end' "$f")"; printf '%s\n' "$t" > "$f" ;;
   "issue comment") printf '%s#%s %s\n' "$repo" "$n" "$body" >> "$FIX/comments" ;;
   *) echo "stub gh: unexpected $cmd" >&2; exit 3 ;;
 esac
@@ -576,6 +579,72 @@ grep -q 'alpha#4: its Blocked-by tacplus-dev/beta#7 was closed without being mer
 dispatch run
 [[ "$(wc -l < "$FIX/comments")" == 1 ]] || fail "commented again: $(cat "$FIX/comments")"
 ! started || fail "started a pipeline: $OUT"
+pass
+
+# The merger's word on a pull request it closed (looper#317): its comment's
+# `<!-- looper-merger: closed; replaced by REF -->`, REF `#M` (of the pull
+# request's repository) or `none`, the newest of the merger's (or a member's)
+# winning; anyone else's is not read. The pass repoints the issue's line that
+# names it (in whatever form) at REF, in the issue's own form, or takes it out
+# for none, and says so on the issue once: no needs-decision for those.
+marker() { # repo n ref [login [association]]: a comment on pull request repo#n
+  local t; t="$(jq --arg r "$3" --arg l "${4:-tacplus-manager[bot]}" --arg s "${5:-NONE}" '.comments += [{body: "The merger closed this.\n\n<!-- looper-merger: closed; replaced by \($r) -->\n",
+    user: {login: $l}, author_association: $s, created_at: "2026-11-30T00:00:00Z"}]' "$FIX/issues/$1-$2.json")"
+  printf '%s\n' "$t" > "$FIX/issues/$1-$2.json"
+}
+scenario blocked-unmerged-pr-replaced
+issue alpha 4 OPEN $'Fix it.\nBlocked-by: tacplus-dev/beta#7\nBlocked-by: #5\nBlocked-by: https://github.com/tacplus-dev/alpha/pull/6 (the backport)\nMore.' approved
+issue alpha 5 CLOSED "Done."
+pr beta 7 CLOSED; marker beta 7 '#8'; marker beta 7 '#9'; marker beta 7 none someone NONE
+pr alpha 6 CLOSED; marker alpha 6 '#10' jody MEMBER
+issue beta 9 OPEN "The redo."
+issue alpha 10 OPEN "The other backport."
+dispatch run
+! started || fail "started a pipeline: $OUT"
+[[ "$(jq -r .body "$FIX/issues/alpha-4.json")" == $'Fix it.\nBlocked-by: tacplus-dev/beta#9\nBlocked-by: #5\nBlocked-by: #10\nMore.' ]] \
+  || fail "body: $(jq -r .body "$FIX/issues/alpha-4.json")"
+[[ "$(labels alpha 4)" == approved ]] || fail "labels: $(labels alpha 4)"
+[[ "$(wc -l < "$FIX/comments")" == 1 ]] || fail "comments: $(cat "$FIX/comments" 2>/dev/null)"
+grep -q '^alpha#4 .*looper#317.*`tacplus-dev/beta#7`, replaced by `tacplus-dev/beta#9`.*`#6`, replaced by `#10`.*now waits on .*`tacplus-dev/beta#9`, `#5`, `#10`' "$FIX/comments" || fail "comment: $(cat "$FIX/comments")"
+grep -q 'alpha#4: its Blocked-by tacplus-dev/beta#7 was closed by the merger, replaced by tacplus-dev/beta#9' <<<"$OUT" || fail "log: $OUT"
+dispatch run
+[[ "$(wc -l < "$FIX/comments")" == 1 ]] || fail "commented again: $(cat "$FIX/comments")"
+[[ "$(wc -l < "$FIX/edits")" == 1 ]] || fail "edited again: $(cat "$FIX/edits")"
+! started || fail "started a pipeline: $OUT"
+issue beta 9 CLOSED "The redo, done."; issue alpha 10 CLOSED "Merged."
+dispatch run
+started || fail "no pipeline started once what replaced its blockers closed: $OUT"
+pass
+
+# `none`: nothing replaces it, so nothing waits on it: its line is taken out,
+# and the issue is ready on the next pass. A pull request with no marker (or
+# one only a stranger wrote) keeps looper#276's needs-decision, for it alone.
+scenario blocked-unmerged-pr-none
+issue alpha 4 OPEN $'Fix it.\nBlocked-by: tacplus-dev/beta#7' approved
+pr beta 7 CLOSED; marker beta 7 '#9'; marker beta 7 none
+dispatch run
+! started || fail "started a pipeline: $OUT"
+[[ "$(jq -r .body "$FIX/issues/alpha-4.json")" == 'Fix it.' ]] || fail "body: $(jq -r .body "$FIX/issues/alpha-4.json")"
+[[ "$(labels alpha 4)" == approved ]] || fail "labels: $(labels alpha 4)"
+grep -q '^alpha#4 .*looper#317.*`tacplus-dev/beta#7`, which nothing replaces.*no `Blocked-by:` line left' "$FIX/comments" || fail "comment: $(cat "$FIX/comments")"
+dispatch run
+started || fail "no pipeline started once its line was taken out: $OUT"
+[[ "$(wc -l < "$FIX/comments")" == 1 ]] || fail "comments: $(cat "$FIX/comments")"
+pass
+
+scenario blocked-unmerged-pr-mixed
+issue alpha 4 OPEN $'Fix it.\nBlocked-by: tacplus-dev/beta#7\nBlocked-by: #6' approved
+pr beta 7 CLOSED; marker beta 7 '#9'
+pr alpha 6 CLOSED; marker alpha 6 none someone CONTRIBUTOR
+issue beta 9 OPEN "The redo."
+dispatch run
+! started || fail "started a pipeline: $OUT"
+[[ "$(jq -r .body "$FIX/issues/alpha-4.json")" == $'Fix it.\nBlocked-by: tacplus-dev/beta#9\nBlocked-by: #6' ]] || fail "body: $(jq -r .body "$FIX/issues/alpha-4.json")"
+[[ "$(labels alpha 4)" == approved,needs-decision ]] || fail "labels: $(labels alpha 4)"
+[[ "$(wc -l < "$FIX/comments")" == 2 ]] || fail "comments: $(cat "$FIX/comments" 2>/dev/null)"
+grep -q '^alpha#4 .*looper#317.*`tacplus-dev/beta#7`, replaced by `tacplus-dev/beta#9`' "$FIX/comments" || fail "comment: $(cat "$FIX/comments")"
+grep -q '^alpha#4 .*Blocked-by:` #6 was closed without being merged (looper#276)' "$FIX/comments" || fail "comment: $(cat "$FIX/comments")"
+! grep -q 'beta#7 was closed without being merged' "$FIX/comments" || fail "needs-decision for a marked one: $(cat "$FIX/comments")"
 pass
 
 # Waiting-on (looper#171): an issue whose last run ended waiting on another

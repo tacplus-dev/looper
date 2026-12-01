@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A release line's merges checked as main's are** (2026-12-01, #317): the merger merges a pull request into
+  `release/X.Y` on its own checks, up to date with the line, so what merges is what its checks built; the line's
+  head is checked only by the nightly `ci.yml` the recap dispatches (#275). A rolling check per supported line
+  (`looper-check` with `--branch release/X.Y`, a `release-green-X.Y` ref, the same bisect and revert) would bound a
+  red line to its merges as main's is, and the branch release (#252) build that ref. Needs a decision: the check
+  machines' cost for 8 tacplus lines, and whether a red line freezes its merges.
+- **The patch cut when a line takes a merge** (2026-12-01, #317): the merger merges backports, but the line's patch
+  tag is still the hub's (the recap's `unreleased/` items, #275). A line whose head is green past its newest tag for a
+  day could be tagged by the merger's identity (the release workflow does the rest), so a fix reaches users without
+  the hub.
 - **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136, whose
   approval it does not inherit): cloud#136's Cloud Run proxy reaches the looper container as `LOOPER_CRATES_MIRROR`.
   `looper-vm build`, the one path behind every report's build, pre-land gate and check-machine build, would probe its

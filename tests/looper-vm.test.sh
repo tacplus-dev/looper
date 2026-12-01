@@ -208,9 +208,9 @@ pass
 
 # --- the merger's machine (looper#251, tacplus-dev/cloud#111) -------------------
 # No model, no container socket: every LOOPER_MERGER_POLL seconds one
-# `looper-merger pass` per repository with an open merge request into main
-# (one GraphQL query of the org's repositories and their open merge requests
-# into main, --except's left out: an installation token's `gh search prs` found
+# `looper-merger pass` per repository with an open pull request (into main or, looper#317, a release line)
+# (one GraphQL query of the org's repositories and their open pull requests,
+# --except's left out: an installation token's `gh search prs` found
 # none on the machine, looper#295), one at a time, as the merger's token, with
 # the machine's settings (it is given none). A pass that fails or hangs costs
 # its own repository's turn; SIGTERM stops it at once (it holds no state).
@@ -242,7 +242,8 @@ until_true "two passes each of beta and gamma" eval '(( $(passes beta) >= 2 && $
 (( $(passes alpha) == 0 )) || fail "alpha, --except'd, was passed"
 c="$(cat "$FIX/calls")"
 has "$c" "gh api graphql --paginate -f org=tacplus-dev"
-has "$c" 'pullRequests(states: OPEN, baseRefName: "main")'
+has "$c" 'pullRequests(states: OPEN)'
+! grep -qF baseRefName <<<"$c" || fail "the merger's list was of main's merge requests alone, not its release lines' (looper#317)"
 (( $(passes delta) == 0 )) || fail "delta, with no merge request, was passed"
 has "$c" "token merger $FIX/cache/vm/gh"
 has "$c" "merger pass --repo gamma gh=$FIX/cache/vm/gh org=tacplus-dev key=tacplus-manager app=5632100 trusted=tacplus-reader[bot] check=tacplus-check[bot] dir=$FIX/cache/merger model=none"
@@ -267,7 +268,7 @@ printf 'alpha 0\nbeta 0\n' > "$FIX/repos"; ARGS=(--org tacplus-dev)
 merger_vm
 until_true "two lists" eval '(( $(grep -c "^gh api graphql" "$FIX/calls") >= 2 ))'
 kill -TERM "$VM"; wait "$VM" || true; VM=""
-has "$(cat "$FIX/vm.out")" "merger: no repository of tacplus-dev has an open merge request into main (of the 2 repositories it read)"
+has "$(cat "$FIX/vm.out")" "merger: no repository of tacplus-dev has an open pull request (of the 2 repositories it read)"
 pass
 
 # A list that fails, or that sees no repository at all (a token that reads

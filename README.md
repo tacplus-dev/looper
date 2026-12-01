@@ -2160,7 +2160,7 @@ tests/looper-dispatch.test.sh  # vm-mr-status (#250, #285): an open merge reques
 step 5 and the panel's items 4, 5 and 7, D1 and D2). A small fixed program, not an agent: it reads and writes the
 forge alone (no checkout, no build), so it runs on a machine that runs no project code, as the identity that may
 write main. `looper-merger pass --repo NAME` takes NAME's open merge requests into main one at a time, by priority
-label, then oldest:
+label, then oldest, and its pull requests into release lines (below):
 
 - **Green** is the commit status `LOOPER_MERGER_CONTEXT` (`looper/gates`, the kicker's build of the merge request,
   looper#285; not `tacplus-dev/build`, which a report's own `--build` sets too) success on the head, set by one of `LOOPER_MERGER_TRUSTED` (required: the
@@ -2185,13 +2185,35 @@ label, then oldest:
   main unchecked or the oldest of them older than its age, or for a head that builds on a merge main reverted. Asked
   again for each merge, so the pass's own count at once; a gate that cannot be asked (no `looper-check`, GitHub
   unreadable) is closed: the merger is live only with the check. Conflicts go back whatever it says.
+- **Release lines** (looper#317: nothing merged a backport; tacplus#390 held 25 issues for three weeks, and the org had
+  291 pull requests open into release branches): the pass takes the open pull requests into `release/X.Y` too, oldest
+  first, at most every `LOOPER_MERGER_RELEASE_EVERY` seconds (1800: about 7 requests each). One is **merged** (a merge
+  commit at its head) when every check of its head is green (at least one), it is clean, it is up to date with its
+  line and its main issue (its branch's `backport/N-`, else `Backport of #N`, else a title's `(#N)`) is closed: the
+  rule for a line is its own checks on exactly the tree that merges, not the rolling check, which builds main alone
+  (a check per line: PROPOSALS.md); the recap dispatches each supported line's CI nightly (looper#275). Behind its line
+  it is brought up to date (the line merged into its branch) and its checks run again. A line takes one at a time:
+  its oldest ready one is merged, brought up to date or running its checks, and the rest into that line wait behind
+  it unread, so no merge lands on a line its checks did not see and no other's checks run again for it. It is **closed**, with its
+  reason and the line `<!-- looper-merger: closed; replaced by REF -->` (REF `#M` or `none`), by which the kicker moves
+  a `Blocked-by:` naming it to REF or drops it, when its line is unsupported (its `vX.Y.0` over twelve months old;
+  none yet is supported), when a newer open one carries the same fix into the same line (a duplicate: replaced by
+  it), when its fix is on the line already (its merge's tree the line's), and when it conflicts or a check failed that
+  another open pull request into the line passes (one that none passes is the line's to mend, the recap's
+  `line-red`, not each fix's: it waits): then sent back to a new issue, `bug` and `approved`, to backport the fix again, which replaces it (one a fix:
+  its other lines' sent back to the same issue, said there, so one report redoes them; on 2026-12-01 tacplus's 59
+  were 27 fixes) (no report waits
+  on a backport, so none is left open). Pending checks, none, an open main issue or none named: it waits.
+  `--dry-run` counts them: how many are wanted (to merge, waiting) and how many it would close, by reason. It closes
+  through the issues endpoint and merges the line with the merges API, so it needs no more than the token's
+  contents and issues write.
 - **The shadow compile** (D1): with `LOOPER_MERGER_SHADOW` (a command, run as `CMD NAME SHA` on each merge commit,
   which asks another machine for the compile), measured into `LOOPER_MERGER_DIR/shadow.tsv` (exit and seconds),
   never required.
 - **Its machine** (tacplus-dev/cloud#111): `merger`, a VM of its own, never spot, with no container socket, runs
   `looper-vm merger --org tacplus-dev`: every `LOOPER_MERGER_POLL` seconds (60) one pass per repository with an open
-  merge request into main, one at a time, until SIGTERM. It finds them with one GraphQL query of the org's
-  repositories and their open merge requests into main, not a search (#295: tacplus-merger's installation token's
+  pull request (into main or a release line, looper#317), one at a time, until SIGTERM. It finds them with one GraphQL
+  query of the org's repositories and their open pull requests, not a search (#295: tacplus-merger's installation token's
   `gh search prs` answered none while there were), and each pass says how many repositories it read; a query that
   fails, or that sees no repository, says so with GitHub's words, never "no repository has a merge request". It holds
   no model token. The machine is given only its cache,
@@ -2216,7 +2238,7 @@ label, then oldest:
 ```sh
 looper-merger pass --repo NAME [--dry-run]   # one pass; --dry-run writes nothing
 looper-vm merger --org tacplus-dev           # the merger's machine: a pass per repository with a merge request, until SIGTERM
-tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head, a refused send-back said and the pass going on to merge the next (#314); held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250); a merge request changing ROADMAP.md merged only as repo-looper --roadmap-allowed says, else held once a head and its issue needs-decision, waiting when it cannot be told, held when it names no issue (#273)
+tests/looper-merger.test.sh                  # a clean green merge request merged unbuilt at its head; only a trusted green; a conflict sent back once per head, a refused send-back said and the pass going on to merge the next (#314); held while the check's gate is closed, asked for each merge, open for the recovery's branch alone, closed when it cannot be asked; priority order, forks, a refused merge, the dry run; the shadow compile measured, a red one merging all the same; a VM report's looper/mr-NAME-N read as its issue, both hold labels taken off (#250); a merge request changing ROADMAP.md merged only as repo-looper --roadmap-allowed says, else held once a head and its issue needs-decision, waiting when it cannot be told, held when it names no issue (#273); release-* (#317): a backport into a supported line merged on its checks, up to date, its main issue closed, never the check's gate; a line with no .0 supported; waiting on pending, none, an open or unnamed main issue, an uncomputed mergeability; brought up to date when behind; closed with its `replaced by` line when retired, over twelve months, on the line already or a duplicate; conflicting or failing a check another passes sent back to a new issue, one none passes the line's; a line one at a time, pending checks holding it; the dry run's counts; the lines every LOOPER_MERGER_RELEASE_EVERY
 tests/looper-vm.test.sh                      # merger-*: a pass per repository with a merge request, as the merger's token and settings, a failed pass costing its own turn, SIGTERM at once, no token no pass
 tests/looper-token.test.sh                   # merger: the merger's key and app as settings, its installation looked up, pull requests write asked and done without from an App that lacks it (#314), a looper VM refused
 tests/looper-ruleset.test.sh                 # apply-merger: the merger's App a bypass actor once it is not the manager's

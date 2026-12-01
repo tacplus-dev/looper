@@ -391,8 +391,9 @@ has "$R" "- \`scan/tacplus\`: tacplus: its nightly scan held the repository 125 
 lacks "$R" "not/a/key"; lacks "$R" nonsense
 has "$(sed -n '/^## Transient/,/^## Once/p' <<<"$R")" "- \`failures/tacplus-dev/looper/timeout\`: gitlab.com/tacplus-dev/looper: 1 job failed with timeout, 1 recovered on retry (once in 7 nights, recovered on retry)."
 has "$(sed -n '/^## Once/,$p' <<<"$R")" "- \`failures/tacplus-dev/build/gate_failure\`:"
-# One screen, with the release lines' three (looper#275), the issues waiting on nothing (looper#276) and the check's lag, its line and its item (looper#295).
-(( $(wc -l < "$TMP/r.md") <= 66 )) || fail "not one screen: $(wc -l < "$TMP/r.md") lines"
+# One screen, with the release lines' three (looper#275), the issues waiting on nothing (looper#276), the check's lag, its line and its item (looper#295)
+# and the top blockers and the pull requests blocking issues (looper#317).
+(( $(wc -l < "$TMP/r.md") <= 68 )) || fail "not one screen: $(wc -l < "$TMP/r.md") lines"
 pass
 
 # A variant of the fixtures (looper#92): a copy of tests/recap/ that SED edits (sed -i's script on
@@ -777,6 +778,43 @@ recap report "$J" "$TMP/classes.json" > "$TMP/bc.md" || fail "report"
 has "$(cat "$TMP/bc.md")" "Open issues with every Blocked-by closed (looper#276; oldest first): [llmproxy#14](https://github.com/tacplus-dev/llmproxy/issues/14) 31.2 days old, its blockers closed 234.96 h (tacplus#503), held: not approved; "
 has "$(cat "$TMP/bc.md")" "[registry#9](https://github.com/tacplus-dev/registry/issues/9) 2.6 days old, its blockers closed 5.48 h (tacplus#501 (pull request, merged)), not held: the kicker should have started it."
 lacks "$(sed -n '/^## Recurring/,$p' "$TMP/bc.md")" "blockers-closed/"
+pass
+
+# The open blockers the open approved issues wait on (looper#317: on 2026-12-01,
+# 225 of 238 not-started approved issues named 234 blockers, two release-branch
+# pull requests held about 50 and nobody saw it), from the same Blocked-by lines
+# and blockers' states: the most waited on first (then the oldest), each with
+# its kind, title, age and waiters; a waiter not approved is none, another org's
+# blocker beside one of the org's leaves the org's counted. Every open pull
+# request among them over a day old, all of them, with its base branch: an item
+# each, the hub's (no advice).
+NAME=blockers-top
+J="$TMP/recap.json"
+q() { jq -r "$1" "$J"; }
+[[ "$(q '.blockers_open | "\(.issues) \(.blockers)"')" == "5 3" ]] || fail "counts: $(jq -c .blockers_open "$J")"
+[[ "$(q '[.blockers_open.top[] | "\(.ref) \(.kind) \(.age_days) \(.waiters) \(.waiting | join("+"))"] | join(", ")')" == \
+   "tacplus#506 issue 18.1 3 alpha#40+gamma#42+kernel#33, tacplus#504 pull request 13 3 kernel#32+alpha#40+gamma#41, tacplus#507 pull request 0.5 1 gamma#42" ]] ||
+  fail "top: $(jq -c .blockers_open.top "$J")"
+[[ "$(q '.blockers_open.top[0] | "\(.title) \(.state) \(.created) \(.url)"')" == "Split the accounting writer open 2026-10-15T00:00:00Z https://github.com/tacplus-dev/tacplus/issues/506" ]] ||
+  fail "top's first: $(jq -c '.blockers_open.top[0]' "$J")"
+[[ "$(q '[.blockers_open.pulls[] | "\(.ref) \(.base) \(.age_days) \(.waiters)"] | join(", ")')" == "tacplus#504 release/2.6 13 3" ]] ||
+  fail "pulls: $(jq -c .blockers_open.pulls "$J")"
+has "$(q '.items[] | select(.key == "blocker-pr/tacplus/504") | "\(.count) \(.over) \(.summary) \(.evidence[0])"')" \
+  "3 true tacplus#504: a pull request against release/2.6, open 13 days, blocks 3 approved issues (kernel#32, alpha#40, gamma#41): Backport the PAM fix to 2.6 https://github.com/tacplus-dev/tacplus/pull/504"
+lacks "$(q '.items[].key')" "blocker-pr/tacplus/507"
+lacks "$(grep '^gh api' "$TMP/calls")" "pulls/507"
+recap report "$J" "$TMP/classes.json" > "$TMP/bt.md" || fail "report"
+has "$(cat "$TMP/bt.md")" "Top blockers (looper#317; 5 approved issues wait on 3 open blockers; by their waiters): [tacplus#506](https://github.com/tacplus-dev/tacplus/issues/506) issue, 18.1 days old, 3 waiting (alpha#40, gamma#42, kernel#33): Split the accounting writer; [tacplus#504](https://github.com/tacplus-dev/tacplus/pull/504) pull request, 13 days old, 3 waiting (kernel#32, alpha#40, gamma#41): Backport the PAM fix to 2.6; "
+has "$(cat "$TMP/bt.md")" "Pull requests blocking issues, open over 1 day (looper#317; all of them): [tacplus#504](https://github.com/tacplus-dev/tacplus/pull/504) against release/2.6, 13 days old, 3 waiting (kernel#32, alpha#40, gamma#41): Backport the PAM fix to 2.6."
+lacks "$(sed -n '/^## Recurring/,$p' "$TMP/bt.md")" "blocker-pr/"
+# The top so many (LOOPER_RECAP_TOP_BLOCKERS), the pull requests all over LOOPER_RECAP_PR_BLOCKER_DAYS.
+LOOPER_RECAP_TOP_BLOCKERS=1 LOOPER_RECAP_PR_BLOCKER_DAYS=0.4 recap collect --until "$UNTIL" > "$TMP/bt.json" 2>/dev/null || fail "collect"
+[[ "$(jq -r '[.blockers_open.top[].ref] | join(" ")' "$TMP/bt.json") / $(jq -r '[.blockers_open.pulls[] | "\(.ref) \(.base)"] | join(", ")' "$TMP/bt.json")" == \
+   "tacplus#506 / tacplus#504 release/2.6, tacplus#507 main" ]] || fail "thresholds: $(jq -c .blockers_open "$TMP/bt.json")"
+has "$(jq -r '.items[].key' "$TMP/bt.json")" "blocker-pr/tacplus/507"
+recap report "$TMP/bt.json" "$TMP/classes.json" > "$TMP/bt.md" || fail "report"
+has "$(cat "$TMP/bt.md")" "by their waiters): [tacplus#506](https://github.com/tacplus-dev/tacplus/issues/506) issue, 18.1 days old, 3 waiting (alpha#40, gamma#42, kernel#33): Split the accounting writer."
+has "$(cat "$TMP/bt.md")" "Pull requests blocking issues, open over 0.4 days (looper#317; all of them): "
 pass
 
 # The rolling check's lag (looper#295: the org's check, one build slot, hours

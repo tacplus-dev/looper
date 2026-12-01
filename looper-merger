@@ -13,7 +13,8 @@
 #                     one pass over NAME's open merge requests into main, one at
 #                     a time, by priority label (priority:high, unlabelled,
 #                     priority:low), then oldest; --dry-run says what it would
-#                     do and writes nothing. Exit 0 when the pass ran (whatever
+#                     do and writes nothing; its pull requests into release/X.Y
+#                     too (looper#317), below. Exit 0 when the pass ran (whatever
 #                     it merged or held), 2 when it could not read what it needs
 #
 # A merge request (a GitHub pull request into main, from a branch of the same
@@ -52,6 +53,46 @@
 # A merged one gets "The merger merged" on its issue, and its looper:landing
 # and looper:merge-request removed, so the issue's next run reports and closes it.
 #
+# A pull request into a release line, release/X.Y (looper#317: nothing merged
+# them, and tacplus#390 held 25 issues three weeks), from a branch of the same
+# repository, oldest first, is one of:
+#   closed     with its reason, a comment carrying the line
+#              `<!-- looper-merger: closed; replaced by REF -->` (REF `#M`, or
+#              `none`), by which the kicker moves a `Blocked-by:` naming it to
+#              REF or drops it: its line unsupported (retired by Jody, under
+#              main's release-lines.yaml `retired:`, or its vX.Y.0 over twelve
+#              months old, tacplus docs/VERSIONING.md; a line with no .0 is not
+#              released yet, so supported), a duplicate (a newer open one for
+#              the same fix, its main issue, into the same line: replaced by
+#              it), its fix on the line already (its merge's tree the line's),
+#              or sent back: conflicting, or a check of its head failed that
+#              another open one into the line passes (one none passes is the
+#              line's to mend, the recap's line-red: it waits), a new issue
+#              (`bug`, `approved`) filed to backport the fix again, which
+#              replaces it, one a fix (its other lines' told there). The merger resolves nothing, and a backport has no
+#              report waiting on it: never left open.
+#   waiting    its checks pending, none at all, its mergeability not computed,
+#              or its main issue (its branch's backport/N-, looper/NAME-N-backport-,
+#              else its body's "Backport of #N", else its title's "(#N)") open
+#              or named nowhere: the fix is not on main yet.
+#   behind     green, clean, its main issue closed, and its line has moved since
+#              its head: brought up to date (its line merged into its branch,
+#              as GitHub's update-branch, no conflict by now), so its checks run
+#              on what would merge; the next pass. A line takes one at a time:
+#              the rest into it wait behind its oldest ready one (merged, being
+#              brought up to date, or its checks running) unread.
+#   merged     green (every check run of its head success, neutral or skipped,
+#              every status success, and at least one), clean, up to date, its
+#              main issue closed: a merge commit at that head. The rule for a
+#              line (looper#317): its gates are its pull request's own checks,
+#              on exactly the tree that merges (up to date), not main's rolling
+#              check, which builds main alone; the recap dispatches each
+#              supported line's CI nightly and files a red line (looper#275).
+# --dry-run counts them too: how many are wanted (merging or waiting) and how
+# many it would close, and why. A pass takes the lines at most every
+# LOOPER_MERGER_RELEASE_EVERY seconds (default 1800; a dry run always): about 7
+# requests a pull request, and tacplus had 239 open into its lines.
+#
 # The bound (panel item 7, D2): clean merges are unbuilt only while the
 # rolling check (looper#249) is behind them, and it is the check's to say:
 # before each clean merge the merger asks its gate, LOOPER_MERGER_GATE (default
@@ -80,7 +121,7 @@
 # pass, a reader's for --dry-run), LOOPER_ORG, LOOPER_MERGER_TRUSTED,
 # LOOPER_MERGER_CONTEXT, LOOPER_MERGER_GATE, LOOPER_MERGER_GATE_TIMEOUT
 # (seconds, default 300), LOOPER_MERGER_SHADOW, LOOPER_MERGER_SHADOW_TIMEOUT,
-# LOOPER_MERGER_DIR, LOOPER_MERGER_ROADMAP; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
+# LOOPER_MERGER_DIR, LOOPER_MERGER_RELEASE_EVERY, LOOPER_MERGER_ROADMAP; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
 # whose statuses alone it reads; LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,6 +134,7 @@ GATE_TIMEOUT="${LOOPER_MERGER_GATE_TIMEOUT:-300}"
 SHADOW="${LOOPER_MERGER_SHADOW:-}"
 SHADOW_TIMEOUT="${LOOPER_MERGER_SHADOW_TIMEOUT:-600}"
 DIR="${LOOPER_MERGER_DIR:-$HOME/looper-merger}"
+RELEASE_EVERY="${LOOPER_MERGER_RELEASE_EVERY:-1800}"
 read -ra ROADMAP <<<"${LOOPER_MERGER_ROADMAP:-$HERE/repo-looper}"
 
 usage() { sed -n '/^#   looper-merger pass/,/^#$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -175,12 +217,23 @@ $mark" || log "#$pr: could not comment"
 }
 
 pass() {
-  local prs pr head ref body n iss mergeable st sha merged=()
+  local all
   log "$R: a merger's pass${DRY:+ (dry run)}"
-  prs="$(gh api "repos/$R/pulls?state=open&base=main&per_page=100" | jq -c --arg repo "$R" "
-    map(select(.draft | not) | . + {createdAt: .created_at, fork: (.head.repo.full_name != \$repo)})
-    | sort_by($ISSUE_ORDER)[] | {number, title, sha: .head.sha, ref: .head.ref, base: .base.sha, body: (.body // \"\"), fork}")" ||
+  all="$(gh api --paginate "repos/$R/pulls?state=open&per_page=100" | jq -cs --arg repo "$R" "add // []
+    | map(select(.draft | not) | . + {createdAt: .created_at, fork: (.head.repo.full_name != \$repo)})
+    | sort_by($ISSUE_ORDER)[] | {number, title, sha: .head.sha, ref: .head.ref, base: .base.ref, baseSha: .base.sha, body: (.body // \"\"), fork, createdAt}")" ||
     die "$R: could not list its merge requests"
+  main_pass "$(jq -c 'select(.base == "main")' <<<"$all")"
+  # A line's pass reads about 7 requests a pull request (tacplus had 239): every RELEASE_EVERY, not every pass.
+  local at="$DIR/release-$REPO.at"
+  if [[ -z "$DRY" && -f "$at" ]] && (( $(date +%s) - $(stat -c %Y "$at") < RELEASE_EVERY )); then return 0; fi
+  release_pass "$(jq -c 'select(.base | test("^release/[0-9]+[.][0-9]+$"))' <<<"$all")"
+  [[ -n "$DRY" ]] || { mkdir -p "$DIR"; touch "$at"; }
+}
+
+# One pass over the merge requests into main (json lines), in ISSUE_ORDER.
+main_pass() { # prs
+  local prs="$1" pr head ref body n iss mergeable st sha merged=()
   [[ -n "$prs" ]] || { log "$R: no open merge request"; return 0; }
   mkdir -p "$DIR/clones"
   while IFS= read -r pr; do
@@ -195,7 +248,7 @@ pass() {
       false) send_back "$n" "$head" "$iss"; continue ;;
       *) log "#$n: GitHub has not computed its mergeability yet: the next pass"; continue ;;
     esac
-    roadmap_ok "$n" "$head" "$iss" "$(jq -r '.base // empty' <<<"$pr")" || continue
+    roadmap_ok "$n" "$head" "$iss" "$(jq -r '.baseSha // empty' <<<"$pr")" || continue
     # A conflict goes back whatever the gate says; a clean merge waits for it.
     gate "$ref" "$head" || { log "#$n: clean and green at ${head:0:7}: held, $GATE_SAYS"; continue; }
     if [[ -n "$DRY" ]]; then log "#$n: would merge ${head:0:7}, unbuilt"; continue; fi
@@ -209,6 +262,188 @@ pass() {
     forge_issue_edit "$REPO" "$iss" --remove-label "$LABEL_LANDING" --remove-label "$LABEL_MR" || log "#$iss: could not remove $LABEL_LANDING, $LABEL_MR"
   done <<<"$prs"
   [[ -z "$SHADOW" ]] || shadow "${merged[@]}"
+}
+
+# --- release lines (looper#317) ------------------------------------------------
+
+# The checks of a head, three lines: green (every check run success, neutral or
+# skipped, and every status success; at least one of either), red (one
+# failed), none, or pending; then the names of those that failed, and of those
+# that passed, each "|"-separated.
+checks_of() { # sha
+  local runs st
+  runs="$(gh api --paginate "repos/$R/commits/$1/check-runs?per_page=100" | jq -cs 'map(.check_runs[]?)')" || return 1
+  st="$(gh api "repos/$R/commits/$1/status")" || return 1
+  jq -rn --argjson runs "$runs" --argjson st "$st" '
+    ($st.statuses // []) as $s
+    | [($runs[] | select(.status == "completed" and (.conclusion | IN("success", "neutral", "skipped") | not)) | .name),
+       ($s[] | select(.state | IN("failure", "error")) | .context)] as $red
+    | [($runs[] | select(.status == "completed" and .conclusion == "success") | .name),
+       ($s[] | select(.state == "success") | .context)] as $ok
+    | (if ($runs | length) + ($s | length) == 0 then "none"
+       elif ($red | length) > 0 then "red"
+       elif all($runs[]; .status == "completed") and all($s[]; .state == "success") then "green"
+       else "pending" end), ($red | join("|")), ($ok | join("|"))'
+}
+
+# A backport's main issue: its branch's (backport/N-, looper/NAME-N-backport-),
+# else its body's "Backport of #N", else its title's "(#N)" (looper-recap's, looper#275).
+main_issue_of() { # pr-json
+  local ref body title
+  ref="$(jq -r .ref <<<"$1")"; body="$(jq -r .body <<<"$1")"; title="$(jq -r .title <<<"$1")"
+  if [[ "$ref" =~ ^backport/([0-9]+)- || "$ref" =~ ^looper/[A-Za-z0-9_.-]+-([0-9]+)-backport- ]]; then echo "${BASH_REMATCH[1]}"; return; fi
+  if [[ "$body" =~ Backport\ of\ (the\ )?\#([0-9]+) ]]; then echo "${BASH_REMATCH[2]}"; return; fi
+  if [[ "$title" =~ \(\#([0-9]+)\)[[:space:]]*$ ]]; then echo "${BASH_REMATCH[1]}"; fi
+}
+
+# Whether release/X.Y is supported: not retired by main's release-lines.yaml,
+# and its vX.Y.0 under twelve months old, or none yet (not released);
+# LINE_SAYS why not. Read once a pass.
+declare -A SUPPORTED=()
+RETIRED=""
+supported() { # line
+  local l="$1" v d why
+  if [[ -z "${SUPPORTED[$l]+x}" ]]; then
+    v="v${l#release/}.0"; SUPPORTED[$l]=""
+    # A line Jody retired before its year: main's release-lines.yaml, `retired:` (tacplus docs/VERSIONING.md, looper#292).
+    [[ -n "$RETIRED" ]] || RETIRED="$(gh api "repos/$R/contents/release-lines.yaml" -H 'Accept: application/vnd.github.raw' 2>/dev/null |
+      awk '/^[^ #]/ { on = ($0 ~ /^retired:/) } on && /^  release\/[0-9]+\.[0-9]+:/ { k = $1; sub(/:$/, "", k); $1 = ""; sub(/^ +"?/, ""); sub(/"$/, ""); print k " " $0 }')" || true
+    RETIRED="${RETIRED:- }"
+    why="$(awk -v l="$l" '$1 == l { $1 = ""; sub(/^ /, ""); print; exit }' <<<"$RETIRED")"
+    if [[ -n "$why" ]] || grep -q "^$l\$" <<<"$RETIRED"; then
+      SUPPORTED[$l]="$l is retired (main's release-lines.yaml: $why)"
+    elif d="$(gh api "repos/$R/commits/$v" --jq '.commit.committer.date' 2>/dev/null)" && [[ -n "$d" ]]; then
+      (( $(date +%s) - $(date -u -d "$d" +%s) < 365 * 86400 )) ||
+        SUPPORTED[$l]="$l is not supported: $v is of ${d%%T*}, over twelve months ago (tacplus docs/VERSIONING.md)"
+    fi
+  fi
+  LINE_SAYS="${SUPPORTED[$l]}"; [[ -z "$LINE_SAYS" ]]
+}
+
+# Closes a release line's pull request with its reason and what replaces it
+# (#M or none), the line the kicker reads for the issues blocked on it.
+close_pr() { # pr why replaced-by
+  forge_issue_comment "$REPO" "$1" "The merger closed this pull request: $2 (looper#317).
+<!-- looper-merger: closed; replaced by $3 -->" || { log "#$1: could not comment its closing: the next pass"; return 1; }
+  # The issues endpoint: the merger's token holds issues write, not pull requests (README, The merger).
+  gh api -X PATCH "repos/$R/issues/$1" -f state=closed >/dev/null || { log "#$1: GitHub refused to close it: the next pass"; return 1; }
+}
+
+# Closes one, or says it would: COUNTER counted either way.
+close_line_pr() { # pr line why replaced-by counter
+  printf -v "$5" '%d' $(( ${!5} + 1 ))
+  if [[ -n "$DRY" ]]; then log "#$1 ($2): would close: $3"; return; fi
+  close_pr "$1" "$3" "$4" && log "#$1 ($2): closed: $3"
+}
+
+# Sends a release line's pull request back: a new issue (bug, approved) to
+# backport its fix again, which replaces it; one a fix and pass (its other
+# lines' go back to the same issue, said there), so one report redoes a fix.
+declare -A REDONE=()
+redo() { # pr line main-issue why title-tail
+  local pr="$1" line="$2" n="$3" m
+  if [[ -n "$DRY" ]]; then close_line_pr "$pr" "$line" "$4; sent back to a new issue" - CLOSE_BACK; return; fi
+  if [[ "$n" != "?" && -n "${REDONE[$n]:-}" ]]; then
+    m="${REDONE[$n]}"
+    forge_issue_comment "$REPO" "$m" "The merger sent back #$pr, the backport of #$n to \`$line\`, too: $4. Backport #$n to \`$line\` again with the rest (looper#317)." ||
+      { log "#$pr ($line): $4; #$m could not be told: the next pass"; return; }
+  else
+    m="$(forge_issue_create "$REPO" "Backport #$n again: #$pr into $line $5" "The merger closed #$pr, the backport of #$n to \`$line\`: $4, and the merger resolves nothing (looper#251, looper#317).
+
+Backport the fix of #$n again to \`$line\` and to each line a comment below adds: from each line's head, resolving against it, on its gates, as one pull request against each line whose description says \`Backport of #$n to <the line>\` and names the patch tag to cut on it once it merges (first close any other open one for #$n into that line). The merger merges each once its checks are green and it is clean and up to date with its line. The issues that were blocked on the closed pull requests wait on this issue now. End the run with a \`Blocked-by: #<pull request>\` for each new pull request; the run after their merge closes this issue." "$LABEL_BUG" "$LABEL_APPROVED")" ||
+      { log "#$pr ($line): $4; no issue could be filed to send it back: the next pass"; return; }
+    [[ "$n" == "?" ]] || REDONE[$n]="$m"
+  fi
+  close_line_pr "$pr" "$line" "$4; sent back to #$m" "#$m" CLOSE_BACK
+}
+
+# One pass over the pull requests into release lines (json lines), oldest first.
+# A line takes one at a time (looper#317): its oldest ready one is merged, or
+# brought up to date, or its checks are running, and the rest into that line
+# wait behind it unread, so each merge is checked on the line it lands on
+# without running every other's checks again. A dry run reads every one.
+release_pass() { # prs
+  local prs pr n head line iss key st info base tm tb behind sha merge=0 wait=0 total=0 red c mine
+  local -A newest=() tree=() issue=() passed=() tip=() busy=()
+  local reds=()
+  REDONE=()
+  CLOSE_UNSUP=0 CLOSE_ON=0 CLOSE_DUP=0 CLOSE_BACK=0
+  prs="$(jq -sc 'sort_by(.createdAt, .number)[]' <<<"$1")"
+  [[ -n "$prs" ]] || return 0
+  # The newest open one for each fix and line: an older one is its duplicate.
+  while IFS= read -r pr; do
+    iss="$(main_issue_of "$pr")"; [[ -n "$iss" ]] || continue
+    newest["$(jq -r .base <<<"$pr") $iss"]="$(jq -r .number <<<"$pr")"
+  done <<<"$prs"
+  while IFS= read -r pr; do
+    n="$(jq -r .number <<<"$pr")"; head="$(jq -r .sha <<<"$pr")"; line="$(jq -r .base <<<"$pr")"
+    iss="$(main_issue_of "$pr")"; key="$line $iss"; total=$((total + 1))
+    [[ "$(jq -r .fork <<<"$pr")" == false ]] || { log "#$n ($line): from a fork: never merged"; wait=$((wait + 1)); continue; }
+    supported "$line" || { close_line_pr "$n" "$line" "$LINE_SAYS" none CLOSE_UNSUP; continue; }
+    if [[ -n "$iss" && "${newest[$key]}" != "$n" ]]; then
+      close_line_pr "$n" "$line" "a duplicate of #${newest[$key]} (the same fix, #$iss, into $line)" "#${newest[$key]}" CLOSE_DUP; continue
+    fi
+    [[ -z "${busy[$line]:-}" ]] || { log "#$n ($line): behind #${busy[$line]}, its line's next: waits"; wait=$((wait + 1)); continue; }
+    info="$(gh api "repos/$R/pulls/$n")" || die "$R: could not read #$n"
+    case "$(jq -r .mergeable <<<"$info")" in
+      false) redo "$n" "$line" "${iss:-?}" "it conflicts with $line at ${head:0:7}" "conflicts with the line"; continue ;;
+      true) ;;
+      *) log "#$n ($line): GitHub has not computed its mergeability yet: the next pass"; wait=$((wait + 1)); continue ;;
+    esac
+    # Its fix on the line already: GitHub's test merge (on the base it read) changes nothing of that base.
+    base="$(jq -r .base.sha <<<"$info")"
+    tm="$(gh api "repos/$R/git/commits/$(jq -r .merge_commit_sha <<<"$info")" --jq .tree.sha)" || die "$R: could not read #$n's merge"
+    [[ -n "${tree[$base]:-}" ]] || tree[$base]="$(gh api "repos/$R/git/commits/$base" --jq .tree.sha)" || die "$R: could not read $line"
+    tb="${tree[$base]}"
+    [[ "$tm" != "$tb" ]] || { close_line_pr "$n" "$line" "its fix is on $line already" none CLOSE_ON; continue; }
+    wait=$((wait + 1))
+    [[ -n "$iss" ]] || { log "#$n ($line): names no main issue (its branch, \"Backport of #N\"): waits"; continue; }
+    [[ -n "${issue[$iss]:-}" ]] || issue[$iss]="$(gh api "repos/$R/issues/$iss" --jq .state)" || die "$R: could not read #$iss"
+    [[ "${issue[$iss]}" == closed ]] ||
+      { log "#$n ($line): its main issue #$iss is open (the fix is not on main): waits"; continue; }
+    st="$(checks_of "$head")" || die "$R: could not read #$n's checks"
+    passed[$line]+="|$(sed -n 3p <<<"$st")|"
+    case "$(head -n 1 <<<"$st")" in
+      # Judged once the line's are read: a check no other pull request into it passes is the line's.
+      red) wait=$((wait - 1)); reds+=("$n $line $iss $head $(sed -n 2p <<<"$st")"); continue ;;
+      none) log "#$n ($line): no check at ${head:0:7}: waits"; continue ;;
+      pending) [[ -n "$DRY" ]] || busy[$line]="$n"; log "#$n ($line): its checks are not done at ${head:0:7}: waits, its line's next"; continue ;;
+    esac
+    # The line's head now: read once a pass, moved by the pass's own merges.
+    [[ -n "${tip[$line]:-}" ]] || tip[$line]="$(gh api "repos/$R/git/ref/heads/$line" --jq .object.sha)" || die "$R: could not read $line"
+    behind="$(gh api "repos/$R/compare/${tip[$line]}...$head" --jq .behind_by)" || die "$R: could not compare #$n with $line"
+    if (( behind > 0 )); then
+      if [[ -n "$DRY" ]]; then log "#$n ($line): would bring it up to date ($behind commits behind its line)"; continue; fi
+      # The line merged into its branch, as GitHub's update-branch, which needs pull requests write: contents write does.
+      gh api -X POST "repos/$R/merges" -f base="$(jq -r .ref <<<"$pr")" -f head="${tip[$line]}" \
+        -f commit_message="Merge $line into $(jq -r .ref <<<"$pr") (the merger, looper#317)" >/dev/null ||
+        { log "#$n ($line): GitHub refused to bring it up to date: the next pass"; continue; }
+      busy[$line]="$n"
+      log "#$n ($line): $behind commits behind its line: brought up to date, its checks run again"; continue
+    fi
+    wait=$((wait - 1)); merge=$((merge + 1))
+    if [[ -n "$DRY" ]]; then log "#$n ($line): would merge ${head:0:7}, on its checks"; continue; fi
+    sha="$(gh api -X PUT "repos/$R/pulls/$n/merge" -f sha="$head" -f merge_method=merge --jq .sha)" ||
+      { log "#$n ($line): GitHub refused its merge at ${head:0:7}: the next pass"; continue; }
+    tip[$line]="$sha"
+    log "#$n ($line): merged ${head:0:7} as ${sha:0:7}, on its checks"
+    forge_issue_comment "$REPO" "$iss" "The merger merged #$n, its backport to $line, at ${head:0:7} (its checks green, up to date with the line) as ${sha:0:7} (looper#317): the line's next patch takes it." ||
+      log "#$iss: could not comment"
+  done <<<"$prs"
+  # A failed check another pull request into the line passes is the fix's: sent back. One that none
+  # passes is the line's to mend (the recap's line-red, looper#275), not each fix's: it waits.
+  for red in "${reds[@]+"${reds[@]}"}"; do
+    read -r n line iss head c <<<"$red"; mine=""
+    IFS='|' read -ra c <<<"$c"
+    for st in "${c[@]}"; do [[ "${passed[$line]}" != *"|$st|"* ]] || mine+="${mine:+, }$st"; done
+    if [[ -n "$mine" ]]; then
+      redo "$n" "$line" "$iss" "$mine failed at ${head:0:7}, which other pull requests into $line pass" "has red checks"
+    else
+      wait=$((wait + 1))
+      log "#$n ($line): $(IFS=,; echo "${c[*]}" | sed 's/,/, /g') failed at ${head:0:7}, and no other pull request into $line passes it: the line's to mend, not the fix's: waits"
+    fi
+  done
+  log "release lines: $total open pull requests: $((merge + wait)) wanted ($merge to merge, $wait waiting), $((CLOSE_UNSUP + CLOSE_ON + CLOSE_DUP + CLOSE_BACK)) to close ($CLOSE_UNSUP unsupported, $CLOSE_ON on the line, $CLOSE_DUP duplicates, $CLOSE_BACK sent back)"
 }
 
 # The shadow compile (D1) of each merge commit: measured, never required.
@@ -238,6 +473,7 @@ done
 [[ "$CMD" == pass && -n "$REPO" ]] || usage
 [[ "$LOOPER_FORGE" == github ]] || die "the merger merges GitHub pull requests: LOOPER_FORGE=$LOOPER_FORGE"
 [[ -n "${LOOPER_MERGER_TRUSTED:-}" ]] || die "LOOPER_MERGER_TRUSTED names no login whose statuses the merger trusts"
+[[ "$RELEASE_EVERY" =~ ^[0-9]+$ ]] || die "LOOPER_MERGER_RELEASE_EVERY: '$RELEASE_EVERY' is not a whole number of seconds"
 [[ "$GATE_TIMEOUT" =~ ^[0-9]+$ ]] || die "LOOPER_MERGER_GATE_TIMEOUT: '$GATE_TIMEOUT' is not a whole number of seconds"
 need gh; need jq
 R="$LOOPER_ORG/$REPO"

@@ -93,7 +93,12 @@
 #       "Backport of #n") closed, with its age and how long it has been ready,
 #       else why not. Every open issue of the org whose Blocked-by lines all
 #       name closed issues or pull requests (looper#276), with its age, how
-#       long since its last blocker closed and what else holds it. The rolling
+#       long since its last blocker closed and what else holds it; from the
+#       same lines, the open blockers the open approved issues wait on
+#       (looper#317), the LOOPER_RECAP_TOP_BLOCKERS (10) most waited on, each
+#       with its kind, title, age and first waiters, and every open pull request
+#       among them over LOOPER_RECAP_PR_BLOCKER_DAYS (1) days old, all of them,
+#       with its base branch (an item each, blocker-pr/<repo>/<n>). The rolling
 #       check's lag (looper#295), per repository with a main-green: each
 #       first-parent merge of main in the window to the check's first verdict
 #       on it or a later head (looper/rolling-check), or to TIME when it has
@@ -146,7 +151,8 @@
 # a backport ready, or a line's oldest unreleased merge, that long), LOOPER_RECAP_LINE_DAYS (2: a supported
 # line's latest CI run older than that is stale), LOOPER_RECAP_CHECK_LAG_MINUTES (30: the rolling check's
 # lag p90 in a repository, the merger's bound of one gate's age, looper#295; LOOPER_RECAP_CHECK_CONTEXT
-# its status, looper/rolling-check). One more VM: LOOPER_RECAP_VM_MACHINE
+# its status, looper/rolling-check), LOOPER_RECAP_TOP_BLOCKERS (10: the open blockers the report ranks,
+# looper#317), LOOPER_RECAP_PR_BLOCKER_DAYS (1: a pull request blocking issues that long, an item). One more VM: LOOPER_RECAP_VM_MACHINE
 # (t2a-standard-8) at LOOPER_RECAP_VM_USD_HOUR (0.308, its on-demand list
 # price; set it from the billing); one more node of the normal pool (looper#84):
 # LOOPER_RECAP_NODE_MACHINE (c4a-standard-2) at LOOPER_RECAP_NODE_USD_HOUR
@@ -206,6 +212,8 @@ T = {
     "backport_days": num("LOOPER_RECAP_BACKPORT_DAYS", 2),
     "line_days": num("LOOPER_RECAP_LINE_DAYS", 2),
     "blockers_hours": num("LOOPER_RECAP_BLOCKERS_HOURS", 1),
+    "top_blockers": max(1, int(num("LOOPER_RECAP_TOP_BLOCKERS", 10))),
+    "pr_blocker_days": num("LOOPER_RECAP_PR_BLOCKER_DAYS", 1),
     "check_lag_minutes": int(num("LOOPER_RECAP_CHECK_LAG_MINUTES", 30)),
 }
 # The high model (looper#162): repo-looper's LOOPER_MODEL_HIGH, whose share of
@@ -989,7 +997,7 @@ def collect(until):
     out["requests"] = requests_of(uses, items)
     out["actions"] = actions(start, until, sources, items)
     out["backports"] = backports(until, sources, items)
-    out["blockers_closed"] = blockers_closed(until, sources, items)
+    out["blockers_closed"], out["blockers_open"] = blockers_closed(until, sources, items)
     out["image"] = image_check(until, sources, items)
     out["check_lag"] = check_lag(start, until, sources, items)
 
@@ -1527,7 +1535,7 @@ RED_TITLE = re.compile(r"(release/\d+\.\d+): its CI is red")
 PINS = ("build.lock", "tacplus.lock")
 RELOCK_TITLE = re.compile(r"(release/\d+\.\d+) has no build\.lock: pin it to the line's build image")
 # Their items: the hub's to act on (merge, cut the patch, mend the line), not the recap's advice.
-HUB_ITEMS = ("backports/", "unreleased/", "line-red/", "line-stale/", "unpinned/", "blockers-closed/")
+HUB_ITEMS = ("backports/", "unreleased/", "line-red/", "line-stale/", "unpinned/", "blockers-closed/", "blocker-pr/")
 
 
 def days(a, b):
@@ -1804,31 +1812,35 @@ def blockers_closed(until, sources, items):
     """Every open issue of the org whose Blocked-by targets are all closed (an issue, or a pull request
     merged or not, as GitHub's issues API says), oldest first: its age, how long since its last blocker
     closed, and what else holds it (not approved, a looper label, a back-off or a wait), if anything.
-    One not held so for over LOOPER_RECAP_BLOCKERS_HOURS (1) is an item: the kicker should have started it."""
+    One not held so for over LOOPER_RECAP_BLOCKERS_HOURS (1) is an item: the kicker should have started it.
+    With it, from the same issues and blockers' states, the open blockers (looper#317): blockers_open's."""
     org = ENV.get("LOOPER_ORG", "tacplus-dev")
     try:
         found = json.loads(run(["gh", "search", "issues", "Blocked-by", "in:body", "--owner", org, "--state", "open", "--limit", "1000",
                                 "--json", "repository,number,title,url,body,createdAt,labels"]))
     except (Unreadable, ValueError) as e:
         sources["github-blockers"] = f"unavailable: {e}"
-        return None
+        return None, None
     states, bad, out = {}, [], []
     for i in found:
         repo = (i.get("repository") or {}).get("name") or ""
         refs = blocker_refs(i.get("body"), repo, org)
-        if not refs or None in refs:
-            continue
-        for ref in dict.fromkeys(refs):
+        # Another org's blocker beside the org's: none closes it, but the org's are still waited on (looper#317).
+        for ref in dict.fromkeys(r for r in refs if r):
             if ref not in states:
                 try:
                     g = gh_json(f"repos/{org}/{ref[0]}/issues/{ref[1]}")
                     pr = g.get("pull_request")
                     states[ref] = {"ref": f"{ref[0]}#{ref[1]}", "state": g.get("state"), "closed": g.get("closed_at"),
-                                   "pull": pr is not None, "merged": bool(pr and pr.get("merged_at"))}
+                                   "pull": pr is not None, "merged": bool(pr and pr.get("merged_at")),
+                                   "title": g.get("title") or "", "created": g.get("created_at"),
+                                   "url": g.get("html_url") or f"https://github.com/{org}/{ref[0]}/{'pull' if pr is not None else 'issues'}/{ref[1]}"}
                 except Unreadable as e:
                     states[ref] = None
                     if "Not Found" not in str(e):
                         bad.append(f"{ref[0]}#{ref[1]} ({e})")
+        if not refs or None in refs:
+            continue
         bs = [states[r] for r in dict.fromkeys(refs)]
         if any(b is None or b["state"] != "closed" for b in bs):
             continue
@@ -1842,6 +1854,7 @@ def blockers_closed(until, sources, items):
                     "blockers": [b["ref"] + (" (pull request, " + ("merged" if b["merged"] else "closed unmerged") + ")" if b["pull"] else "") for b in bs],
                     "held": held})
     out.sort(key=lambda x: (x["created"] or "", x["repo"], x["number"]))
+    opened = blockers_open(org, found, states, until, bad, items)
     sources["github-blockers"] = "ok" if not bad else "partial: " + "; ".join(sorted(bad))
     by_repo = {}
     for x in out:
@@ -1853,7 +1866,48 @@ def blockers_closed(until, sources, items):
                       "summary": f"{repo}: {len(xs)} approved issue{'s' * (len(xs) != 1)} not started with every Blocked-by closed, "
                                  f"#{old['number']} for {old['waiting_hours']} h (its blockers {', '.join(old['blockers'])})",
                       "evidence": [x["url"] for x in xs][:5]})
-    return out
+    return out, opened
+
+
+def blockers_open(org, found, states, until, bad, items):
+    """The open blockers (looper#317), from blockers_closed's issues and blockers' states (no request of
+    their own but a pull request's base): each named by the open approved issues waiting on it, ranked by
+    how many (then the oldest), the top LOOPER_RECAP_TOP_BLOCKERS (10) with its kind, title, state, age
+    and its first waiters, oldest first; and every open pull request among them over
+    LOOPER_RECAP_PR_BLOCKER_DAYS (1) days old, all of them, with its base branch: an item each, the
+    hub's to merge or close (blocker-pr/<repo>/<n>, over)."""
+    waits = {}
+    for i in sorted(found, key=lambda i: (i.get("createdAt") or "", (i.get("repository") or {}).get("name") or "", i.get("number") or 0)):
+        if "approved" not in [x.get("name") for x in i.get("labels") or []]:
+            continue
+        repo = (i.get("repository") or {}).get("name") or ""
+        for ref in dict.fromkeys(r for r in blocker_refs(i.get("body"), repo, org) if r):
+            if (states.get(ref) or {}).get("state") == "open":
+                waits.setdefault(ref, []).append(f"{repo}#{i['number']}")
+    rows = []
+    for ref, ws in waits.items():
+        b, created = states[ref], when(states[ref]["created"])
+        rows.append({"ref": b["ref"], "repo": ref[0], "number": ref[1], "kind": "pull request" if b["pull"] else "issue",
+                     "title": b["title"], "url": b["url"], "state": b["state"], "created": stamp(created) if created else None,
+                     "age_days": days(created, until) if created else None, "waiters": len(ws), "waiting": ws[:5]})
+    rows.sort(key=lambda x: (-x["waiters"], x["created"] or "~", x["repo"], x["number"]))
+    pulls = []
+    for x in rows:
+        if x["kind"] != "pull request" or x["age_days"] is None or x["age_days"] <= T["pr_blocker_days"]:
+            continue
+        try:
+            base = ((gh_json(f"repos/{org}/{x['repo']}/pulls/{x['number']}").get("base") or {}).get("ref")) or None
+        except Unreadable as e:
+            base = None
+            bad.append(f"{x['ref']} ({e})")
+        pulls.append(dict(x, base=base))
+        items.append({"key": f"blocker-pr/{x['repo']}/{x['number']}", "count": x["waiters"], "over": True, "recovered": False,
+                      "summary": f"{x['ref']}: a pull request against {base or '?'}, open {x['age_days']} days, blocks {x['waiters']} approved "
+                                 f"issue{'s' * (x['waiters'] != 1)} ({', '.join(x['waiting'])}" + (", ..." if x["waiters"] > len(x["waiting"]) else "")
+                                 + f"): {x['title']}",
+                      "evidence": [x["url"]]})
+    return {"issues": len({w for ws in waits.values() for w in ws}), "blockers": len(rows), "top": rows[:T["top_blockers"]],
+            "pr_days": whole(T["pr_blocker_days"]), "pulls": pulls}
 
 
 def blockers_lines(night):
@@ -1865,7 +1919,25 @@ def blockers_lines(night):
         f"[{x['repo']}#{x['number']}]({x['url']}) {x['age_days']} days old, its blockers closed "
         + (f"{x['waiting_hours']} h" if x["waiting_hours"] is not None else "?") + f" ({', '.join(x['blockers'])})"
         + (f", held: {', '.join(x['held'])}" if x["held"] else ", not held: the kicker should have started it")
-        for x in bc) or "none") + "."]
+        for x in bc) or "none") + "."] + blockers_open_lines(night)
+
+
+def blockers_open_lines(night):
+    """The report's open blockers (looper#317), every night: the top by their waiters, and every pull
+    request blocking an issue over LOOPER_RECAP_PR_BLOCKER_DAYS, all of them: for the hub to merge or close."""
+    bo = night.get("blockers_open")
+    if bo is None:
+        return []
+
+    def one(x, base=False):
+        more = ", ..." if x["waiters"] > len(x["waiting"]) else ""
+        return (f"[{x['ref']}]({x['url']}) " + (f"against {x['base'] or '?'}" if base else x["kind"])
+                + f", {x['age_days'] if x['age_days'] is not None else '?'} days old, {x['waiters']} waiting ({', '.join(x['waiting'])}{more})"
+                + (f": {x['title']}" if x["title"] else ""))
+    return [f"Top blockers (looper#317; {bo['issues']} approved issue{'s' * (bo['issues'] != 1)} wait on {bo['blockers']} open "
+            f"blocker{'s' * (bo['blockers'] != 1)}; by their waiters): " + ("; ".join(one(x) for x in bo["top"]) or "none") + ".",
+            f"Pull requests blocking issues, open over {bo['pr_days']} day{'s' * (bo['pr_days'] != 1)} "
+            f"(looper#317; all of them): " + ("; ".join(one(x, True) for x in bo["pulls"]) or "none") + "."]
 
 
 def relock_lines(rp, lines, do):
