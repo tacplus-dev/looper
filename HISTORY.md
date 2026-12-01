@@ -223,3 +223,8 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-11-30 looper issue The merger merges nothing: the org's rolling check (one machine, one build slot) lags hours behind main, so its gate stays closed (operator 3 h pending, gateway never checked) (#295)
 - 2026-11-30 looper issue Merge requests get no trusted status: the merger reads looper/gates, the kicker's MR builds set tacplus-dev/build (and none started); needed before LOOPER_VM_MR on (#285)
 - 2026-11-30 looper issue A branch release of a repository with no root Dockerfile is always red at publish ('no Dockerfile: nothing to publish'): every tacplus release line (#302)
+- 2026-12-01 looper issue The looper VMs' lister spends tacplus-looper's GraphQL hourly limit again: 16 lists refused 10:03-12:20Z (installation 179024135) (#304)
+- 2026-12-01 looper issue Scan each commit's content once: main reuses its merge request's security result; the nightly stays (#309)
+- 2026-12-01 looper issue The merger's pass dies on a repository with a conflicting merge request: 'Resource not accessible by integration (addComment)', so nothing behind it merges (#314)
+- 2026-12-01 looper issue An approved feature is parked as needs-decision when its ROADMAP line is on main but not yet on main-green: read the roadmap from main (#326)
+- 2026-12-01 looper issue A fresh runner VM's first job fails: the startup script installs and restarts Docker while the autoscaler is already connecting (blocks applying #42) (#43)
