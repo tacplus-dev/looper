@@ -73,6 +73,7 @@ Done (moved from Next on 2026-11-05):
 - Scan each commit's content once: main reuses its merge request's security result, the nightly always scans (#309; tacplus-dev/cloud#134). Jody, 2026-11-30: "yes to both" (the hub's run-count cuts).
 - Retire the managers first and alone, then the merge train and the GitLab land builds (#273; step 6 of tacplus-dev/roadmap decisions/agentic-dev-flow-2026-11-25.md). Jody, 2026-11-30: "yes to both" (the hub's run-count cuts; the merger is verified live).
 - looper-vm fetches crates through LOOPER_CRATES_MIRROR, the crates.io proxy, falling back to crates.io (#310; tacplus-dev/cloud#136). Jody, 2026-11-30: "We use Google's native stuff for everything except for Rust. And for Rust, we just run our own."
+- Release cycle: parallel work, Blocked-by only for 'cannot be written without', security blocks only a change's own findings until the release ([#342](https://github.com/tacplus-dev/looper/issues/342)). Jody, 2026-12-01 (roadmap decisions/release-cycle-2026-12-01.md).
 
 ## Later
 - A protected release line with review, instead of pushing to main (README)
