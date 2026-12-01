@@ -6278,7 +6278,7 @@ g="$(origin rev-parse main)"; origin update-ref refs/heads/main-green "$g"; road
 echo 'git rev-parse HEAD > "$FIX/base"' > "$FIX/claude.sh"
 run "${VMS[@]}"
 p="$(prompts)"; has "$p" "working issue #4"; lacks "$p" "proposing"
-[[ "$(labels alpha 4)" == "approved,feature" ]] || fail "labels $(labels alpha 4)"
+lacks "$(labels alpha 4)" needs-decision; lacks "$(cat "$FIX/comments")" "no ROADMAP.md links"
 [[ "$(cat "$FIX/base")" == "$g" ]] || fail "on a VM the branch started at $(cat "$FIX/base"), not main-green ${g:0:7}"
 pass
 
