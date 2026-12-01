@@ -301,7 +301,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-11-30 by lo
   head), `release/X.Y` its head, `branches` or no repo a fan-out of each branch with something new (a line by its own
   pin, #282: a head with no `build.lock` nor `tacplus.lock` starts no job, `unpinned, skipped`, and the recap's `act`
   files its relock, `release/X.Y has no build.lock: pin it to the line's build image`, `bug` and `approved`, closed
-  once pinned; tacplus release/2.0 to 2.5 and deploymentproxy release/0.2 unpinned when it landed), publishing
+  once pinned; tacplus release/2.0 to 2.5 and deploymentproxy release/0.2 unpinned when it landed; a line retired
+  before its year by its main's top-level `release-lines.yaml`, #292, skipped, `retired, skipped`, the recap's
+  unsupported `retired` with nothing filed nor dispatched, and no bug's backport; a malformed file fails the plan), publishing
   `<repo>:<branch>-<commit12>` by digest to the release registry `us-central1-docker.pkg.dev/tacplus-ci/releases` as
   `release-publish@tacplus-ci` (#265; a tag's release to the build project's `BUILD_REGISTRY`, no default, refused
   without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
