@@ -534,6 +534,14 @@ case "\$method \$url" in
     echo "installation-repos \$auth page=\${url##*page=}" >> "$TMP/api.log"
     [[ -f "$TMP/installation-\${url##*page=}" ]] || exit 22
     cat "$TMP/installation-\${url##*page=}" ;;
+  # A repository's retired lines on its main (looper#292): \$TMP/release-lines/<repo> the file; <repo>.code another answer; none, 404.
+  "GET https://api.github.com/repos/tacplus-dev/"*"/contents/release-lines.yaml?ref=main")
+    p="\${url#https://api.github.com/repos/tacplus-dev/}"; r="\${p%%/*}"
+    echo "release-lines \$auth \$r" >> "$TMP/api.log"
+    if [[ -f "$TMP/release-lines/\$r.code" ]]; then code="\$(cat "$TMP/release-lines/\$r.code")"
+    elif [[ -f "$TMP/release-lines/\$r" ]]; then code=200; if [[ -n "\$out" ]]; then cp "$TMP/release-lines/\$r" "\$out"; else cat "$TMP/release-lines/\$r"; fi
+    else code=404; fi
+    [[ -z "\$w" ]] || printf '%s' "\$code" ;;
   # A pin on a repository's main: \$TMP/pins/<repo>/<file> holds GitHub's answer, 200 or another; none, 404.
   "GET https://api.github.com/repos/tacplus-dev/"*"/contents/"*"?ref=main")
     p="\${url#https://api.github.com/repos/tacplus-dev/}"; p="\${p%%\?*}"; r="\${p%%/*}"; f="\${p##*/}"
@@ -3859,6 +3867,45 @@ mkdir -p "$TMP/pkg/release-demo/release-1.2"; printf 'commit %s\n' "${SHA[relnex
 build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
 grep -q '^nothing-new:$' "$OUT/build-gates.yml" || fail "a branch with nothing new is built: $(grep -oE '^[a-z][^:]*:' "$OUT/build-gates.yml")"
 rm -rf "$TMP/pkg"
+pass
+
+# A line retired before its year (looper#292: operator's release/0.1, red on
+# every head move against today's registry) is skipped by main's
+# release-lines.yaml, said so; a missing file retires nothing; a malformed or
+# unreadable one fails the plan, never read as none.
+NAME="plan: release branches, a line main's release-lines.yaml retires is skipped beside one built; a malformed one fails the plan (looper#292)"
+rm -rf "$TMP/pkg" "$TMP/release-lines"; mkdir -p "$TMP/release-lines"
+cat > "$TMP/release-lines/demo" <<'YAML'
+# Lines retired before their year.
+retired:
+  release/1.1: "2026-11-29, Jody: v1.2.0 carries all of it (tacplus-dev/demo#9)"
+YAML
+build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+jobs="$(grep -oE '^[A-Za-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -)"
+[[ "$jobs" == "default: stages: release-plan-demo-release-1.2: release-demo-release-1.2:" ]] || fail "jobs: $jobs"
+grep -qF "release: demo release/1.1: retired, skipped (main's release-lines.yaml: 2026-11-29, Jody: v1.2.0 carries all of it (tacplus-dev/demo#9))" "$TMP/err" ||
+  fail "the retired line is not said: $(cat "$TMP/err")"
+! grep -qF "release/1.1: unpinned" "$TMP/err" || fail "a retired line is read for its pin: $(grep release/1.1 "$TMP/err")"
+grep -qF "; retired, skipped: demo release/1.1" "$TMP/err" || fail "the plan's line: $(grep 'plan: the release' "$TMP/err")"
+grep -qxF "release-lines Bearer $READ_TOKEN demo" "$TMP/api.log" || fail "main's release-lines.yaml is not read: $(cat "$TMP/api.log")"
+! grep -qF "contents Bearer $READ_TOKEN demo build.lock ${SHA[nopin]}" "$TMP/api.log" || fail "a retired line's pin is read: $(grep '^contents' "$TMP/api.log")"
+"$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+# None: no line is retired.
+printf 'retired: {}\n' > "$TMP/release-lines/demo"
+build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+grep -qF "release: demo release/1.1: unpinned, skipped" "$TMP/err" || fail "an empty retired: retired a line: $(cat "$TMP/err")"
+# Malformed, each: the plan fails, naming it.
+for bad in 'retired: release/1.1' $'retired:\n  release/1.1:' $'retired:\n  main: "no"' $'retired:\n  release/1.1: "a"\n  release/1.1: "b"' \
+           $'lines:\n  release/1.1: "a"' $'  release/1.1: "a"' $'retired:\n  - release/1.1' $'retired:\n  release/1.1: "a\n'; do
+  printf '%s\n' "$bad" > "$TMP/release-lines/demo"
+  if build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err"; then fail "planned with a malformed release-lines.yaml: $bad"; fi
+  verdict_is "fail: tacplus-dev/demo's release-lines.yaml on main is malformed"
+done
+# Unreadable: the plan fails rather than release a line it may retire.
+rm -f "$TMP/release-lines/demo"; echo 500 > "$TMP/release-lines/demo.code"
+if build "${RB[@]}" BUILD_SHA= BUILD_RELEASE=branches -- plan 2>"$TMP/err"; then fail "planned with release-lines.yaml unreadable"; fi
+verdict_is "fail: cannot read tacplus-dev/demo's release-lines.yaml on main: GitHub answered 500"
+rm -rf "$TMP/release-lines" "$TMP/pkg"
 pass
 
 NAME="ci/build.gitlab-ci.yml: a branch release's registry, provider and account are tacplus-dev/cloud's releases, in us-central1 (looper#265, tacplus-dev/cloud#120)"
