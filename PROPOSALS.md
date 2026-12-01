@@ -1435,7 +1435,8 @@ the looper then marks it `promoted` or `declined` here with the date.
   `/usr/local/bin/docker` from `docker:29.10.0-cli` by digest over the base's 29.9.3 (go1.26.10, GO-2026-6859).
   tacplus's `images/build.Dockerfile` takes `docker:29-cli` unpinned, so the next build:2.6 rebuild (a tacplus 2.6
   patch) carries 29.10.0; then the `COPY --from` and its check can go, and the CLI is the base's again. A pinned
-  digest also ages: a later docker CLI advisory is not picked up until it is bumped or dropped.
+  digest also ages: a later docker CLI advisory is not picked up until it is bumped or dropped. Done: looper#270
+  (build:2.7's CLI is 29.10.1, go1.27.4).
 - **A deterministic rebase, and a pinned land's green reused by tree** (2026-11-18, #191): the verdict job's green is
   now recorded by tree and reused (`looper/green-<repo>-<n>`), but the rebase still gives a new commit each time (its
   committer's time). `git rebase --committer-date-is-author-date` (or the branch commit's committer date) would make

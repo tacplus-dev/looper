@@ -26,7 +26,7 @@
 # (looper#234, #258: a release builds no floating tag), a literal the nightly
 # relock reads and moves to the line's newest build. The line is written here
 # alone: the image's (LOOPER_TACPLUS_LINE) is its base's own TACPLUS_LINE.
-ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261130-d295f75@sha256:f83126b0713f2f3444ca6dd6bb01f648242735bc578d95bc38211f5b9bff0d6c
+ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261201-b0bbae9@sha256:43dbe999db8090cfbb0eed5a0a5cf5970f6d75c6662fc4647111b10a5e08ada8
 ARG CLAUDE_CODE_VERSION=2.1.308
 
 FROM ${BUILD_IMAGE}
@@ -42,23 +42,13 @@ ARG BUILD_IMAGE
 RUN test -n "${TACPLUS_LINE:-}" || { echo "$BUILD_IMAGE names no TACPLUS_LINE: no tacplus build image" >&2; exit 1; }; \
     mkdir -p /usr/local/share/looper && \
     { echo "# $BUILD_IMAGE"; find /usr/local/bin -type f -exec sha256sum {} + | LC_ALL=C sort -k2; } > /usr/local/share/looper/base-image.sha256
-# The docker CLI, replaced by a fixed release by digest (looper#177): build:2.6
-# ships 29.9.3, built with go1.26.10, whose net/http has GO-2026-6859 (fixed in
-# go1.26.11 and go1.27.4); 29.10.0 is built with go1.27.4. Replaced after the
-# record above, so the scan says it is this image's, not the base's. Drop it when
-# build:2.6 itself carries 29.10.0 or later (or when #73 step 3 removes the CLI).
-COPY --from=docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d /usr/local/bin/docker /usr/local/bin/docker
-RUN v="$(go version /usr/local/bin/docker | sed -n 's|^/usr/local/bin/docker: go||p')"; \
-    test -n "$v" && test "$(printf '%s\n' 1.27.4 "$v" | sort -V | head -n1)" = 1.27.4 || \
-      { echo "docker CLI: go${v:-?}, not go1.27.4 or later (GO-2026-6859)" >&2; exit 1; }; \
-    docker --version | grep -q '^Docker version 29\.10\.0,'
 RUN command -v jq >/dev/null || { apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*; }
 # openssl: the nonce of each prompt (repo-looper, looper#40).
 RUN command -v openssl >/dev/null || { apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*; }
-# npm, replaced by a fixed release (looper#186): build:2.6 ships npm 11.21.1, whose
+# npm, replaced by a fixed release (looper#186): build:2.7 ships npm 11.21.1, whose
 # bundled ip-address 10.7.2 has GHSA-rxp7-6hxx-x8q5 (fixed in 10.7.4); 11.21.3
 # bundles 10.7.5. Replaced before the claude CLI's install, which it runs; the
-# build checks the bundled ip-address is 10.7.4 or later. Drop it when build:2.6
+# build checks the bundled ip-address is 10.7.4 or later. Drop it when build:2.7
 # itself carries npm 11.21.3 or later.
 ARG NPM_VERSION=11.21.3
 RUN npm install -g "npm@${NPM_VERSION}" && npm cache clean --force && \
@@ -88,7 +78,7 @@ RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
       -ldflags "-w -X main.version=v$GLAB_VERSION" "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
     go clean -cache -modcache; glab --version | grep -q "^glab $GLAB_VERSION "; \
     go version /usr/local/bin/glab | grep -qx "/usr/local/bin/glab: $GO_TOOLCHAIN"
-# gh, replaced as the docker CLI is (looper#199): build:2.6's gh has
+# gh, replaced (looper#199): build:2.7's gh (2.103.2) has
 # go.opentelemetry.io/otel/trace v1.44.0 (GO-2026-6974) and
 # github.com/gorilla/websocket v1.5.3 (GO-2026-6278, fixed in an untagged
 # commit). 2.105.0 requires otel v1.47.0 but still websocket v1.5.3: built here
@@ -96,7 +86,7 @@ RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
 # test (only gh codespace uses it), after the record above, so the scan says it
 # is this image's. Its version as the release sets it (.goreleaser.yml), its
 # symbol table kept as Trivy's. Drop the override when a gh release requires
-# the fixed websocket, and the step when build:2.6 itself carries a fixed gh
+# the fixed websocket, and the step when build:2.7 itself carries a fixed gh
 # (tacplus-dev/tacplus#969).
 ARG GH_VERSION=2.105.0 GH_WEBSOCKET_VERSION=1.5.4-0.20240701034025-d67f41855da4
 RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
