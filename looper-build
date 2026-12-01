@@ -216,13 +216,14 @@ log_tail() { # file
 }
 
 # The verdict, one line in $BUILD_OUT/build-verdict: "pass" or "fail: <why>".
-# fail ends the job.
+# fail ends the job. A release's verify, publish and SBOM jobs (VERDICT_OF)
+# keep theirs as verdicts/<job> too, an artifact whatever the job did, for
+# release-report to name the job that failed and its reason (looper#319).
 verdict() { # pass | fail <why>
-  if [[ "$1" == pass ]]; then
-    echo pass > "$BUILD_OUT/build-verdict"; log "verdict: pass"
-  else
-    shift; echo "fail: $*" > "$BUILD_OUT/build-verdict"; log "verdict: FAIL: $*"; exit 1
-  fi
+  local v="pass"; [[ "$1" == pass ]] || { shift; v="fail: $*"; }
+  echo "$v" > "$BUILD_OUT/build-verdict"
+  [[ -z "${VERDICT_OF:-}" ]] || { mkdir -p "$BUILD_OUT/verdicts"; echo "$v" > "$BUILD_OUT/verdicts/$VERDICT_OF"; }
+  if [[ "$v" == pass ]]; then log "verdict: pass"; else log "verdict: FAIL: ${v#fail: }"; exit 1; fi
 }
 
 # --- inputs ---------------------------------------------------------------
@@ -1109,7 +1110,7 @@ EOF
   artifacts:
     when: always
     expire_in: 1 year
-    paths: [verify/]
+    paths: [verify/, verdicts/]
 verify-report:
   image: "$BUILD_SCAN_IMAGE"
   tags: [$BUILD_RUNNER_TAGS]
@@ -1135,12 +1136,20 @@ EOF
 # release account: its provider is the id_token's literal audience, and its
 # pair goes by names of its own, since a project variable takes precedence
 # over a job's GCP_WIF_PROVIDER.
+#
+# Their artifacts are kept whatever they did, with their verdicts (verdicts/,
+# looper#319); a branch release's SBOM job runs after a failed publish too,
+# so a failed publish's reason reaches release-report, which reads the SBOM
+# job's artifacts (never publish's: its image.tar is no report's to fetch).
 publish_jobs() {
-  local image="$BUILD_BUILDER_IMAGE" tags="$BUILD_RUNNER_TAGS" aud='$GCP_WIF_PROVIDER' registry="$BUILD_REGISTRY" release=""
-  [[ -n "$image" ]] || { image="$BUILD_SCAN_IMAGE"; tags="$BUILD_DOCKER_TAGS"; }
+  local image="$BUILD_BUILDER_IMAGE" tags; tags="$(publish_tags)"
+  local aud='$GCP_WIF_PROVIDER' registry="$BUILD_REGISTRY" release="" always=""
+  [[ -n "$image" ]] || image="$BUILD_SCAN_IMAGE"
   if [[ -n "${BUILD_RELEASE:-}" ]]; then
     aud="$GCP_RELEASE_WIF_PROVIDER"; registry="$BUILD_RELEASE_REGISTRY"
     release="$(printf '    GCP_RELEASE_WIF_PROVIDER: "%s"\n    GCP_RELEASE_PUBLISH_SA: "%s"' "$GCP_RELEASE_WIF_PROVIDER" "$GCP_RELEASE_PUBLISH_SA")"
+    always='
+  when: always'
   fi
   cat <<EOF
 publish-$BUILD_REPO:
@@ -1167,12 +1176,13 @@ EOF
   embedded_script publish
   cat <<EOF
   artifacts:
+    when: always
     expire_in: 7 days
-    paths: [image, image.tar]
+    paths: [image, image.tar, verdicts/]
 sbom-$BUILD_REPO:
   image: "$BUILD_SCAN_IMAGE"
   tags: [$BUILD_RUNNER_TAGS]
-  needs: [{job: "publish-$BUILD_REPO", artifacts: true}]
+  needs: [{job: "publish-$BUILD_REPO", artifacts: true}]$always
   variables:
     GIT_STRATEGY: none
     BUILD_REPO: "$BUILD_REPO"
@@ -1182,14 +1192,21 @@ sbom-$BUILD_REPO:
   script:
     - looper-build sbom
   artifacts:
+    when: always
     expire_in: 1 year
-    paths: [image, sbom.cdx.json, sbom.spdx.json]
+    paths: [image, sbom.cdx.json, sbom.spdx.json, verdicts/]
 EOF
 }
+# The tags publish runs on: the build runner's in a builder image, else the
+# Docker tags (host Docker). release-report names them when publish left no
+# verdict: a job no runner takes never runs (looper#319).
+publish_tags() { if [[ -n "$BUILD_BUILDER_IMAGE" ]]; then echo "$BUILD_RUNNER_TAGS"; else echo "$BUILD_DOCKER_TAGS"; fi; }
 
 # A branch release's verdict (looper#252), after every other job of its
 # pipeline (.post, whatever they did): green when the SBOM job, the last of
-# them, passed and so left the image published (or none, looper#302); else red. One at a time per
+# them, passed and so left the image published (or none, looper#302); else red,
+# naming the job that failed from the verify and SBOM jobs' verdicts
+# (looper#319: the SBOM job's carry publish's). One at a time per
 # branch (its resource group), so two releases of one branch never both read
 # the record before either writes it. It has no source (GIT_STRATEGY none):
 # the tacplus the release is built with, the plan's (looper#262). Main's
@@ -1207,7 +1224,7 @@ release-report:
   tags: [$BUILD_RUNNER_TAGS]
   when: always
   resource_group: release-$BUILD_REPO-$(release_slug "$BUILD_RELEASE")
-  dependencies: ["sbom-$BUILD_REPO"]$env
+  dependencies: ["verify-$BUILD_REPO", "sbom-$BUILD_REPO"]$env
   variables:
     GIT_STRATEGY: none
     BUILD_REPO: "$BUILD_REPO"
@@ -1217,6 +1234,7 @@ release-report:
     BUILD_STATUS_URL: "${CI_PIPELINE_URL:-}"
     BUILD_TACPLUS_COMMIT: "$BUILD_TACPLUS_COMMIT"
     BUILD_PIN_IMAGE: "$1"
+    BUILD_PUBLISH_TAGS: "$(publish_tags)"
   script:
     - looper-build release-report
   artifacts:
@@ -1625,6 +1643,7 @@ generated() { # src
 # each one's section of tacplus verify's report, with its counterexample) and
 # the log's tail, and fails the job.
 cmd_verify() {
+  VERDICT_OF=verify
   refuse_write_credentials
   check_inputs
   local out="$BUILD_OUT/verify" key="${TACPLUS_READER_APP_KEY:-}" src="$BUILD_OUT/src" kind=nightly rc=0 ans
@@ -1798,12 +1817,7 @@ cmd_status() { # state [description]
   unset BUILD_STATUS_TOKEN
   [[ -n "$token" ]] || token="$(reader_token '"statuses":"write","metadata":"read"' "$BUILD_REPO")" || { log "no token for the commit status"; exit 1; }
   # A release's own "the build failed" (report-fail) leaves the reason its security job set on this pipeline.
-  if [[ "$state" == failure && "$text" == "the build failed" && -n "$url" ]] &&
-     set="$(curl -fsS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.github+json' \
-              "$BUILD_GITHUB_API/repos/$BUILD_ORG/$BUILD_REPO/commits/$BUILD_SHA/statuses?per_page=100" 2>/dev/null |
-            jq -r --arg c "$BUILD_STATUS_CONTEXT" --arg u "$url" \
-              'first(.[] | select(.context == $c and .target_url == $u and .state == "failure") | .description) // empty' 2>/dev/null)" &&
-     [[ -n "$set" ]]; then
+  if [[ "$state" == failure && "$text" == "the build failed" ]] && set="$(failure_set "$token" "$url")" && [[ -n "$set" ]]; then
     log "status: $BUILD_ORG/$BUILD_REPO@$BUILD_SHA $BUILD_STATUS_CONTEXT failure already set by this build: $set"; return 0
   fi
   body="$(jq -cn --arg s "$state" --arg c "$BUILD_STATUS_CONTEXT" --arg d "${text:0:140}" --arg u "$url" \
@@ -1812,6 +1826,17 @@ cmd_status() { # state [description]
     -d "$body" "$BUILD_GITHUB_API/repos/$BUILD_ORG/$BUILD_REPO/statuses/$BUILD_SHA" ||
     { log "GitHub refused the commit status"; exit 1; }
   log "status: $BUILD_ORG/$BUILD_REPO@$BUILD_SHA $BUILD_STATUS_CONTEXT $state: $text"
+}
+
+# The failure this build (its pipeline, url) set on the commit's status
+# already, its description: the gates' or security checks' reason (cmd_scan).
+# None, or none that can be read, is empty.
+failure_set() { # token url
+  [[ -n "$2" ]] || return 0
+  curl -fsS -H "Authorization: Bearer $1" -H 'Accept: application/vnd.github+json' \
+      "$BUILD_GITHUB_API/repos/$BUILD_ORG/$BUILD_REPO/commits/$BUILD_SHA/statuses?per_page=100" 2>/dev/null |
+    jq -r --arg c "$BUILD_STATUS_CONTEXT" --arg u "$2" \
+      'first(.[] | select(.context == $c and .target_url == $u and .state == "failure") | .description) // empty' 2>/dev/null || true
 }
 
 # --- scan -------------------------------------------------------------------
@@ -2002,6 +2027,7 @@ publish_cleanup() { # tmp
 cmd_publish() {
   local dry=0
   [[ "${1:-}" == --dry-run ]] && dry=1
+  VERDICT_OF=publish
   refuse_write_credentials GCP_ID_TOKEN
   check_inputs
   is_release || verdict fail "publish needs a release tag (BUILD_TAG vX.Y.Z) or branch (BUILD_RELEASE)"
@@ -2018,7 +2044,7 @@ cmd_publish() {
   if [[ ! -f "$src/Dockerfile" ]]; then
     [[ -z "${BUILD_TAG:-}" ]] || verdict fail "$BUILD_REPO has no Dockerfile at $BUILD_SHA: nothing to publish"
     rm -f "$BUILD_OUT/image.tar"; echo "$NO_IMAGE" > "$BUILD_OUT/image"
-    log "publish: $BUILD_REPO has no Dockerfile at $BUILD_SHA: no image to publish"; return 0
+    log "publish: $BUILD_REPO has no Dockerfile at $BUILD_SHA: no image to publish"; verdict pass; return 0
   fi
   # The checkout as the gates built it (looper#287): what the Dockerfile COPYs.
   if [[ -d "$BUILD_OUT/context" ]]; then
@@ -2050,7 +2076,7 @@ cmd_publish() {
   log "built $name@$built"
   if ((dry)); then
     echo "$name@$built" > "$BUILD_OUT/image"
-    log "dry run: nothing pushed"; return 0
+    log "dry run: nothing pushed"; verdict pass; return 0
   fi
   registry_login "$tmp"
   # An immutable release: an image already there must be this one.
@@ -2065,18 +2091,26 @@ cmd_publish() {
   fi
   echo "$name@$built" > "$BUILD_OUT/image"
   log "published $name@$built"
+  verdict pass
 }
 
-# The SBOM job: the release image's SBOM, of the archive publish kept.
+# The SBOM job: the release image's SBOM, of the archive publish kept. A
+# branch release's runs after a failed publish too (looper#319), only to
+# carry publish's verdict on to release-report: it fails, with none of its own.
 cmd_sbom() {
+  VERDICT_OF=sbom
   refuse_write_credentials
   check_inputs
   is_release || verdict fail "an SBOM is a release's (BUILD_TAG vX.Y.Z, or BUILD_RELEASE a branch)"
+  if [[ -z "${BUILD_TAG:-}" && ! -s "$BUILD_OUT/image" ]]; then
+    log "sbom: publish left no image ($(head -n 1 "$BUILD_OUT/verdicts/publish" 2>/dev/null || echo "no verdict: it never ran or never finished")): no SBOM"; exit 1
+  fi
   if [[ -z "${BUILD_TAG:-}" && "$(head -n 1 "$BUILD_OUT/image" 2>/dev/null)" == "$NO_IMAGE" ]]; then
-    log "sbom: publish published no image (no Dockerfile at $BUILD_SHA): no SBOM"; return 0
+    log "sbom: publish published no image (no Dockerfile at $BUILD_SHA): no SBOM"; verdict pass; return 0
   fi
   [[ -s "$BUILD_OUT/image.tar" ]] || verdict fail "no image.tar: the publish job kept no image archive"
   release_sbom "$BUILD_OUT/image.tar"
+  verdict pass
 }
 
 # The release's SBOM (looper#49), of the image published, CycloneDX and SPDX:
@@ -2109,7 +2143,7 @@ release_sbom() { # oci-archive
 # commit status (tacplus-dev/release/<branch>) is green either way, saying
 # which. Red, the red record, which the nightly scan files as a bug (a build
 # holds no credential that writes an issue), and the status red with its
-# reason. Its record is the job's artifact too (release/).
+# reason (release_why). Its record is the job's artifact too (release/).
 cmd_release_report() {
   refuse_write_credentials
   [[ -n "${BUILD_RELEASE:-}" ]] || { log "release-report: not a branch release: nothing to record"; return 0; }
@@ -2117,7 +2151,7 @@ cmd_release_report() {
   [[ -n "${BUILD_SHA:-}" ]] || { log "release-report: no commit of $BUILD_RELEASE was resolved (the plan said why): nothing to record"; return 0; }
   check_inputs
   : "${CI_JOB_TOKEN:?no job token: the record is published with it}" "${CI_API_V4_URL:?}" "${CI_PROJECT_ID:?}"
-  local d="$BUILD_OUT/release" image="" none="" why text v old token now released
+  local d="$BUILD_OUT/release" image="" none="" why text old token now released set=""
   mkdir -p "$d"; now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   image="$(head -n 1 "$BUILD_OUT/image" 2>/dev/null || true)"
   # A repository with no Dockerfile (looper#302): publish passed, no image.
@@ -2133,18 +2167,19 @@ cmd_release_report() {
   fi
   token="$(reader_token '"statuses":"write","contents":"read","metadata":"read"' "$BUILD_REPO")" ||
     verdict fail "no token for the release's commit status (the tacplus-reader app)"
-  if [[ ( -z "$image" && -z "$none" ) || -n "$bad" ]]; then
-    v="$(head -n 1 "$BUILD_OUT/build-verdict" 2>/dev/null || true)"
-    # With no reason of its own (a later job failed), the status keeps the one
-    # its gates' or security checks' job set on this pipeline (cmd_status).
-    if [[ -n "$image$none" ]]; then why="$bad"; text="release: $why"
-    elif [[ "$v" == fail:* ]]; then why="${v#fail: }"; text="release: $why"
-    else why="a job of the release failed (its gates, security checks, formal verification, publish or SBOM: the run and the commit status tacplus-dev/release/$BUILD_RELEASE say which); nothing was published"; text="the build failed"; fi
+  if [[ ( -z "$image" && -z "$none" ) || "$(head -n 1 "$BUILD_OUT/verdicts/sbom" 2>/dev/null)" != pass || -n "$bad" ]]; then
+    # The reason its gates' or security checks' job set on this pipeline
+    # (cmd_scan) stays, the red record's too: set no status again.
+    if [[ "$(head -n 1 "$BUILD_OUT/build-verdict" 2>/dev/null)" != fail:* ]]; then
+      set="$(failure_set "$token" "${BUILD_STATUS_URL:-${CI_PIPELINE_URL:-}}")"
+    fi
+    why="${set:-$(release_why "$bad")}"; text="release: $why"
     { printf 'repo %s\nbranch %s\ncommit %s\nwhy %s\nrun %s\nat %s\n' "$BUILD_REPO" "$BUILD_RELEASE" "$BUILD_SHA" "$why" "${BUILD_STATUS_URL:-${CI_PIPELINE_URL:-}}" "$now"; } > "$d/red"
     cat "$d/red" >&2
     curl -fsS -o /dev/null -H "JOB-TOKEN: $CI_JOB_TOKEN" --upload-file "$d/red" "$(release_url "$BUILD_REPO" "$BUILD_RELEASE" red)" ||
       log "release-report: the package registry refused the red record"
-    BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" "$SELF" status failure "$text" || log "release-report: the commit status was not set"
+    if [[ -n "$set" ]]; then log "release-report: the status keeps the reason this build set: $set"
+    else BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" "$SELF" status failure "$text" || log "release-report: the commit status was not set"; fi
     log "release-report: $BUILD_REPO $BUILD_RELEASE at $BUILD_SHA is red: $why"
     return 1
   fi
@@ -2167,6 +2202,28 @@ cmd_release_report() {
   BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" "$SELF" status success "released: $released" || log "release-report: the commit status was not set"
   log "release-report: released $BUILD_REPO $BUILD_RELEASE: ${image:-no image (no Dockerfile at $BUILD_SHA)}, as release-$BUILD_REPO/$(release_slug "$BUILD_RELEASE")/record"
   [[ "$BUILD_RELEASE" != main ]] || seatrials_trigger
+}
+
+# Why a branch release is red (looper#319), the first that holds: its plan's
+# verdict (release-report in the plan's job); the verify, publish or SBOM
+# job's failure (verdicts/: the verify and SBOM jobs' artifacts, the SBOM's
+# carrying publish's), named by its job; the job that left no verdict, never
+# run (an earlier job failed, or no runner takes its tags: on 2026-11-30 no
+# runner took publish's Docker tags) or never finished; else the
+# tacplus it is built with that cannot be told.
+release_why() { # bad
+  local v j
+  v="$(head -n 1 "$BUILD_OUT/build-verdict" 2>/dev/null || true)"
+  if [[ "$v" == fail:* ]]; then echo "${v#fail: }"; return; fi
+  for j in verify publish sbom; do
+    v="$(head -n 1 "$BUILD_OUT/verdicts/$j" 2>/dev/null || true)"
+    if [[ "$v" == fail:* ]]; then echo "$j: ${v#fail: }"; return; fi
+  done
+  if [[ ! -s "$BUILD_OUT/image" ]]; then
+    echo "publish left no verdict: it never ran (a job before it failed, or no runner takes ${BUILD_PUBLISH_TAGS:-its tags}) or never finished"
+  elif [[ "$(head -n 1 "$BUILD_OUT/verdicts/sbom" 2>/dev/null)" != pass ]]; then
+    echo "sbom left no verdict: it never ran or never finished"
+  else echo "$1"; fi
 }
 
 # A main release that moved its record starts fleet-seatrials' pipeline on its

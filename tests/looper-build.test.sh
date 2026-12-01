@@ -1803,14 +1803,16 @@ for l in "  image: \"$BUILDER\"" '  tags: [arm64, build]' \
          '  needs: [{job: gates, artifacts: true}, {job: "security-demo", artifacts: false}, {job: "verify-demo", artifacts: false}]' \
          '  environment:' '    name: registry' '  id_tokens:' '    GCP_ID_TOKEN:' '      aud: https://iam.googleapis.com/$GCP_WIF_PROVIDER' \
          '    BUILD_TAG: "v1.2.3"' "    BUILD_SHA: \"${SHA[release]}\"" '      bash "$CI_PROJECT_DIR/looper-build" publish' \
-         '    paths: [image, image.tar]'; do
+         '    when: always' '    paths: [image, image.tar, verdicts/]'; do
   grep -qxF -- "$l" "$TMP/publish.yml" || fail "the publish job lacks '$l': $(grep -v '^      ' "$TMP/publish.yml")"
 done
 sed -n '/^sbom-demo:$/,/^[^ ]/p' "$y" > "$TMP/sbom.yml"
 for l in '  image: "ghcr.io/tacplus-dev/looper:main"' '  tags: [arm64, build]' '  needs: [{job: "publish-demo", artifacts: true}]' \
-         '    - looper-build sbom' '    paths: [image, sbom.cdx.json, sbom.spdx.json]'; do
+         '    - looper-build sbom' '    when: always' '    paths: [image, sbom.cdx.json, sbom.spdx.json, verdicts/]'; do
   grep -qxF -- "$l" "$TMP/sbom.yml" || fail "the sbom job lacks '$l': $(cat "$TMP/sbom.yml")"
 done
+# A tag's SBOM runs once publish passed alone: only a branch release's carries a failed publish's verdict on (looper#319).
+! grep -qxF '  when: always' "$TMP/sbom.yml" || fail "a tag's sbom job runs after a failed publish: $(cat "$TMP/sbom.yml")"
 grep -q "publish in $BUILDER (rootless BuildKit)" "$TMP/err" || fail "the plan does not say where publish builds: $(cat "$TMP/err")"
 # The parent pipeline publishes no more: the plan's child does (ci/build.gitlab-ci.yml).
 ! grep -q '^publish:' "$ROOT/ci/build.gitlab-ci.yml" || fail "ci/build.gitlab-ci.yml still has its own publish job"
@@ -2031,7 +2033,7 @@ grep -qxF "    BUILD_SHA: \"$(git -C "$work" rev-parse main)\"" "$TMP/v.yml" || 
 grep -qxF "    BUILD_VERIFY_SINCE: \"${SHA[verify1]}\"" "$TMP/v.yml" || fail "not the last verified commit: $(grep BUILD_ "$TMP/v.yml")"
 grep -qxF '    BUILD_VERIFY_RESULT: "pass"' "$TMP/v.yml" && grep -qxF "    BUILD_VERIFY_RUN: \"$RUN400\"" "$TMP/v.yml" || fail "not the last result and run"
 grep -qF 'bash "$CI_PROJECT_DIR/looper-build" verify' "$TMP/v.yml" || fail "the job does not run looper-build verify"
-grep -qxF '    paths: [verify/]' "$TMP/v.yml" || fail "the record is not the job's artifact"
+grep -qxF '    paths: [verify/, verdicts/]' "$TMP/v.yml" || fail "the record and the verdict are not the job's artifacts"
 sed -n '/^verify-report:$/,$p' "$y" | grep -qxF '    - looper-build verify-report' || fail "no report job"
 sed -n '/^verify-report:$/,$p' "$y" | grep -qxF '  needs: [{job: "verify-demo", artifacts: true}]' || fail "the report does not read the verify job's record"
 ! grep -qE '^(gates|security-demo):$' "$y" || fail "a verify run runs the gates or the security checks: $(grep -E '^[a-z]' "$y")"
@@ -2111,6 +2113,7 @@ pass
 NAME="verify: a red run fails, its record red, its failed harness and counterexample kept"
 if build BUILD_SHA="${SHA[verifyred]}" BUILD_VERIFY=true -- verify 2>"$TMP/err"; then fail "a red verification passed"; fi
 verdict_is "fail: just verify exited 1"
+cmp -s "$OUT/build-verdict" "$OUT/verdicts/verify" || fail "the verify job's verdict is not kept for release-report: $(cat "$OUT/verdicts/verify" 2>&1)"
 [[ "$(rec verified) $(rec result)" == "${SHA[verifyred]} fail" ]] || fail "$(cat "$OUT/verify/record")"
 grep -qxF '### com.example.Msg -- verify_port_bounds' "$OUT/verify/failures.md" && grep -qxF 'Counterexample: port = 65536' "$OUT/verify/failures.md" ||
   fail "failures: $(cat "$OUT/verify/failures.md")"
@@ -2122,6 +2125,7 @@ pass
 NAME="verify: a repository with no verify recipe has nothing to verify"
 build BUILD_SHA="${SHA[pass]}" BUILD_TAG=v1.2.3 -- verify 2>"$TMP/err" || fail "failed: $(cat "$TMP/err")"
 verdict_is pass
+[[ "$(cat "$OUT/verdicts/verify" 2>&1)" == pass ]] || fail "the verify job's verdict: $(cat "$OUT/verdicts/verify" 2>&1)"
 [[ "$(rec result)" == none ]] || fail "$(cat "$OUT/verify/record")"
 pass
 
@@ -3557,13 +3561,16 @@ grep -qxF '    BUILD_GATES: ""' <(sed -n '/^gates:$/,/^security-demo:$/p' "$y") 
 grep -qxF '    BUILD_WAIT: ""' "$y" || fail "a release has a wait: $(grep BUILD_WAIT "$y")"
 grep -qxF '    BUILD_SCAN_KIND: "release"' "$y" || fail "not a release's security checks: $(grep BUILD_SCAN_KIND "$y")"
 sed -n '/^release-report:$/,/^[^ ]/p' "$y" > "$TMP/rr.yml"
-for l in '  stage: .post' '  when: always' '  resource_group: release-demo-main' '  dependencies: ["sbom-demo"]' \
+for l in '  stage: .post' '  when: always' '  resource_group: release-demo-main' '  dependencies: ["verify-demo", "sbom-demo"]' \
+         '    BUILD_PUBLISH_TAGS: "arm64, build"' \
          "    BUILD_SHA: \"${SHA[release]}\"" '    BUILD_RELEASE: "main"' '    BUILD_STATUS_URL: "https://gitlab.com/tacplus-dev/build/-/pipelines/1"' \
          '    - looper-build release-report' '    paths: [release/]' \
          "    BUILD_TACPLUS_COMMIT: \"$TPC\"" "    BUILD_PIN_IMAGE: \"us-docker.pkg.dev/tags-example/tacplus/build:2.6.1@$DIGEST_A\"" \
          '  environment:' '    name: seatrials-trigger' '    action: access'; do
   grep -qxF -- "$l" "$TMP/rr.yml" || fail "release-report lacks '$l': $(cat "$TMP/rr.yml")"
 done
+# A branch release's SBOM job runs after a failed publish too, carrying its verdict on to release-report (looper#319).
+sed -n '/^sbom-demo:$/,/^[^ ]/p' "$y" | grep -qxF '  when: always' || fail "a branch release's sbom job does not always run: $(sed -n '/^sbom-demo:$/,/^[^ ]/p' "$y")"
 # The environment is release-report's alone: no other job reaches the trigger token (looper#262).
 [[ "$(grep -cx '    name: seatrials-trigger' "$y")" == 1 ]] || fail "another job has the trigger's environment: $(grep -n -B8 seatrials-trigger "$y")"
 grep -qxF 'token {"permissions":{"contents":"read","metadata":"read"},"repositories":["tacplus"]}' "$TMP/api.log" ||
@@ -3768,6 +3775,7 @@ RBP=(BUILD_RELEASE=main CI_COMMIT_BRANCH=main CI_COMMIT_REF_NAME=main CI_COMMIT_
 build "${RBP[@]}" "${BK[@]}" -- publish 2>"$TMP/err" || fail "publish failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
 RIMG="us-central1-docker.pkg.dev/tacplus-ci/releases/demo:main-${SHA[release]:0:12}@$(cat "$TMP/digest")"
 [[ "$(cat "$OUT/image")" == "$RIMG" ]] || fail "image $(cat "$OUT/image")"
+[[ "$(cat "$OUT/verdicts/publish" 2>&1)" == pass ]] || fail "publish's verdict: $(cat "$OUT/verdicts/publish" 2>&1)"
 grep -q "^gcloud iam workload-identity-pools create-cred-config $RPROV --service-account=$RSA " "$TMP/gcloud.log" ||
   fail "not federated as the release account: $(cat "$TMP/gcloud.log")"
 ! grep -q 'providers/g\|tags-example' "$TMP/gcloud.log" || fail "federated through the tags' provider: $(cat "$TMP/gcloud.log")"
@@ -3778,6 +3786,7 @@ grep -q -- "--output type=image,name=us-central1-docker.pkg.dev/tacplus-ci/relea
 for v in GCP_RELEASE_WIF_PROVIDER GCP_RELEASE_PUBLISH_SA; do
   if build "${RBP[@]}" "${BK[@]}" "$v=" -- publish 2>"$TMP/err"; then fail "published with no $v"; fi
   verdict_is "fail: a release of main publishes as the release account (tacplus-dev/cloud#115): its job has no $v"
+  cmp -s "$OUT/build-verdict" "$OUT/verdicts/publish" || fail "publish's failure is not kept for release-report: $(cat "$OUT/verdicts/publish" 2>&1)"
   [[ ! -s "$TMP/gcloud.log" ]] || fail "federated with no $v: $(cat "$TMP/gcloud.log")"
 done
 grep -q -- " --opt build-arg:VERSION=main-${SHA[release]:0:12}" "$TMP/buildctl.log" || fail "VERSION: $(cat "$TMP/buildctl.log")"
@@ -3801,6 +3810,12 @@ build BUILD_RELEASE=main BUILD_SHA="${SHA[pass]}" CI_API_V4_URL=https://gitlab.e
 grep -q "sbom: publish published no image" "$TMP/err" || fail "sbom does not say so: $(cat "$TMP/err")"
 [[ ! -s "$TMP/syft.log" ]] && ! grep -q '^package-put' "$TMP/api.log" || fail "an SBOM of no image: $(cat "$TMP/syft.log" "$TMP/api.log")"
 [[ "$(cat "$NP/image")" == "none: no Dockerfile" ]] || fail "the sbom job's image artifact: $(cat "$NP/image")"
+[[ "$(cat "$NP/verdicts/sbom" 2>&1)" == pass ]] || fail "the sbom job's verdict: $(cat "$NP/verdicts/sbom" 2>&1)"
+# After a publish that left no image (failed, or never ran), the SBOM job says so and fails, with no verdict of its own (looper#319).
+NI="$TMP/sbom-no-image"; rm -rf "$NI"; mkdir -p "$NI/verdicts"; echo "fail: the image of demo did not build" > "$NI/verdicts/publish"
+if build BUILD_RELEASE=main BUILD_SHA="${SHA[pass]}" BUILD_OUT="$NI" -- sbom 2>"$TMP/err"; then fail "an SBOM after a failed publish passed"; fi
+grep -q "sbom: publish left no image" "$TMP/err" || fail "sbom does not say so: $(cat "$TMP/err")"
+[[ ! -e "$NI/verdicts/sbom" && "$(cat "$NI/verdicts/publish")" == "fail: the image of demo did not build" ]] || fail "$(ls "$NI/verdicts")"
 # A tag's release is its image: none is red, as before; its SBOM too.
 bare="$SRV/repos/github.com/tacplus-dev/demo.git"; git -C "$bare" tag -a v0.9.0 -m v0.9.0 "${SHA[pass]}"
 if build BUILD_SHA="${SHA[pass]}" BUILD_TAG=v0.9.0 CI_COMMIT_TAG=demo/v0.9.0 CI_COMMIT_REF_NAME=demo/v0.9.0 "${BK[@]}" -- publish 2>"$TMP/err"; then
@@ -3813,11 +3828,13 @@ OUT="$NP" verdict_is "fail: no image.tar"
 pass
 
 # release-report's inputs from its plan (looper#262): the tacplus a release is built with.
+# The sbom job's artifacts as release-report gets them: the image, and the SBOM's pass (looper#319).
+sbom_passed() { mkdir -p "$1/verdicts"; echo "$2" > "$1/image"; echo pass > "$1/verdicts/sbom"; } # dir image
 PIN="us-docker.pkg.dev/tags-example/tacplus/build:2.6.1@$DIGEST_A"
 RT=("${RB[@]}" BUILD_TACPLUS_COMMIT="$TPC" BUILD_PIN_IMAGE="$PIN")
 
 NAME="release-report: green, the record moves to the commit, and the release's own status is green (looper#252)"
-rm -rf "$TMP/pkg" "$TMP/put"; A="$TMP/rr-a"; mkdir -p "$A"; echo "$RIMG" > "$A/image"
+rm -rf "$TMP/pkg" "$TMP/put"; A="$TMP/rr-a"; sbom_passed "$A" "$RIMG"
 build "${RT[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$A" -- release-report 2>"$TMP/err" || fail "release-report failed: $(cat "$TMP/err")"
 r="$TMP/put/release-demo/main/record"
 [[ -f "$r" ]] || fail "no record published: $(cat "$TMP/api.log")"
@@ -3835,7 +3852,7 @@ cmp -s "$r" "$A/release/record" || fail "the record is not the job's artifact"
 pass
 
 NAME="release-report: a branch release with no image (no Dockerfile) is green: its record moves, with no image line, and its status says so (looper#302)"
-rm -rf "$TMP/pkg" "$TMP/put"; H="$TMP/rr-h"; mkdir -p "$H"; echo "none: no Dockerfile" > "$H/image"
+rm -rf "$TMP/pkg" "$TMP/put"; H="$TMP/rr-h"; sbom_passed "$H" "none: no Dockerfile"
 build "${RT[@]}" BUILD_SHA="${SHA[pass]}" BUILD_OUT="$H" -- release-report 2>"$TMP/err" || fail "release-report failed: $(cat "$TMP/err")"
 r="$TMP/put/release-demo/main/record"
 [[ "$(cut -d' ' -f1 "$r" 2>/dev/null | paste -sd' ')" == "repo branch commit tacplus run at" ]] || fail "not a record with no image: $(cat "$r" 2>&1)"
@@ -3860,7 +3877,7 @@ build "${RT[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$A" -- release-report 2>
 grep -qF "\"state\":\"success\",\"context\":\"tacplus-dev/release/main\",\"description\":\"green, not released: the release of main is ${SHA[relnext]:0:12}, newer\"" "$TMP/api.log" ||
   fail "the status does not say it is not released: $(grep '^status' "$TMP/api.log")"
 printf 'repo demo\nbranch main\ncommit %s\n' "${SHA[release]}" > "$TMP/pkg/release-demo/main/record"
-B="$TMP/rr-b"; mkdir -p "$B"; echo "us-central1-docker.pkg.dev/tacplus-ci/releases/demo:main-${SHA[relnext]:0:12}@$(cat "$TMP/digest")" > "$B/image"
+B="$TMP/rr-b"; sbom_passed "$B" "us-central1-docker.pkg.dev/tacplus-ci/releases/demo:main-${SHA[relnext]:0:12}@$(cat "$TMP/digest")"
 build "${RT[@]}" BUILD_SHA="${SHA[relnext]}" BUILD_OUT="$B" -- release-report 2>"$TMP/err" || fail "a newer green build failed: $(cat "$TMP/err")"
 grep -qxF "commit ${SHA[relnext]}" "$TMP/put/release-demo/main/record" || fail "the record did not move forward: $(cat "$TMP/put/release-demo/main/record" 2>&1)"
 # One it cannot tell (the recorded commit is not there): the record stays.
@@ -3880,11 +3897,11 @@ done
 [[ ! -e "$TMP/put/release-demo/main/record" ]] || fail "a red release moved the record"
 grep -qF "\"state\":\"failure\",\"context\":\"tacplus-dev/release/main\",\"description\":\"release: just gates exited 3: a gate fails\"" "$TMP/api.log" ||
   fail "not the release's red status: $(grep '^status' "$TMP/api.log")"
-# No verdict of its own (a later job failed): the run says which.
+# No verdict of its own and none of its jobs': publish left none, which the status names (looper#319).
 rm -rf "$TMP/put"; D="$TMP/rr-d"; mkdir -p "$D"
 if build "${RT[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$D" -- release-report 2>"$TMP/err"; then fail "a red release passed"; fi
-grep -q "^why a job of the release failed" "$TMP/put/release-demo/main/red" || fail "$(cat "$TMP/put/release-demo/main/red" 2>&1)"
-# The reason the security job set on this pipeline's commit status stays (cmd_status's "the build failed").
+grep -q "^why publish left no verdict" "$TMP/put/release-demo/main/red" || fail "$(cat "$TMP/put/release-demo/main/red" 2>&1)"
+# The reason the security job set on this pipeline's commit status is read first.
 grep -q '^statuses ' "$TMP/api.log" || fail "the status set already was not read: $(cat "$TMP/api.log")"
 # A failed plan's: its commit from build-sha.
 rm -rf "$TMP/put"; E="$TMP/rr-e"; mkdir -p "$E"; echo "${SHA[release]}" > "$E/build-sha"; echo "fail: no pin: demo has no tacplus.lock" > "$E/build-verdict"
@@ -3895,6 +3912,38 @@ grep -qxF "commit ${SHA[release]}" "$TMP/put/release-demo/main/red" && grep -qxF
 rm -rf "$TMP/put"; F="$TMP/rr-f"; mkdir -p "$F"; echo "fail: tacplus-dev/demo has no main-green" > "$F/build-verdict"
 build "${RT[@]}" BUILD_SHA= BUILD_OUT="$F" -- release-report 2>"$TMP/err" || fail "no release failed its job: $(cat "$TMP/err")"
 [[ ! -e "$TMP/put" ]] && ! grep -q '^status ' "$TMP/api.log" || fail "recorded a release of nothing: $(cat "$TMP/api.log")"
+pass
+
+NAME="release-report: red, the status and the red record name the job that failed and its reason, or the job that left none (looper#319)"
+# rr_red <dir> <expected why>: red, nothing released, its red record's why and its status "release: <why>".
+rr_red() {
+  rm -rf "$TMP/put"
+  if build "${RT[@]}" BUILD_SHA="${SHA[release]}" BUILD_PUBLISH_TAGS="arm64, build-docker" BUILD_OUT="$1" -- release-report 2>"$TMP/err"; then fail "a red release passed"; fi
+  [[ ! -e "$TMP/put/release-demo/main/record" ]] || fail "a red release moved the record: $(cat "$TMP/put/release-demo/main/record")"
+  grep -qxF "why $2" "$TMP/put/release-demo/main/red" || fail "the red record's why is not '$2': $(cat "$TMP/put/release-demo/main/red" 2>&1)"
+  grep -qF "\"state\":\"failure\",\"context\":\"tacplus-dev/release/main\",\"description\":\"$(printf 'release: %s' "$2" | cut -c1-140)\"" "$TMP/api.log" ||
+    fail "the status does not say 'release: $2': $(grep '^status' "$TMP/api.log")"
+}
+V="$TMP/rr-v"; mkdir -p "$V/verdicts"; echo "fail: just verify exited 2 (verify/verify.log)" > "$V/verdicts/verify"
+rr_red "$V" "verify: just verify exited 2 (verify/verify.log)"
+P="$TMP/rr-p"; mkdir -p "$P/verdicts"; echo pass > "$P/verdicts/verify"
+echo "fail: the Dockerfile COPYs server/target/demo.jar, which demo does not track at ${SHA[release]} and its gates did not build" > "$P/verdicts/publish"
+rr_red "$P" "publish: the Dockerfile COPYs server/target/demo.jar, which demo does not track at ${SHA[release]} and its gates did not build"
+# publish never ran (no runner takes its tags: 2026-11-30, every release) or never finished: no verdict, no image.
+N="$TMP/rr-n"; mkdir -p "$N/verdicts"; echo pass > "$N/verdicts/verify"
+rr_red "$N" "publish left no verdict: it never ran (a job before it failed, or no runner takes arm64, build-docker) or never finished"
+# The SBOM failed after publish: its image is in the artifacts, and still nothing is released.
+S="$TMP/rr-s"; sbom_passed "$S" "$RIMG"; echo pass > "$S/verdicts/publish"; echo "fail: the SBOM of demo main could not be made" > "$S/verdicts/sbom"
+rr_red "$S" "sbom: the SBOM of demo main could not be made"
+rm "$S/verdicts/sbom"
+rr_red "$S" "sbom left no verdict: it never ran or never finished"
+# The gates' or security checks' reason this pipeline set first stays, the red record's why too, and is not set again.
+jq -n '[{state: "failure", context: "tacplus-dev/release/main", description: "security: 2 blocking findings", target_url: "https://gitlab.com/tacplus-dev/build/-/pipelines/1"}]' > "$TMP/statuses"
+rm -rf "$TMP/put"
+if build "${RT[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$N" -- release-report 2>"$TMP/err"; then fail "a red release passed"; fi
+grep -qxF "why security: 2 blocking findings" "$TMP/put/release-demo/main/red" || fail "$(cat "$TMP/put/release-demo/main/red" 2>&1)"
+! grep -q '^status ' "$TMP/api.log" || fail "the status was set again: $(grep '^status' "$TMP/api.log")"
+rm "$TMP/statuses"
 pass
 
 NAME="release-report: a build.lock repository's record names no tacplus; a tacplus line that cannot be told is red, nothing released (looper#262)"
@@ -3943,7 +3992,7 @@ build "${RT[@]}" "${T[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$A" -- release
 rm -rf "$TMP/pkg" "$TMP/put"
 if build "${RT[@]}" "${T[@]}" BUILD_SHA="${SHA[release]}" BUILD_OUT="$C" -- release-report 2>"$TMP/err"; then fail "a red release passed"; fi
 ! grep -q '^trigger ' "$TMP/api.log" || fail "a red release started seatrials"
-G="$TMP/rr-g"; mkdir -p "$G"; echo "us-central1-docker.pkg.dev/tacplus-ci/releases/demo:release-1.2-${SHA[relnext]:0:12}@$(cat "$TMP/digest")" > "$G/image"
+G="$TMP/rr-g"; sbom_passed "$G" "us-central1-docker.pkg.dev/tacplus-ci/releases/demo:release-1.2-${SHA[relnext]:0:12}@$(cat "$TMP/digest")"
 build "${RT[@]}" "${T[@]}" BUILD_RELEASE=release/1.2 BUILD_SHA="${SHA[relnext]}" BUILD_OUT="$G" -- release-report 2>"$TMP/err" || fail "$(cat "$TMP/err")"
 grep -qxF "tacplus $TPC $PIN" "$TMP/put/release-demo/release-1.2/record" || fail "a release branch's record names no tacplus: $(cat "$TMP/put/release-demo/release-1.2/record" 2>&1)"
 ! grep -q '^trigger ' "$TMP/api.log" || fail "a release branch's release started seatrials"

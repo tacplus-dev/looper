@@ -21,6 +21,19 @@ the looper then marks it `promoted` or `declined` here with the date.
   none and logs `crates.io proxy … unreachable: crates from crates.io`. Why: NAT data processing is 40% of the bill
   (cloud#134), and every crate a VM's Rust build fetches crosses it. A cargo run inside a gate's `docker build`
   is not covered.
+- **A runner for publish: no branch release can publish until one takes it** (2026-12-01, #319): with
+  `BUILD_BUILDER_IMAGE` empty, `publish-<repo>` runs on `BUILD_DOCKER_TAGS`, `arm64, build-docker`, the VM build
+  pool's tag alone (cloud#70), and that pool's runner (58928680) was paused by 2026-11-26 and removed with the pool by
+  tacplus-dev/cloud#113; none of tacplus-dev/cluster's in-cluster runners holds the tag. So every branch release's
+  publish since #252 has pended until GitLab dropped it, and every release was red with `the build failed` (eventbus,
+  kernel, llmproxy, operator, stratum, gateway, and tacplus's lines too: their publish, which #302 makes pass with no
+  Dockerfile, never starts either). It was inferred, not read: no looper has a token for tacplus-dev/build. #319's
+  status says so once `ci/` pins a looper image with it (`release: publish left no verdict: … no runner takes
+  arm64, build-docker …`). The fix is one of: #172 (rootless BuildKit in a build image with `tacplus-image-build` on
+  the `build` runner, which `build.yaml` already allows; blocked by tacplus#830), a VM runner holding `build-docker`
+  (cloud#130's runner VMs, the socket the build-VMs decision accepts on a disposable VM), or `docker:dind` beside
+  publish on `build-dind` (cluster#73, `needs-decision`: privileged pods). Then `ci/` pins a looper image of main at or
+  after #319 and the hub copies `ci/build.gitlab-ci.yml` into the build project.
 - **The branch releases' context/ live** (2026-11-30, #297): `ci/` pins main-15d4fba
   (`sha256:ce9321d4…`), which has #287's gates keeping `context/` and publish laying it over the checkout; it takes
   the hub's copy of `ci/build.gitlab-ci.yml` into gitlab.com/tacplus-dev/build (no looper has a token for it), then a
@@ -28,13 +41,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   llmproxy#85, stratum#56 and gateway#75 re-released. A check in the plan that `default.image`'s looper-build is
   at least the one a release needs (a version the image reports) would make a stale copy fail by name, not as
   `the build failed`.
-- **A branch release's red status names the job and its reason** (2026-11-29, #287): every release/0.1 that
-  publish could not build (pipeline 3126974860) said only `the build failed`, and the loopers of kernel, eventbus,
-  stratum, gateway, llmproxy and operator, who have no token for tacplus-dev/build, each had to reproduce the
-  release to find which job failed. `release-report` runs after every job of the child pipeline; it could read the
-  failed jobs' `build-verdict` artifacts (gates, `publish-<repo>`: #287's verdicts name the COPY that is missing)
-  with its job token and put the first one's reason in the commit status and the record's `red`, as a land's
-  status quotes its gates' verdict (#144).
 - **A run's git identity and refs set up by the VM, not by the run** (2026-11-27, #274): on looper-vm-tacplus-dev-9zc5
   the run user had no git identity (its `~/.gitconfig` without `user.name`, no `GIT_AUTHOR_*` in its environment), so
   `--checkpoint` and `--land` failed until the run set one in its worktree's config; and the clone's `.git/refs/looper`
