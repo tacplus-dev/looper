@@ -359,6 +359,13 @@ forge_issue_comment() { # repo n body
   esac
 }
 
+forge_issue_close() { # repo n
+  case "$LOOPER_FORGE" in
+    github) gh issue close "$2" --repo "$LOOPER_ORG/$1" ;;
+    gitlab) gl_api PUT "$(gl_project "$1")/issues/$2" --data-urlencode "state_event=close" >/dev/null ;;
+  esac
+}
+
 # A new issue, with its labels; prints its number.
 forge_issue_create() { # repo title body [label...]
   local r="$1" t="$2" b="$3" l a=() url i; shift 3

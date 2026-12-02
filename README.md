@@ -2236,7 +2236,7 @@ and says so: the managers are retired (looper#273; with `LOOPER_MANAGERS=1` it q
 
 ```sh
 looper-vm --repo NAME          # the parent: until idle (exit 0) or SIGTERM (exit 0 within 25 s, each report checkpointed)
-looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] --log FILE   # a local build, once a slot is free (exit 0 pass, 1 fail)
+looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] [--queued EPOCH [--first]] --log FILE   # a local build, once a slot is free (a check's: queued from EPOCH, --first ahead of the rest) (exit 0 pass, 1 fail)
 looper-vm --self-test          # its tools, the container socket and the cache (looper#239's image)
 tests/looper-vm.test.sh        # the parent: two reports that never end and a third started beside them, a list that hangs holding up nothing; SIGTERM: a report's checkpoint, a tree with setsid and timeout children and a report that ignores it, all gone and the parent out within 25 s; idle exit, never while a report runs; a cache with no stamp, an unreadable git store and an unwritable cache; two local builds at once, one green and one red, sharing the cache's dependency caches, each its own checkout; the host's path of the cache (stub docker); the build's own dockerd, its socket the gates' DOCKER_HOST, removed after, one that never answers building nothing, none with LOOPER_VM_DIND_IMAGE empty; the ghcr.io cache (LOOPER_GHCR_MIRROR): the build image and a ghcr.io dockerd image pulled and run through it with the metadata server's token in a Docker configuration outside the cache, removed after, Docker Hub's dind not rewritten, ghcr.io's own when the cache refuses or there is no token, nothing asked for unset; build slots: three builds on two, the third waiting and saying so, the parent counting builds running and waiting and the longest wait, the third taking a freed slot with its wait said, a killed build's marker dropped
 tests/repo-looper.test.sh      # vm-list: a VM's list names the runs a stopped VM left; vm-sigterm: a report's SIGTERM is its checkpoint and comment within 25 s, then, the disk gone, the next VM lists and resumes it from the forge; vm-store: two reports' clones borrow one store, made once; vm-build: --build is a local build, its log's path in the verdict; vm-build-slot: a build waiting for a slot says so, and how long; vm-build-cap: the run past LOOPER_VM_BUILDS_PER_ISSUE is stopped, checkpointed, its issue told; vm-mr-red, vm-mr-green, vm-mr-main-green (#250): red opens nothing; green opens the merge request with its evidence, the issue held until it is merged, then freed and its next run told; built on main-green, behind main, its own commits alone; vm-mr-sent-back, vm-mr-open-sent-back: closed unmerged, or left open by the merger with the issue freed, its next run told to read why and land again; vm-claim-held, vm-claim-lapsed: another run's live claim starts nothing, a lapsed one is taken and given up
@@ -2370,7 +2370,18 @@ state of the check in one gate's age; a check `pending` over `LOOPER_CHECK_LOST`
 waiting for a build slot, one building) is lost. A check cut off under way (SIGTERM: its machine stopped, or replaced
 by a re-pin) posts the loss on the head, still `pending` (`checking <sha7>: cut off ...`), so `needed` says yes and
 the next start checks it again at once; a closed state stays closed. Whether a re-pin replaces a running check
-machine at all is cloud's (its instance groups' update policy).
+machine at all is cloud's (its instance groups' update policy). **A check that runs nothing is seen, and filed**
+(looper#365: tacplus main went three merges on 2026-12-02 without a state of the check, its machine running idle, until
+someone read a diagnose job): `needed`'s line ends `none started` while no merge since `main-green` has a state of
+the check, the sign of a machine that runs and checks nothing (a running check says `checking` within a minute of main
+moving), which the orchestrator restarts (cloud's); and with `--alarm` a check down or lost files one issue in
+`LOOPER_CHECK_ALARM_REPO` (default `looper`; `bug`, `priority:high`, `looper:main-check`, not `approved`: a person
+reads the machines' lines first), a comment on it each time main's head moves on with the check still down, nothing
+while the head is the same (the orchestrator asks every minute; its record `NAME.alarm` in `LOOPER_CHECK_DIR`), and
+once main is checked again a comment and the issue closed. Why it is down is in the orchestrator's lines (cloud's
+`looper-vm.sh kick` on the merger's machine) and the check machine's own, in tacplus-ci's Cloud Logging:
+`looper-vm kick-lines [--since TIME] [--group check-NAME]` prints them, oldest first, as the diagnose job's `KICK`
+section (the web pipeline's manual `looper-vm-diagnose-kick`, as the plan's identity, which reads the project's logs).
 
 - **Green** moves `main-green` (the branch `refs/heads/main-green`) to the commit, which gets the status
   `looper/rolling-check` success. **Loopers build on `main-green`**: on a looper VM a report's new branch starts there
@@ -2397,12 +2408,16 @@ machine at all is cloud's (its instance groups' update policy).
   the old one first; a build under way goes on. The check's lag per repository is in the nightly recap.
 - **Several repositories at once, the longest wait first, each head on the set its diff calls for** (looper#348: on
   2026-12-01 the org's machine, one slot, held merge requests 2 to 4 hours behind fifteen repositories' moved mains at
-  a third of its CPU). A check machine's `LOOPER_VM_BUILDS` defaults to three quarters of its CPUs, at least 2 (3 on
-  check-tacplus-dev's 4), each builds line logging the load to size it from; a repository's check stays one child,
-  so never two heads of one repository at once. Each check's builds queue for the slots by the time of its main's
-  oldest unchecked merge (`looper-vm build --queued`), not by when they asked, so the longest wait goes first, and a
-  head cut off by a replaced machine (still `pending`, looper#331) is checked again first on the new one: its build
-  starts over (a running build cannot outlive its machine), its place in the queue does not. A head whose changes
+  a third of its CPU). A check machine's `LOOPER_VM_BUILDS` defaults to half its CPUs, at least 1 (2 on
+  check-tacplus-dev's 4: looper#365 measured three at once there on 2026-12-02, each 70 to 108 minutes, two to three
+  gates' age, at 60 to 68% of its CPU), each builds line logging the load to size it from; a repository's check stays
+  one child, so never two heads of one repository at once. Each check's builds queue for the slots by the time of its
+  main's oldest unchecked merge (`looper-vm build --queued`), not by when they asked, so the longest wait goes first,
+  and a head cut off by a replaced machine (still `pending`, looper#331) is checked again first on the new one: its
+  build starts over (a running build cannot outlive its machine), its place in the queue does not. A repository with a
+  green merge request waiting (one open into main whose head has `looper/gates` success) goes ahead of all those with
+  none (`looper-vm build --first`, looper#365: the merger held 14 green merge requests in 8 repositories behind checks
+  none waited on). A head whose changes
   since `main-green` map to a lighter gate set than full is checked on that set alone, chosen as a merge request's
   build is (`repo-looper --gate-set main-green HEAD`, by `main-green`'s `gates.yaml`; `LOOPER_CHECK_GATE_SET`): a
   ROADMAP.md or STATE.md line builds `docs`, its green `open: green <sha7> on docs (...)`; a change no set names, or to
@@ -2414,7 +2429,10 @@ machine at all is cloud's (its instance groups' update policy).
   newest on main's first-parent line the state: success open, pending checking (open), failure closed; its description
   what it is (`open: green <sha7>`, `checking <sha7>`, `bisecting ...`, `reverting <sha7>: allow looper/revert-<sha7>`,
   `fix-main #N: allow looper/NAME-N`, `outside #N: ...`). While it is red only the `allow` branch, the recovery's own,
-  may merge.
+  may merge. A `pending` state left on a head main moved on from (a check stopped for a newer head, or cut off) is
+  ended as the newer head is checked: `error`, `superseded: main moved on to <sha7>, checked there`, which the gate
+  reads as no state; and until one is, `needed` counts a pending state over `LOOPER_CHECK_LOST` on such a head as none
+  started (looper#365: cluster's `checking` on a head its main had left never resolved).
 - **The gate** (looper#251's bound, D2, and the panel's 10): `looper-check gate --repo NAME --branch BRANCH --sha HEAD
   --dir CLONE`, which the merger asks before each clean merge (`LOOPER_MERGER_GATE`), on its own machine with its own
   token: exit 0 open, 1 closed, its one line why. Closed with no `main-green`, `main-green` off main's first-parent
@@ -2432,12 +2450,13 @@ the check: down, not slow. Closed for a head that builds on a merge main reverte
 
 ```sh
 looper-vm check --repo NAME | --org ORG [--except NAME,...]   # a check machine: a looper-check per repository, exit 0 once all are idle
-looper-check needed --repo NAME   # the orchestrator's: exit 0 main's head needs a check (its line: how long main waited, down, lost), 1 not (checked, or unpinned), 2 unreadable
+looper-check needed --repo NAME [--alarm]   # the orchestrator's: exit 0 main's head needs a check (its line: how long main waited, none started, down, lost), 1 not (checked, or unpinned), 2 unreadable; --alarm: a check down or lost filed (looper#365)
+looper-vm kick-lines [--since TIME] [--group check-NAME] [--project ID]   # the diagnose job's KICK section: the orchestrator's lines and the check machine's own, from Cloud Logging (exit 1 unreadable)
 looper-check --repo NAME [--until-idle]   # the check, back to back, until SIGTERM (or main unmoved)
 looper-check once --repo NAME  # one pass: exit 0 green, unmoved or unpinned, 1 red (handled), 2 no verdict or GitHub unreadable
 looper-check gate --repo NAME --sha SHA [--branch BRANCH] [--dir CLONE]   # the merger's, before each clean merge: exit 0 open, 1 closed (down, red but for its branch, the bound, a reverted change)
-tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again); down and lost (needed's line: main's wait, down past one gate's age with none started, a pending check lost past LOOPER_CHECK_LOST, the gate's held line down, not slow); cut off (SIGTERM under way: the loss posted, still pending, checked again; a red state kept); scaled (docs-only merges checked on docs, a code change on full, LOOPER_CHECK_GROUPS as given, queued by the oldest unchecked merge); queue (its place in the queue posted while its build waits, then building, the gate's held line naming it)
-tests/looper-vm.test.sh        # check-machine: a looper-check per repository of the org less --except's, as the check's app, one that ends started again while another checks, SIGTERM; check-idle: every check idle, exit 0; its LOOPER_VM_BUILDS three quarters of its CPUs (looper#348); build-slots: builds queued by --queued, the oldest first, each saying how many repositories are ahead of it
+tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked, the old head's checking superseded); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again); down and lost (needed's line: main's wait, none started while no merge since main-green has a state, down past one gate's age with none started, a pending check lost past LOOPER_CHECK_LOST, the gate's held line down, not slow); alarm (--alarm: a check waiting files nothing, a down or lost one one issue in LOOPER_CHECK_ALARM_REPO, not approved, a comment as main's head moves and none for the same head, the open issue found with its record lost, a comment and the issue closed once checked); cut off (SIGTERM under way: the loss posted, still pending, checked again; a red state kept); scaled (docs-only merges checked on docs, a code change on full, LOOPER_CHECK_GROUPS as given, queued by the oldest unchecked merge); queue (its place in the queue posted while its build waits, then building, the gate's held line naming it); superseded-read (looper#365: a superseded state read as none by the gate, a lost pending on a head main left none started); first (a green merge request open into main: the check's builds --first, none or a pending one not)
+tests/looper-vm.test.sh        # check-machine: a looper-check per repository of the org less --except's, as the check's app, one that ends started again while another checks, SIGTERM; check-idle: every check idle, exit 0; its LOOPER_VM_BUILDS half its CPUs (looper#348, looper#365); build-slots: builds queued by --queued, the oldest first, each saying how many repositories are ahead of it, one --first (a green merge request waits on it) ahead of older ones; kick-lines (looper#365): the kick's lines since a time, oldest first, for a group with its machine's own after, none said, gcloud's refusal said (exit 1)
 ```
 
 ## Running it
