@@ -2215,9 +2215,9 @@ label, then oldest, and its pull requests into release lines (below):
   `looper-check gate --repo NAME --branch BRANCH --sha HEAD --dir CLONE` (`LOOPER_MERGER_GATE`), exit 0 open,
   anything else closed, its one line the reason the merger logs. Closed with no `main-green` or no state of the check,
   while the check is red, bisecting or reverting (open then for the recovery's own branch alone), past 4 merges on
-  main unchecked or the oldest of them older than its age, or for a head that builds on a merge main reverted. Asked
-  again for each merge, so the pass's own count at once; a gate that cannot be asked (no `looper-check`, GitHub
-  unreadable) is closed: the merger is live only with the check. Conflicts go back whatever it says.
+  main unchecked or the oldest of them older than its age, or for a head that builds on a merge main reverted without
+  its revert. Asked again for each merge, so the pass's own count at once; a gate that cannot be asked (no
+  `looper-check`, GitHub unreadable) is closed: the merger is live only with the check. Conflicts go back whatever it says.
 - **Release lines** (looper#317: nothing merged a backport; tacplus#390 held 25 issues for three weeks, and the org had
   291 pull requests open into release branches): the pass takes the open pull requests into `release/X.Y` too, oldest
   first, at most every `LOOPER_MERGER_RELEASE_EVERY` seconds (1800: about 7 requests each). One is **merged** (a merge
@@ -2346,8 +2346,9 @@ machine at all is cloud's (its instance groups' update policy).
   `main-green`, or the oldest of them `LOOPER_CHECK_MAX_AGE` minutes old (one gate's age: full's `minutes` in main's
   `gates.yaml`, else 70 for tacplus and 30 for the others), its line saying when none of those merges has a state of
 the check: down, not slow. Closed for a head that builds on a merge main reverted
-  (the merge or its merged side an ancestor) with no revert of that revert: merging the same branch again would bring
-  back only its later commits.
+  (the merge or its merged side an ancestor) without that revert and with no revert of that revert: merging the same
+  branch again would bring back only its later commits; its line says to rebase onto main. A head with the revert in it
+  (cut from, rebased onto or merged with a main that has it) carries no reverted work and is not held (looper#350).
 
 ```sh
 looper-vm check --repo NAME | --org ORG [--except NAME,...]   # a check machine: a looper-check per repository, exit 0 once all are idle
