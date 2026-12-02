@@ -427,7 +427,8 @@ bp 2 11 2.6
 bp 3 11 2.7
 line 2.7 30
 [[ "$(merger)" == 0 ]] || fail "exit"
-has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by #2 -->"
+# A backport holds no issue (looper#342): what was Blocked-by it is not repointed to another.
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by none -->"
 has "$FIX/calls" "PATCH issues_1 state=closed"
 hasnt "$FIX/calls" "create "
 has "$FIX/calls" "merge pulls_2_merge sha=h2"
@@ -444,13 +445,16 @@ bp 4 368 2.7 false; line 2.7 30
 [[ "$(merger)" == 0 ]] || fail "exit"
 has "$FIX/calls" "create --repo tacplus-dev/alpha --title Backport #368 again: #1 into release/2.6 conflicts with the line --body"
 has "$FIX/calls" "--label bug --label approved"
-has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by #900 -->"
+# A backport holds no issue (looper#342): what was Blocked-by it is not repointed to the new issue, and the new
+# issue's run ends on Depends-on lines, never Blocked-by.
+has "$FIX/calls" "mark 1 <!-- looper-merger: closed; replaced by none -->"
+has "$FIX/calls" "\`Depends-on: #<pull request>\`"; hasnt "$FIX/calls" "End the run with a \`Blocked-by"
 has "$FIX/calls" "PATCH issues_1 state=closed"
 has "$FIX/calls" "create --repo tacplus-dev/alpha --title Backport #12 again: #2 into release/2.6 has red checks --body"
 # One issue a fix: #368's backport into release/2.7 goes back to the same one.
 [[ "$(grep -c '^create .*Backport #368' "$FIX/calls")" == 1 ]] || fail "a second issue for #368"
 has "$FIX/calls" "comment 900 The merger sent back #4, the backport of #368 to \`release/2.7\`, too: it conflicts with release/2.7 at h4"
-has "$FIX/calls" "mark 4 <!-- looper-merger: closed; replaced by #900 -->"
+has "$FIX/calls" "mark 4 <!-- looper-merger: closed; replaced by none -->"
 has "$FIX/calls" "PATCH issues_2 state=closed"
 hasnt "$FIX/calls" "merge pulls_"
 has "$FIX/out" "#1 (release/2.6): closed: it conflicts with release/2.6 at h1; sent back to #900"

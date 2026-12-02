@@ -14,6 +14,23 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `looper:landing` (telling an issue whose land was queued), and opens its relock as a merge request. Everything below about
   managers, the merge train and `looper:landing` is the old flow, kept behind `LOOPER_MANAGERS=1` (the hub's rollback) until
   step 2 deletes it with the GitLab land builds; live once the hub copies the CI files with an image of this change.
+- **The release cycle** (#342; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, Jody, 2026-12-01): `Blocked-by:`
+  only for what an issue's work cannot be written without; another component's open problem is a `Depends-on:` note a run
+  writes to its outcome (it does not end the run) and the looper adds to the body, holding nothing; a `Blocked-by:` of a
+  backport (a pull request into `release/X.Y`), a release or tag, a relock, a floor move or another repository's security
+  fix is taken as a `Depends-on:` (`never_block`, by base branch, title and `security` label); the work prompt's rule 9 and
+  the scan's say so and point at the decision. The security gate's pre-release mode, `BUILD_SECURITY_PRE_RELEASE`
+  (looper-scan's default off; `"1"` in ci/build.gitlab-ci.yml, one line the external release removes): a land's build fails
+  only on a finding its change adds in its own code (a file it touched, not standing, not generated, not a base image, not
+  another tacplus-dev component's dependency) and on any secret; a nightly and a release keep the full policy; every
+  finding has an `owner`, and the nightly scan files another repository's on it (one issue, `<!-- looper-security-of: -->`,
+  then comments). No ceremony: the scan files no red release for a line main's `release-lines.yaml` retires, moves no
+  tacplus pin at a release line (`tacplus: X.Y.Z`, its `build_image:`, the tacplus build image's FROM at a line's, a
+  patch's or a line's dated tag: a component follows tacplus main, its pin relocked with no issue, #344) and asks for no
+  floor move; the merger's backport re-filings end on
+  `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
+  approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
+  this change; the hub strips the old `Blocked-by:` lines of those kinds.
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
   the Mac (#24); it starts the pipeline for a ready issue with no report job, that issue read itself first (the search lags: #175, one request more a start; the plan reads each it plans so too), or a
@@ -100,24 +117,22 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   was set and the manager's clearing of it failed);
   `bug` and `feature` labels in every repository, unlabelled issues classified first, bugs fixed and released as
   the next patch, features built only when a ROADMAP.md links them (else a design proposal and `needs-decision`),
-  the scans file bugs as `bug`, one issue per cause and not per finding, blocked from the start (its `Blocked-by:` lines)
-  when the fix is another repository's open issue (#129), never approve a feature, and read the roadmaps before
+  the scans file bugs as `bug`, one issue per cause and not per finding, with its `Depends-on:` lines (#342; before it,
+  `Blocked-by:`) when the fix is another repository's open issue (#129), never approve a feature, and read the roadmaps before
   opening an issue, and check STATE.md's Blocked on against the issues' states, a closed one an approved bug (#132); an
   issue's run files the change its issue needs in another repository of the org (its other half) there, `approved` with
   it, its body's first line `Parent: <org>/<repo>#N` naming it, and the looper approves one its outcome waits on that
   was filed without (#218); such a follow-up, a feature no ROADMAP.md links, inherits its parent's approval when the
-  looper's app filed it, its parent is open or done, approved, on a roadmap and named it in a looper comment, and the
+  looper's app filed it, its parent is open or done and approved (since #342 it need not be on a roadmap nor have named
+  it, and an inherited approval passes on), and the
   model finds it within the parent's scope (no production, standing cost, security or gate exception): built, its
-  inherited ROADMAP.md line committed on its branch and let through by the manager with its land, one level only
+  inherited ROADMAP.md line committed on its branch and let through by the manager with its land
   (#264); the
-  relock (#212): the nightly scan, before its model, moves main's pins by digest (each pin file's `build_image:`, each Dockerfile
-  FROM) to their tags' digests now, the tacplus build image at a patch tag and tacplus.lock's `tacplus:` to the line's newest
-  released patch, files one approved `bug` a repository for the moves (`<!-- looper-relock -->`) and queues the relock on its
+  relock (#212): the nightly scan, before its model, moves main's pins by digest (each Dockerfile FROM but the tacplus
+  build image's at a release line: never moved since #342) to their tags' digests now, files one approved `bug` a repository for the moves (`<!-- looper-relock -->`) and queues the relock on its
   branch with the manager's identity, `looper:landing`, for the merge train to land on its gates; an open one with its branch
-  on origin left to it; the nightly maintenance (#226, tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md): a CI image
-  (build.lock's tacplus build image, any pin of it at its line's tag or a dated one) moves to its line's newest dated build
-  (`build:<YYYYMMDD>-<commit>`, the dated tag at `build:X.Y`'s digest now; a dated pin's line the oldest release branch holding its
-  commit, none unread), never a floating tag, every other file naming the moved ref with it but markdown, and the scan's model fixes
+  on origin left to it; the nightly maintenance (#226, tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md;
+  a CI image's move to its line's newest dated build ended with #342): every other file naming a moved ref moves with it but markdown, and the scan's model fixes
   the CI tools' advisories of the security report (a bump of the tool's pin, else a 14-day exception for that binary), its
   `security-exceptions.yaml` and `ci/` changes alone landed with the moves as one land on the relock issue, which names them; a release
   Dockerfile's `FROM` at a floating tag (not a CI image's under `ci/`, nor a test's), a builder stage's and a global `ARG`'s default too,

@@ -4,6 +4,20 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A `Depends-on:` the looper reads, not only writes** (2026-12-01, #342; tacplus-dev/roadmap
+  decisions/release-cycle-2026-12-01.md): #342 makes another component's open problem a `Depends-on:` note that holds
+  nothing, and takes a `Blocked-by:` of a backport, a release or tag, a relock, a floor move or another repository's
+  security fix as one (`never_block`, by the forge's base branch, title and `security` label). The title rules are a
+  floor under the prompt's rule 9, not a classifier: an issue titled otherwise still holds. Next: (1) the recap
+  counts the notes beside the blocks per repository, so the hub's daily flow report sees which components others
+  wait on; (2) the kicker's looper#276 path (a `Blocked-by:` pull request closed without merging makes its issue
+  `needs-decision`) is reconsidered under rule 3: a closed-unmerged pull request is never a block, so its line could be
+  taken out and the issue started, with a comment, rather than held for a member; (3) once the hub has stripped the
+  old lines, a weekly sweep lists any new `Blocked-by:` that `never_block` would have taken, to tighten its rules;
+  (4) the children parked `needs-decision` before #342's inheritance rule (tacplus#1061, kernel#93, stratum#62,
+  tenantecho#19, coop#25, cloud#148) stay parked until someone removes the label: the looper could take it off
+  a looper-filed child whose parent is approved, once, so the next run inherits.
+  Why: the decision's "Done when" is no new block of those kinds for a day; these keep it so without a person.
 - **A change to `ci/build.gitlab-ci.yml` files its copy's bump in cloud** (2026-12-02, #363; tacplus-dev/cloud#151):
   tacplus-dev/build runs cloud's copy of the file at `build_ci_commit` (cloud's `stacks/gitlab/main.tf`,
   `ci/build-ci.sh`). Nothing here notices when that copy falls behind `ci/`. #293's retired-line skip was in `ci/`'s

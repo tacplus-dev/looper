@@ -62,8 +62,9 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   kept 30 days, also when the job fails): the runner VM is gone after the job, so the issue comments
   link the job, not a path on it. See [After a run](#after-a-run).
 - **The nightly scan** changes no code: it files a `bug` per finding (dependency vulnerabilities,
-  gates failing on main, pins off the latest MAJOR.MINOR line, a STATE.md `Blocked on` that names a closed
-  issue, main's ruleset failing `looper-ruleset check`: looper#233). A pin behind its line's newest patch or build or its tag's digest, and its model's fixes of the CI tools'
+  gates failing on main, a STATE.md `Blocked on` that names a closed
+  issue, main's ruleset failing `looper-ruleset check`: looper#233); never a floor move nor a relock of tacplus's own pins,
+  which follow tacplus main's build (looper#342). A base image behind its tag's digest, and its model's fixes of the CI tools'
   advisories, are one `bug` whose land the looper queues for the manager, which lands it on the gates (looper#212,
   looper#226). Mechanical fixes are filed `approved`,
   the rest `needs-decision`; ideas for new behaviour go to PROPOSALS.md (see [Bug or feature](#bug-or-feature)).
@@ -217,15 +218,15 @@ looper creates both labels in a repository that lacks them.
   feature is neither built nor proposed (`looper:stuck`).
 - **A follow-up inherits its parent's approval** (#264): a feature no ROADMAP.md links is built all the
   same when the looper's own app (`LOOPER_APP`, default `tacplus-looper[bot]`) filed it, its body's first
-  line is `Parent: <org>/<repo>#N`, that parent is open or closed as done, `approved`, linked by a ROADMAP.md
-  on main (its repository's or the platform's), and has a comment of the looper's app linking the follow-up.
+  line is `Parent: <org>/<repo>#N`, and that parent is open or closed as done and `approved`: a component's
+  part of an approved feature is approved (#342, tacplus-dev/roadmap `decisions/release-cycle-2026-12-01.md`),
+  so the parent need not be on a roadmap itself nor have named the follow-up, and an inherited approval passes on.
   The model then judges its scope first (the run's `inherit/`): production, a new standing cost, a security
   or gate exception, or anything outside the parent's stated scope is proposed as above, saying why. One that
   inherits is commented so (once: a later run judges it no more), and the looper commits its ROADMAP.md
   line on its branch, `- Inherited (looper#264): <title> (#N), the other half of <parent>, ...`, which
   reaches main with its land: the manager lets a land change ROADMAP.md by its own inherited line alone, the
-  inheritance checked again. One level only: a parent on a roadmap by its own inherited line passes on its
-  first parent's, which must itself have named the follow-up (the line says `itself inherited from <it>`).
+  inheritance checked again. A feature with no approved parent still needs Jody.
 - **Before opening any issue**, every looper prompt and the scans read the repository's ROADMAP.md and the
   platform's (`ROADMAP.md` and `items/`): a feature already on a roadmap gets no new issue, but one
   (`feature`) asking for that entry to be prioritized, linking it and saying why now.
@@ -242,37 +243,34 @@ looper creates both labels in a repository that lacks them.
   nightly scan reads it against the forge: the looper reads the state of each issue the item names (`#N`, the
   repository's; `owner/repo#N`; on its line and the lines that continue it) into the run's `blocked-on.txt`, and the
   scan's prompt lists the closed ones: one `bug`, `approved`, to rewrite the line (drop each, or name what blocks now).
-- **The relock** (looper#212): a pinned image follows its line's newest patch, by a commit the merge train lands. Nothing
-  moved a pin but a person: kernel, stratum, eventbus and redo pinned tacplus `build:2.6.1` while the 2.6 line was at
-  2.6.13, whose image fixed 86 HIGH and CRITICAL CVEs their gates, compilers and security checks all ran with. The
-  nightly scan, before its model, reads main's pins: each pin file's (`tacplus.lock`, `build.lock`) `build_image:` and
-  each Dockerfile `FROM` by digest moves to its tag's digest now, the tacplus build image at a patch tag to its line's
-  newest released patch (tacplus-dev/tacplus's releases, no draft or prerelease, never backwards), and `tacplus.lock`'s
-  `tacplus:` with it, as `tacplus pin` writes them; the moves are the run's `relock.txt`, a pin it could not read
-  `relock-unread.txt`. Any move is one `bug` of the repository, `approved` (its body carries `<!-- looper-relock -->`;
-  one open at a time), and the relock is its land: a commit on main and the checkpoint carrying `.looper/land`, on the
-  issue's branch, pushed with the manager's identity (no new credential) and `looper:landing`, so the manager lands it
-  on the gates its diff calls for (full, for a pin) like any land. Green, the issue's next run closes it; red, it fixes
-  what came back. An open relock issue whose branch is on origin (queued, or its report's work) is left to it; one
-  without gets the next relock, said in a comment. The scan's model files nothing for a pin's patch or digest, only a
-  floor off the latest MAJOR.MINOR line, and checks what the looper could not read.
+- **The relock** (looper#212): a pinned base image follows its tag, by a commit the merge train lands. Nothing moved a
+  pin but a person: kernel, stratum, eventbus and redo kept build images whose fixes for 86 HIGH and CRITICAL CVEs
+  reached none of their gates. The nightly scan, before its model, reads main's Dockerfiles: each `FROM` by digest
+  moves to its tag's digest now (never backwards); the moves are the run's `relock.txt`, a ref it could not read
+  `relock-unread.txt`. **tacplus's own pins are not the scan's** (looper#342; tacplus-dev/roadmap
+  `decisions/release-cycle-2026-12-01.md`, rule 5): a pin file's (`tacplus.lock`, `build.lock`) `tacplus:` and
+  `build_image:`, and a `FROM` of the tacplus build image by digest, follow tacplus main's build (tacplus-dev/tacplus#1154):
+  a pin of main is relocked with no issue (looper#344, below), and one at a release line is never moved
+  here: the scan files no floor move and no relock to a line for them, in no repository. Any move is one `bug` of the repository, `approved` (its body carries
+  `<!-- looper-relock -->`; one open at a time; titled `Base images behind their tags: relock (...)`), and the relock
+  is its land: a commit on main and the checkpoint carrying `.looper/land`, on the issue's branch, pushed with the
+  manager's identity (no new credential) and `looper:landing`, so the manager lands it on the gates its diff calls
+  for like any land (on a looper VM, its merge request, looper#273). Green, the issue's next run closes it; red, it
+  fixes what came back. An open relock issue whose branch is on origin (queued, or its report's work) is left to it;
+  one without gets the next relock, said in a comment. The scan's model files nothing for a pin's digest, and checks
+  what the looper could not read.
 - **The nightly maintenance** (looper#226; tacplus-dev/roadmap `decisions/security-gates-ship-only-2026-11-23.md`)
-  extends the relock. A CI image is re-pinned to its tacplus line's newest **dated** build tag
-  (`build:<YYYYMMDD>-<commit>`, immutable), by digest, never a floating tag (cluster#54: `build:2.6` moved and broke
-  every cluster build). That covers `build.lock`'s tacplus build image, at any tag, and any pin of that image at its
-  line's tag (`build:2.6@…`) or at a dated tag, in a pin file or a Dockerfile `FROM`. tacplus publishes a dated tag
-  with every build of a line (a release's, its nightly rebuild on current packages: tacplus-dev/tacplus#966) and
-  moves the line's tag to it. The line's newest build is therefore the dated tag at the digest `build:X.Y` names
-  now (the registry's tag list), and a dated pin's line is the oldest whose `release/X.Y` branch holds the commit
-  its tag names (tacplus's compare API). A dated pin no release branch holds is main's (below), never moved to a
-  line. The same image at a patch tag stays as it is. Every other tracked file that names a moved ref moves with
-  it (the CI file's image, `pin.yaml`'s `job:`, a Dockerfile's `ARG`), but markdown, which says what was. The
-  scan's model then fixes the CI tools' advisories of the build's security report (item 5 of its prompt), in a
+  extends the relock. A CI image of the tacplus build image at a release line (`build.lock`'s, or a `FROM` of it at
+  a line's, a patch's or a line's dated tag) is never moved here (looper#342, above); a dated pin's line is read
+  (the oldest `release/X.Y` branch holding the commit its tag names, tacplus's compare API) only to tell it from
+  main's: a dated pin no release branch holds is main's (below). Every other tracked file that names a moved ref
+  moves with it (the CI file's image, a Dockerfile's `ARG`), but markdown, which says what was. The scan's model
+  then fixes the CI tools' advisories of the build's security report (item 5 of its prompt), in a
   binary the repository's CI tool script installs (`ci/tools.sh` or its equivalent). It bumps the tool's pin to
   the newest upstream release that fixes it. If none does, it adds an entry to `security-exceptions.yaml` for that
   binary alone (`where`), for 14 days, naming the advisory and the release it waits on. It writes what it did to
   the run's `tools.md`. The looper takes its changes to `security-exceptions.yaml` and under `ci/` (nothing else
-  of its but PROPOSALS.md) with the pins' moves, as one commit and one land on the maintenance issue (the relock
+  of its but PROPOSALS.md) with the base images' moves, as one commit and one land on the maintenance issue (the relock
   issue, `<!-- looper-relock -->`), which names the advisories, so no other issue is filed for them. When that
   issue is already at work, the model only comments its fixes there. A repository whose CI file the hub pins
   (cloud, cluster: `ci/pin.sh`) gets its land the same way, and the hub re-pins after it merges.
@@ -310,7 +308,19 @@ too (looper#87). On GitHub it may name a pull request, by number or by its URL (
 for a pull request). One closed without merging is closed too, but what the issue waited on never landed: the kicker
 does not start it; it says so on the issue and labels it `needs-decision`, which holds it until a member takes the
 line out or names what replaces it. A run whose outcome names an open pull request names the open issues it closes
-too, as lines of their own. The [nightly recap](#nightly-recap) lists every open issue whose blockers are all closed,
+too, as lines of their own.
+
+**The release cycle** (looper#342; tacplus-dev/roadmap `decisions/release-cycle-2026-12-01.md`, Jody, 2026-12-01): the
+components are built in parallel and brought together for the release, so `Blocked-by:` is only for what an issue's
+work cannot be written without (an interface that is not defined yet). Another component's open problem is a note: a
+line `Depends-on: tacplus-dev/<repo>#N` (or `#N`, or the URL), which nothing reads as a blocker; the run that finds it
+writes it to its `outcome` (it does not end the run), lands its own part and goes on, and the looper adds it to the
+issue's body. Waiting for a tag, a release, a relock, a floor move, a backport, a pull request closed without merging,
+another repository's security fix or fleet-seatrials' integration red (filed on the component that owns it) is never
+a block: the run's prompt (rule 9) says so, and a `Blocked-by:` the run writes anyway for an open pull request into a
+`release/X.Y`, or an issue titled as a backport, a release or tag (`Release v2.8.0`), a relock or a floor, or another
+repository's issue labelled `security` or titled with an advisory's id or a scanner's finding, is taken as a
+`Depends-on:` instead (`never_block`), said in a comment. The lines already in bodies are the hub's to strip. The [nightly recap](#nightly-recap) lists every open issue whose blockers are all closed,
 with its age and what else holds it.
 
 Waiting on another run (looper#171): a report whose work waits on another run's result (a GitLab pipeline or job, a
@@ -425,14 +435,15 @@ helper of the handler's is not seen: the model reads those.
 looper-trace check .           # at a service's root
 tests/looper-trace.test.sh     # a fixture service in Go and in Rust (one causal and one unrelated call, a background loop, a propagation test): passes when right; flags a dropped trace_id on the causal call and never the unrelated one, a marker without a reason, a handler with no propagation test; a seam taking a row by value and its trace_id as a parameter (carried, the row's trace_id dropped, covered through the handler's test); the trace_id through a variable, a builder, a forwarded tonic request, a client in a variable or behind an accessor; generated code, other libraries' clients and functions taking only references not read as handlers; Java named, not read
 tests/repo-looper.test.sh      # other-repo-half-approved: the prompt's rule 1 files an issue's other-repository half approved, its Parent line naming it, and the issue waits on it; other-repo-half-unapproved: one it waits on filed without approved is approved with it, said on it, one whose Parent line names another issue, or none, is not (#218)
+tests/repo-looper.test.sh      # depends-on-noted, depends-on-nothing-pushed: an outcome's Depends-on lines added to the body, never read as blockers, the run's own part landed and the issue resumed, never stuck; rule 9 in the prompt (the release cycle, #342); blocked-by-never-kinds(-only): a Blocked-by of a backport (a pull request into release/X.Y, a `Backport` title), a release or tag, a relock, a floor move or another repository's security fix taken as a Depends-on, one the work cannot be written without kept (#342)
 tests/repo-looper.test.sh      # prompt-trace-rule, scan-trace: the rule in the work prompt, the scan's check on main and its item 5
 tests/repo-looper.test.sh      # scan-blocked-on: STATE.md's Blocked on read against the issues' states, the closed ones the scan's item 6 (#132)
 tests/repo-looper.test.sh      # retired-modes, retired-land, retired-history, retired-history-reopened, retired-relock, retired-propose-vm: the managers retired (LOOPER_MANAGERS unset): --manage, --verdict and --merge exit 0 touching nothing; --land off a VM queues nothing; a closed issue's HISTORY.md line waits on its branch and the nightly scan commits it with the planning files and a recent release's line (not an old one's), deletes the branch, and adds nothing the next night, leaving a reopened issue's; the relock a merge request on looper/mr-alpha-N, left to itself while open; a proposal's --land on a VM a merge request (#273)
 tests/looper-dispatch.test.sh  # retired-plan-vm-up, retired-plan-vm-down, retired-plan-no-vm, retired-kick, retired-kick-vm-down: no manager planned or kicked, no report planned for a repository on no VM or whose VM did not start (#273)
 tests/repo-looper.test.sh      # retired-relock-main: a tacplus main pin's commit and image moved together to main-green's build, forward only (behind and identical left, diverged unread), a main-built dated FROM and every file naming its image with it, one commit on looper/relock-main and its pull request with the range, no issue; the same range left while open or after a red close, made again after a conflict's close or once main-green moves (#344)
-tests/repo-looper.test.sh      # scan-relock: the pins behind their line's newest patch or their tag's digest moved, one approved bug filed and the relock queued on its branch, which the manager lands; queued already, left; a newer patch, the open bug's next relock; none behind, or the releases unread, nothing filed (#212)
+tests/repo-looper.test.sh      # scan-relock: a FROM behind its tag's digest moved, one approved bug filed and the relock queued on its branch, which the manager lands; tacplus's own pins at a release line (tacplus.lock's tacplus and build image, a FROM of the tacplus build image at a patch tag) never moved, no tacplus release read, nothing filed for them (#342); queued already, left; none behind, nothing filed (#212)
 tests/repo-looper.test.sh      # scan-pin-from: a release Dockerfile's floating FROMs (a builder stage, a global ARG's default, no tag as latest) pinned at their tags' digests where they are written, as one land; a CI image's and a test's Dockerfiles not; a ref of ARGs or of an ARG with no default unread; the next night a pinned ARG's default moved to its tag's digest (#234)
-tests/repo-looper.test.sh      # scan-maintenance: build.lock's CI image at its line's floating tag, and a FROM at a dated tag, moved to the line's newest dated build by digest (its line from the release branch holding its commit), every file naming the old ref with it but markdown; the model's CI tool fixes (a bump, an exception) landed with them as one land on one issue naming the advisories, its other changes left out; at work already, the model told and nothing pushed; a dated pin of no line unread (#226)
+tests/repo-looper.test.sh      # scan-maintenance: build.lock's CI image and a FROM of the tacplus build image at a release line never moved (#342), a dated FROM no release branch holds main's, unread with main-green (#344); the model's CI tool fixes (a bump, an exception) landed as one land on one issue naming the advisories, its other changes left out; at work already, the model told and nothing pushed (#226)
 ```
 
 ### Managers and direct reports
@@ -926,6 +937,7 @@ A watchdog beside the model (every `LOOPER_WATCH_INTERVAL`, 60s) stops it:
 | pushed and closed it | closed |
 | asked a question | `needs-decision` |
 | found it waits on other open issues: it pushed the fix and the gates wait, or rightly pushed nothing (looper#22); it writes one `Blocked-by: <issue>` line per issue to the run's `outcome` file | those `Blocked-by:` lines are added to its body and it stays `approved`, with a comment: it is worked again once they are all closed. A land of its still queued stays queued, and the issue `looper:landing` until the manager's verdict; with none, it is no longer `looper:landing` (looper#93), as after every outcome but a land queued. An open one in another repository whose body's `Parent:` line names this issue (its other half, looper#218) is `approved` with it when the model filed it without, said on it. One it names that is closed by now is dropped, and the comment says so (looper#46); one naming only closed issues is not taken, and the issue resumes from its branch, `approved`. An outcome naming a missing issue, or the issue itself, is rejected whole (`looper:stuck`) |
+| found another component's open problem (looper#342, the release cycle): it writes one `Depends-on: <issue>` line per issue to the run's `outcome`, which does not end the run, and lands its own part | those open ones its body lacks are added to it as `Depends-on:` lines, with a comment: notes, which hold nothing; the outcome is that of the rest of the run (its merge request open, say), never `looper:stuck` for them. A `Blocked-by:` line it writes for what is never a block (a backport, a release or tag, a relock, a floor move, another repository's security fix: `never_block`) is one of these; one naming only those is not taken, and the issue resumes |
 | waits on another run's result: it ran `--wait-on <url>` (looper#171) | `Waiting-on: <url> (since <time>)` added to its body and a comment with its checkpoint; it stays `approved`, never `looper:stuck`, and is worked again once that run has finished (or `LOOPER_WAIT_MAX` after, when it cannot be read); the next run resumes from its branch, the result named in its prompt. With its land queued too, it is `land-pending` and waits on both |
 | changed nothing since its previous run: resumed, nothing landed or queued, its work what it started from (looper#181) | `backed-off`: a comment with its checkpoint and `Backed-off: until <time> (since <time>, main <sha>)` in its body; it stays `approved`, never `looper:stuck`, and is worked again once something changes (a member's comment, a label, a push to main changing more than its planning files, a blocker closing) or a day later, or at the until of the back-off it was woken from (Backing off, above) |
 | waits until a date on something outside: it ran `--wait-until <date>` (looper#181) | the same, until that date |
@@ -1541,12 +1553,15 @@ image: one with no `Dockerfile` is red, as before (`<repo> has no Dockerfile at 
   no token for the build project reads the failing job from the status. The build holds no credential
   that writes an issue, so the **nightly scan** files it (`repo-looper --scan`, before its model): the red record of
   main and of each `release/X.Y` branch, read with `GITLAB_TOKEN`, newer than the branch's release, an `approved` `bug`
-  (its owner a looper) naming its run, once (an open issue naming the run is it).
+  (its owner a looper) naming its run, once (an open issue naming the run is it). A line main's `release-lines.yaml`
+  retires gets none, its record not read: only main and the line the fleet runs are patched, and the hub retires the
+  rest (looper#342; tacplus-dev/roadmap `decisions/release-cycle-2026-12-01.md`, rule 5); a malformed file, none for
+  any release line.
 
 ```sh
 looper-build plan | gates | scan | status STATE [TEXT] | publish [--dry-run] | sbom | release-report   # what the jobs run; --dry-run builds the release image and pushes nothing
 tests/looper-build.test.sh   # against a local origin and a stub GitHub (the app's JWT verified): same commit, same verdict; a tracked-file change, a push, a write credential, a credential that can push, no pin or a bad one all fail; the commit status (none on a nightly, a verify run, a smoke or a runner image run), plan's pending and its own failure, and the security job's verdict (looper-build scan with a stub looper-scan: red gates' reason or no gates verdict, the security checks' or no security verdict, pass, a release's left to report-pass, a nightly's none, a status not set failing the job, looper#237); an ordinary build at most 4 jobs with BUILD_CHILD_VERDICT, the CI file's rules read for it and the child's plan counted, and without it the parent as it was (looper#237); each caller's call (a manager's land and report builds, the hub's gate with its base, a nightly and the fan-out, a verify, a branch and a tag release, the smoke, the runner image) against the workflow's rules, read as GitLab reads them (Ruby's && and ||, an empty variable true to them), and the calls it refuses refused (looper#279); the retries of the build file's jobs, the child's and the fan-out's, on an image not pulled too (runner_external_dependency_failure, api_failure, looper#173); a nightly's gates-report (its verdict, commit, run and log tail as gates-<repo>/latest; red, none, and no nightly's publishing nothing, looper#73); publish (stub rootless BuildKit, stub buildx, stub registry and WIF: the plan's publish and sbom jobs, in the builder image or on the Docker tags, and `ci/build.gitlab-ci.yml`'s own values: publish alone on `arm64, build-docker`, the builder image by digest or none, looper#172; no Docker with BuildKit, no fallback when its daemon cannot start; a registry that cannot answer publishes nothing), with a real buildx the same digest twice, and with a real rootless BuildKit (a builder image's pod) the same digest twice with no Docker; a branch release (looper#252): main's builds main-green's commit, never main's head, a release branch its head, no main-green or no branch no release, a commit asked for, a tag, a nightly, a verify run, a report's build, a gate set, a base or a wait refused; its fan-out, every pinned repository's main or each release/X.Y with something new, nothing new a pipeline that says so, a line whose head pins nothing beside a pinned one skipped, no job, "unpinned, skipped" (looper#282), a line main's release-lines.yaml retires skipped beside a built one, "retired, skipped", a malformed or unreadable file a fail verdict (looper#292), in its own `release-slot-<n>` resource groups, no nightly's (looper#281); a repository's nightly starting `BUILD_NIGHTLY_STALE` after its pipeline was made superseded, building nothing (looper#281); a failed plan's red release; publish as <branch>-<commit> from the protected main alone; release-report's record moved forward only (an older build, or an ancestry it cannot read, leaves it), its red record, and the release's own status; a red one's status and record naming the job that failed and its reason (verify, publish, the SBOM: their `verdicts/`, kept whatever they did), the job that left none, or the security checks' reason set already, kept (looper#319); the record's tacplus line (looper#262): the pin's release tag's commit and the build image, a tag it cannot read red, a build.lock repository none, a malformed one red, on a release branch too; a moved main record starts fleet-seatrials' pipeline once (ref main, no variables, its token on stdin, never logged), a refused trigger logged and the release green, none on a green not released, a red or a release branch's release, and the gates never see its token; a release's gates keeping the untracked files its Dockerfile COPYs (`context/`), publish laying them over its checkout, a COPY of what is neither tracked nor built red before any build (looper#287)
-tests/repo-looper.test.sh     # scan-release-red: a red branch release filed as one approved bug naming its run; filed already, or released since, nothing (looper#252)
+tests/repo-looper.test.sh     # scan-release-red: a red branch release filed as one approved bug naming its run; filed already, or released since, nothing (looper#252); a line main's release-lines.yaml retires none, its record not read, and a malformed file none for any release line, main's filed all the same (looper#342)
 ```
 
 **The build runner** (Jody, 2026-10-29: jobs that hold credentials never share a runner VM with an agent's job). A
@@ -1962,6 +1977,26 @@ compared with (looper#217); only with none of these is every blocking finding fa
 never read a base: they fail on every blocking finding, standing ones included (a release never ships a known
 blocking finding unexcepted).
 
+**Until the first external release, a land fails only on its own change's findings** (looper#342; tacplus-dev/roadmap
+decisions/release-cycle-2026-12-01.md, rule 7: "reported always, blocking at the release"). One switch,
+`BUILD_SECURITY_PRE_RELEASE`: off in `looper-scan` (unset or `0`, the policy above as it was), turned on by the one
+line of `ci/build.gitlab-ci.yml`'s variables that sets it to `1` (the plan hands it to the security job); the
+external release turns it off by one commit removing that line. On, a **build**'s (a land's, a merge request's, a
+`--build`'s) blocking finding fails it only when it is its change's own: a **secret** always (wherever it is; one the
+base has is standing, as above); any other only when it is not standing, not in the code the gates generated or a
+tacplus.yaml's generated tree (`outside: generated`, tacplus's), not a base image's (`base-image`), not a dependency
+another repository of the org owns (its package names `github.com/tacplus-dev/<repo>`: a Go module, a git
+dependency; `dependency`, that repository's), and in a file its change touched from its base (`git diff --name-only`
+of `BUILD_BASE` and the commit; a dependency's file is its manifest or lock; else `untouched`: an advisory published
+since the base's build, against code the change did not touch). A base whose files cannot be read counts every file
+as touched, and the summary says so. Each such finding is reported, never failing, under the summary's "Not this
+change's", with its `owner` and why (`outside`), and the nightly scan files it on its owner. A **nightly** and a
+**release** keep the full policy whatever the switch says: nothing unaccepted ships. Every finding, in every kind,
+carries its `owner` in `findings.json` (that repository, or the repository itself: a third-party base image or
+dependency is its own to pin), and the nightly scan files one another repository owns there, one issue for this
+repository's findings (its body's `<!-- looper-security-of: <repo> -->`), each later one a comment on it while it
+is open; this repository's are filed here as before.
+
 **A SAST finding in test code is listed, never failing** (looper#179; Jody, tacplus-dev/oauth#31). A SAST finding
 (CodeQL, gosec, Semgrep, any SAST tool) whose `where` is test code is `test: true` in `findings.json`, a SARIF `note`, and
 listed in the summary ("In test code"), whatever its severity: test code is, by language, Rust's `#[cfg(test)]` modules
@@ -2013,7 +2048,7 @@ any other. A file that is not a list of exactly `{tool, id, file, count}` (a cou
 take a fixed finding out, or a new one in, record it again.
 
 **Reports**, the security job's artifact `security/` (90 days): `findings.json` (every finding, normalized: tool,
-kind, id, aliases, severity, fix, where, title, `scope`, `excepted`, `test`, `blocking`, `new`, `baselined`, `standing`), `findings.sarif` (one SARIF 2.1.0 log,
+kind, id, aliases, severity, fix, where, title, `scope`, `excepted`, `test`, `blocking`, `new`, `baselined`, `standing`, `owner`, and in the pre-release mode `outside`), `findings.sarif` (one SARIF 2.1.0 log,
 a run per tool), `summary.md` (under its header, the commit and kind, the run: its pipeline, its job and the time it started, looper#210; the counts, what fails, what is **new since the last nightly**, the **standing HIGH/CRITICAL, not baselined, not excepted** (the last nightly's too, looper#211), how many are baselined, what is accepted, what
 is in test code, what was not analyzed or only in part, the databases and tools; also in the job's log), `databases.json`, `tools.json`, `sbom.cdx.json` and
 `sbom.spdx.json`, and `raw/`, each tool's own report (JSON or SARIF) and log.
@@ -2029,15 +2064,16 @@ no open issue names (its title, body or comments), new or not (looper#211): it l
 report, and its prompt's first item files them as `bug`s (the unchanged issue flow), one issue per cause, not per finding (looper#129): findings that share a
 fix (the same upstream issue, the same generated template, the same dependency bump) are one issue listing them all,
 its title the cause; the other new ones are one issue. What no open issue names after the model, the looper files
-itself, one `bug` listing them, so none stays unfiled; the next scan finds them named and files nothing again. A cause another repository's open issue fixes is filed with its
-`Blocked-by:` lines in the body from the start, so no report runs until that issue closes. The scan's other findings
+itself, one `bug` listing them, so none stays unfiled; the next scan finds them named and files nothing again. A cause another repository's open issue fixes is its
+owner's (looper#342): the findings are added to that issue in a comment, and the cause is filed here with its `Depends-on:`
+lines, never `Blocked-by:`: it holds nothing, and a report does what this repository can meanwhile. The scan's other findings
 are filed the same way; a baselined finding is never new. An issue's run is handed the same report in its run directory, its prompt pointing at it.
 
 ```sh
 looper-scan run | report | local DIR | sbom SOURCE DIR | image ROOT DIR   # the jobs; image: the Go binaries of an image (the Dockerfile's last step); local: the same checks on a checkout by hand (BUILD_SCAN_KIND=nightly for all of them), its reports in a temporary directory its summary names (or BUILD_OUT/security, written once the scan is done): never in the tree it scans (looper#161)
 looper-scan baseline FINDINGS > security-baseline.json  # a run's findings as the repository's recorded baseline
-tests/looper-build.test.sh   # stub scanners shaped as the real ones' output, or the real ones when installed: a planted vulnerable pin and a planted secret fail, the same pin in CI tooling passes, listed (looper#225: a module under ci/, a CI image's base image in a nightly; the same image shipped fails; looper#289: a builder stage's image only COPY --from'd), an unexpired exception passes, an expired or incomplete one fails, one scoped by a where accepts there only (a path, a glob; not another file; unscoped warns; an unknown key fails), generated code, the last nightly's (looper#211: a finding a land's build saw first is new to the next nightly, and standing after it), a recorded baseline (moved lines, a count exceeded, never a HIGH, a malformed file), a land (looper#180: one adding no blocking finding passes on a red base, its findings standing; one adding one fails on it alone; standing by tool, rule and file up to the base's count; a nightly and a release fail on a standing one; a base no build published, its nearest published ancestor's, else the last nightly's (looper#217); none of these, every one fails), the report (latest and its commit's, a nightly's as the last nightly's too; a security job that left no findings: a summary saying so as the latest, its run, why and the last report, carried on, the findings left, red, looper#210; a summary's run under its header), a missing scanner, nightly CodeQL and Trivy (public repositories only), the release SBOM, an unpinned FROM of a release Dockerfile (a builder stage, a global ARG's default) a HIGH finding never failing, one by digest, a CI image's or a test's none (looper#234), local on a checkout (no scanner reads its reports, the checkout left as it was), image: an image's Go binaries (a fixed version fails, the base image's attributed, a stripped one said, an exception accepts, an unreadable binary fails)
-tests/repo-looper.test.sh    # scan-security-report: the scan reads the report, its prompt saying which run it is (a run's, one naming none, no report: looper#210); scan-security-cause: 3 findings of one cause give one issue, its Blocked-by line from the start, not planned until that issue closes; issue-security-report: an issue's run is handed it
+tests/looper-build.test.sh   # stub scanners shaped as the real ones' output, or the real ones when installed: a planted vulnerable pin and a planted secret fail, the same pin in CI tooling passes, listed (looper#225: a module under ci/, a CI image's base image in a nightly; the same image shipped fails; looper#289: a builder stage's image only COPY --from'd), an unexpired exception passes, an expired or incomplete one fails, one scoped by a where accepts there only (a path, a glob; not another file; unscoped warns; an unknown key fails), generated code, the last nightly's (looper#211: a finding a land's build saw first is new to the next nightly, and standing after it), a recorded baseline (moved lines, a count exceeded, never a HIGH, a malformed file), a land (looper#180: one adding no blocking finding passes on a red base, its findings standing; one adding one fails on it alone; standing by tool, rule and file up to the base's count; a nightly and a release fail on a standing one; a base no build published, its nearest published ancestor's, else the last nightly's (looper#217); none of these, every one fails), the pre-release mode (looper#342: off, the policy as it was; on, a land red only on an advisory against a file its change did not touch, a dependency another repository of the org owns or the code the gates generated passes, each reported with its owner; a pin its change adds fails; a secret fails anywhere; a nightly and a release keep the full policy; the CI file's one line, handed to the security job), the report (latest and its commit's, a nightly's as the last nightly's too; a security job that left no findings: a summary saying so as the latest, its run, why and the last report, carried on, the findings left, red, looper#210; a summary's run under its header), a missing scanner, nightly CodeQL and Trivy (public repositories only), the release SBOM, an unpinned FROM of a release Dockerfile (a builder stage, a global ARG's default) a HIGH finding never failing, one by digest, a CI image's or a test's none (looper#234), local on a checkout (no scanner reads its reports, the checkout left as it was), image: an image's Go binaries (a fixed version fails, the base image's attributed, a stripped one said, an exception accepts, an unreadable binary fails)
+tests/repo-looper.test.sh    # scan-security-report: the scan reads the report, its prompt saying which run it is (a run's, one naming none, no report: looper#210); scan-security-owner: a finding another repository owns filed there, one issue (its marker), a later one a comment on it, none in this repository's unfiled.json (looper#342); scan-security-cause: 3 findings of one cause give one issue, its Depends-on line, planned while that issue is open (looper#342); issue-security-report: an issue's run is handed it
 tests/dockerfile.test.sh     # the looper image's own base: BUILD_IMAGE's default a literal tacplus build ref by digest, which looper-scan finds pinned and the relock reads and moves; its tacplus line (LOOPER_TACPLUS_LINE) the base's own TACPLUS_LINE, no ARG to drift from it (looper#258)
 tests/go-fetch.test.sh       # the image build's Go fetches: retried, bounded, over HTTP/1.1; every Go step of the Dockerfile fetches through it, then installs from the module cache (looper#169)
 tests/looper-secrets.test.sh # this repository's own tree under the security job's gitleaks: no secret, so a test's fake token is built at run time, never a literal (looper#117)
@@ -2257,12 +2293,12 @@ label, then oldest, and its pull requests into release lines (below):
   it is brought up to date (the line merged into its branch) and its checks run again. A line takes one at a time:
   its oldest ready one is merged, brought up to date or running its checks, and the rest into that line wait behind
   it unread, so no merge lands on a line its checks did not see and no other's checks run again for it. It is **closed**, with its
-  reason and the line `<!-- looper-merger: closed; replaced by REF -->` (REF `#M` or `none`), by which the kicker moves
-  a `Blocked-by:` naming it to REF or drops it, when its line is unsupported (its `vX.Y.0` over twelve months old;
+  reason and the line `<!-- looper-merger: closed; replaced by none -->`, by which the kicker drops a `Blocked-by:`
+  naming it (a backport holds no issue, looper#342: none is repointed to its duplicate or to the issue redoing it), when its line is unsupported (its `vX.Y.0` over twelve months old;
   none yet is supported), when a newer open one carries the same fix into the same line (a duplicate: replaced by
   it), when its fix is on the line already (its merge's tree the line's), and when it conflicts or a check failed that
   another open pull request into the line passes (one that none passes is the line's to mend, the recap's
-  `line-red`, not each fix's: it waits): then sent back to a new issue, `bug` and `approved`, to backport the fix again, which replaces it (one a fix:
+  `line-red`, not each fix's: it waits): then sent back to a new issue, `bug` and `approved`, to backport the fix again, whose run ends on `Depends-on:` lines for its new pull requests, never `Blocked-by:` (one a fix:
   its other lines' sent back to the same issue, said there, so one report redoes them; on 2026-12-01 tacplus's 59
   were 27 fixes) (no report waits
   on a backport, so none is left open). Pending checks, none, an open main issue or none named: it waits.
