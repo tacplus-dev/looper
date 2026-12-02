@@ -325,6 +325,32 @@ check gate --branch looper/alpha-7 --sha "$(git -C "$W" rev-parse HEAD)"
 (( RC == 0 )) || fail "a revert of the revert refused: $OUT"
 pass
 
+# --- an old revert on main (looper#350) ---------------------------------------------------
+# A commit main reverted long ago is an ancestor of every branch cut from main
+# since, the revert too: such a branch does not carry the reverted work and is
+# open. A branch cut between the commit and its revert is held, its line
+# saying to rebase onto main; once it merges main (the revert in it), open.
+fixture old-revert
+x="$(merge "temporary (#20)" t)"
+git -C "$W" checkout -q -b between; echo w > "$W/w"; git -C "$W" add w; git -C "$W" commit -q -m "between (21)"
+git -C "$W" checkout -q main; git -C "$W" revert --no-edit "$x" >/dev/null; git -C "$W" push -q origin main
+rv="$(git -C "$W" rev-parse HEAD)"
+merge "later (#22)" a >/dev/null; merge "later still (#23)" b >/dev/null
+check once
+(( RC == 0 )) || fail "main not green: $OUT"
+git -C "$W" checkout -q -b after; echo n > "$W/n"; git -C "$W" add n; git -C "$W" commit -q -m "after (24)"
+git -C "$W" push -q origin after between
+check gate --branch after --sha "$(git -C "$W" rev-parse after)"
+(( RC == 0 )) || fail "a branch cut after the revert held: $OUT"
+check gate --branch between --sha "$(git -C "$W" rev-parse between)"
+(( RC == 1 )) || fail "a branch cut before the revert open: $OUT"
+has "$OUT" "builds on ${x:0:7}, which main reverted (${rv:0:7})"
+has "$OUT" "rebase it onto main"
+git -C "$W" checkout -q between; git -C "$W" merge -q --no-edit main; git -C "$W" push -q origin between
+check gate --branch between --sha "$(git -C "$W" rev-parse between)"
+(( RC == 0 )) || fail "a branch that merged main after the revert held: $OUT"
+pass
+
 # --- no single culprit ------------------------------------------------------------------
 # Two merges each red: bisected to the first, whose revert is still red on the
 # failed group. No revert: one "fix main" issue (bug, approved, priority:high),

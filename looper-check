@@ -542,15 +542,18 @@ open_() { echo "open: $*"; exit 0; }
 closed() { echo "closed: $*"; exit 1; }
 
 # Why sha may not merge: it builds on a merge main reverted (the merge or its
-# merged side an ancestor) with no revert of that revert since; else nothing.
+# merged side an ancestor) without that revert (sha cut from, rebased onto or
+# merged with a main that has it carries no reverted work, looper#350) and
+# with no revert of that revert since; else nothing.
 reverted_in() { # sha
   local c x t
   for c in $(g rev-list -n 500 --grep='^This reverts commit [0-9a-f]\{40\}' refs/remotes/origin/main); do
     x="$(g log -1 --format=%B "$c" | grep -oE '^This reverts commit [0-9a-f]{40}' | head -n 1 | awk '{ print $4 }')"
     for t in "$x" $(g rev-parse -q --verify "$x^2" 2>/dev/null); do
       g merge-base --is-ancestor "$t" "$1" 2>/dev/null || continue
+      g merge-base --is-ancestor "$c" "$1" 2>/dev/null && continue 2
       g log --format=%B "$c..$1" | grep -q "^This reverts commit $c" && continue 2
-      echo "$(s7 "$1") builds on $(s7 "$x"), which main reverted ($(s7 "$c")): its work returns as a revert of the revert or as new commits"
+      echo "$(s7 "$1") builds on $(s7 "$x"), which main reverted ($(s7 "$c")), without that revert: rebase it onto main, its work returning as a revert of the revert or as new commits"
       return 0
     done
   done

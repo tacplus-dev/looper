@@ -392,7 +392,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   machines' App, the logins whose state it found named in its line: it read `tacplus-manager[bot]`'s and held every
   clean merge, #295), red but for the recovery's branch, at 4 merges unchecked or
   the oldest one gate's age old (its line saying "the check is down, not slow" when none of those merges has a state
-  of the check, #331), and for a reverted change until it reverts the revert; `needed`'s line says how long main has
+  of the check, #331), and for a reverted change without main's revert until it reverts the revert (a head with the revert in it, cut from
+  or rebased onto main, is open: #350); `needed`'s line says how long main has
   waited, the check down when none started in one gate's age, lost when pending over `LOOPER_CHECK_LOST` (two gates'
   age), and a check cut off by SIGTERM (its machine stopped or replaced by a re-pin) posts the loss on the head, still
   pending, so the next start checks it again (#331); several repositories at once (#348: a check machine's
