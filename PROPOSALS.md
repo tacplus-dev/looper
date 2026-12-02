@@ -35,6 +35,20 @@ the looper then marks it `promoted` or `declined` here with the date.
   contains the merge-base of the branch with main, and if not exits 3 naming the main commits the change needs,
   instead of building and pushing a change it has rewritten. Why: two of the merger's send-backs and two builds
   were spent on a rebase that could not be right.
+- **A report's local build on a full disk is no verdict too** (2026-12-02, #353): the rolling check now reads `No
+  space left on device` in a red build's log as the machine's failure, not the gates'; a report's `--build` and its
+  land's gates still get `verdict: failure` from the same disk, and its model chases a fault that is not its change's.
+  `looper-vm build` could say so itself (exit 2, no verdict, its disk named) for every caller, the check's included.
+  Also: the sweep runs at a parent's start and before a check; a report VM that runs for days with builds killed
+  outright under it (a report's SIGKILL) sweeps only at its next start, and could sweep each list instead.
+  And people#22's suggestion goes further than #353 did: #353 reads an empty log as a full disk, but not a log that
+  has the build's own lines and no gate's output (no `OVERALL`, no gate line). That needs the build to say where the
+  gates' output starts, and a rule for a gate that fails before it prints anything, so a real red is not hidden.
+- **A test file's leftovers never hold the gates' output** (2026-12-02, #353): #355's gate went silent for an hour
+  (BUILD_GATES_IDLE). A `tests/looper-vm.test.sh` fixture failed, and its background builds, still waiting on files
+  in the test's removed `$TMP`, kept the output pipe open. #353's cleanup now kills every child of the test, in
+  looper-vm's and looper-check's tests. The other test files that start background work (repo-looper, looper-merger)
+  could do the same, or the gate pool could end a test's process group when the test exits.
 - **Go and Maven in a gate's `docker build` and past the token's hour, through the ci caches too** (2026-12-01, #340;
   tacplus-dev/cloud#134): #340 gives a VM's local builds `GOPROXY`, a netrc and a Maven settings.xml for the ci
   project's Artifact Registry caches, with package-reader's hour-long token. A `go` or `mvn` inside a gate's `docker

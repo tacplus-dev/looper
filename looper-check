@@ -86,6 +86,14 @@
 #   new head of main gets the failure again before it is built. A build with no
 #   verdict decides nothing: the pass ends (exit 2) and the next one builds
 #   again. A pass that handled H does not build it again.
+#   A red build whose log says the machine's disk is full (No space left on
+#   device, ENOSPC, git's Out of diskspace; or whose log is empty, the build
+#   unable to write it) is the machine's failure, not the gates' (looper#353:
+#   tacplus's main called red and main-green "red, no change caused it" on a
+#   full disk): no verdict, as above, whatever step it was; H's state, while
+#   checking, says so, and the check (--until-idle) ends, exit 3, for its
+#   machine (looper-vm check) to free its disk and start it again. A pass that
+#   builds logs the disk at its start and its end.
 #
 # The check's state: main-green, and the status looper/rolling-check
 # (LOOPER_ROLLING_CONTEXT) on main's heads the check builds, its newest on
@@ -241,7 +249,13 @@ culprit_issue() { # sha
 
 # --- builds ---------------------------------------------------------------------
 
-BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH="" QUEUED="" CHECKING=""
+BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH="" QUEUED="" CHECKING="" FULL=""
+# Whether a red build's log says the machine's disk is full (looper#353): the
+# kernel's word (a gate's, git's, docker's pull), git's own, or no log at all (a
+# build always writes one: on a full disk it could not).
+disk_full() { grep -qiE 'no space left on device|ENOSPC|out of disk ?space' "$1" 2>/dev/null || ! grep -q '[^[:space:]]' "$1" 2>/dev/null; } # log
+# The disk of the check's directory, for a log line.
+disk_use() { df -Ph "$DIR" 2>/dev/null | awk 'NR == 2 { print $5 " used of " $2 ", " $4 " free (" $6 ")" }' || true; }
 # Whether a build's log says it has its build slot (looper-vm build's take_slot).
 slotted() { grep -qE '^(took )?build slot [0-9]+ of' "$1" 2>/dev/null; } # log
 repos_() { if (( $1 == 1 )); then echo "1 repository"; else echo "$1 repositories"; fi; } # n
@@ -285,8 +299,9 @@ watch_main() { # sha pid... -- log...
   done
 }
 # The groups on sha, all at once: RED the red ones, RED_LOG the first one's
-# log. Fails (2) when one gave no verdict, and (3) for a check's builds (why
-# check) stopped for a newer head of main before they had a slot (NEWER).
+# log. Fails (2) when one gave no verdict (a red one on a full disk too, its
+# log in FULL), and (3) for a check's builds (why check) stopped for a newer
+# head of main before they had a slot (NEWER).
 run_groups() { # sha why group...
   local sha="$1" why="$2" gr rc none=0 f; shift 2
   local -A pid=() lg=()
@@ -304,7 +319,10 @@ run_groups() { # sha why group...
     [[ -s "$DIR/$REPO.newer" ]] && continue
     case "$rc" in
       0) ;;
-      1) RED+=("$gr"); [[ -n "$RED_LOG" ]] || RED_LOG="${lg[$gr]}" ;;
+      1) if disk_full "${lg[$gr]}"; then
+           none=1; FULL="${lg[$gr]}"
+           log "$gr on $(s7 "$sha") ($why): no verdict: the machine's disk is full (No space left on device in ${lg[$gr]}; $(disk_use)): the machine's failure, not the gates'"
+         else RED+=("$gr"); [[ -n "$RED_LOG" ]] || RED_LOG="${lg[$gr]}"; fi ;;
       *) none=1; log "$gr on $(s7 "$sha") ($why): no verdict (exit $rc; ${lg[$gr]})" ;;
     esac
   done
@@ -315,8 +333,8 @@ run_groups() { # sha why group...
     log "main moved to $(s7 "$NEWER") while the build of $(s7 "$sha") waited for a build slot: $(s7 "$NEWER") instead"
     return 3
   fi
+  (( none == 0 )) || { log "$(s7 "$sha") ($why): ${*}: no verdict${RED[*]:+ (red: ${RED[*]})}"; return 2; }
   log "$(s7 "$sha") ($why): ${*}: ${RED[*]:+red: ${RED[*]}}$( (( ${#RED[@]} )) || echo green)"
-  (( none == 0 )) || return 2
 }
 tail_of() { echo '```'; tail -n 40 "$1" 2>/dev/null | sed 's/```/` ` `/g'; echo '```'; } # log
 
@@ -355,6 +373,7 @@ pass_once() {
     echo "$H" > "$DIR/$REPO.checked"; return 0
   fi
   MOVED=1
+  log "disk at the start: $(disk_use)"
   local st failed rc=0 groups=("${CHECK_GROUPS[@]}") set="" on="" oldest
   st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
   # Its builds queue by main's oldest unchecked merge (looper#348): the
@@ -396,6 +415,20 @@ pass_once() {
   (( rc == 2 )) || echo "$H" > "$DIR/$REPO.checked"
   (( rc == 2 )) && return 2
   return 1
+}
+
+# A pass, and what its end says: the disk once it built, and a full disk on
+# H's state while it checks (the check's state else as it was).
+pass_() {
+  local rc=0 st
+  FULL=""; pass_once || rc=$?
+  (( MOVED )) && log "disk at the end: $(disk_use)"
+  if [[ -n "$FULL" ]]; then
+    st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
+    [[ "$st" != "pending checking $(s7 "$H")"* ]] ||
+      set_state pending "checking $(s7 "$H"): no verdict, the check machine's disk was full: checked again once it is freed"
+  fi
+  return "$rc"
 }
 
 # Steps 3 to 6 of the procedure, for the groups red on H.
@@ -521,7 +554,10 @@ check_loop() {
   log "the rolling check of $LOOPER_ORG/$REPO: groups ${CHECK_GROUPS[*]}, $( ((UNTIL_IDLE)) && echo "until main is unmoved" || echo "a look every ${POLL}s while main is unmoved")"
   local z rc st
   while :; do
-    MOVED=0; rc=0; pass_once || rc=$?
+    MOVED=0; rc=0; pass_ || rc=$?
+    if (( UNTIL_IDLE )) && [[ -n "$FULL" ]]; then
+      log "the machine's disk is full: the check ends (exit 3), for its machine to free it and start it again"; exit 3
+    fi
     if (( UNTIL_IDLE && ! MOVED && rc == 0 )); then
       # The verdict on H, posted again if GitHub refused it, so needed says no.
       st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
@@ -719,7 +755,7 @@ REMOTE="${LOOPER_CHECK_REMOTE:-https://github.com/$LOOPER_ORG/$REPO.git}"
 CLONE="${CLONE:-$DIR/$REPO}"
 H="" G="" MOVED=0 FAIL_LOG=""
 case "$SUB" in
-  once) pass_once ;;
+  once) pass_ ;;
   gate) gate ;;
   needed) needed ;;
   loop) check_loop ;;
