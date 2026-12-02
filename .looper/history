@@ -1,0 +1,1 @@
+- 2026-12-02 looper issue Security job fails every kernel build: spotbugs crashes with its cause dropped, and kernel's second generated tree (server/target/generated-sources/tacplus-backend) is scanned as kernel's own (#149)
