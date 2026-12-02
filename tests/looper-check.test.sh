@@ -16,14 +16,20 @@
 # revert of the revert.
 # A bare repository is the origin; a stub builder plays the gates (red when
 # the tree has a file named broken*; $FIX/outside: red everywhere; a sha in
-# $FIX/flaky: red once; $FIX/noverdict: no verdict); a stub gh plays GitHub's
+# $FIX/flaky: red once; $FIX/noverdict: no verdict; $FIX/diskfull, empty or
+# naming the sha: red on a full disk, its log $FIX/diskfull-log if there is
+# one); a stub gh plays GitHub's
 # statuses, pull requests and issues, recording each write in $FIX/calls.
 # Run: tests/looper-check.test.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
+# Everything the tests started goes with them: a stub build left waiting for
+# its slot (a test failed) would hold the output open, the failure never said.
+kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -KILL "$1" 2>/dev/null || true; }
+cleanup() { local c; for c in $(pgrep -P $$); do kill_tree "$c"; done; rm -rf "$TMP"; }
+trap cleanup EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkdir -p "$TMP/bin"
 
@@ -47,6 +53,13 @@ if [[ "$(cat "$FIX/waiting" 2>/dev/null)" == "$sha" ]]; then
     [[ ! -e "$FIX/slotted" || -n "$(grep '^took build slot' "$logf")" ]] || echo "took build slot 1 of 1 after 3s waiting" >> "$logf"
     sleep 0.1
   done
+fi
+# A full disk (looper#353): red, the gate pool's write refused.
+if [[ -e "$FIX/diskfull" ]] && { [[ ! -s "$FIX/diskfull" ]] || grep -qx "$sha" "$FIX/diskfull"; }; then
+  echo "build $sha $gates diskfull" >> "$FIX/builds"
+  printf -- '--- current-generation[rust/base] rc=0 ---\n%s\n' "src/cross-test/lib/jobs.sh: line 133: echo: write error: No space left on device" > "$logf"
+  [[ ! -f "$FIX/diskfull-log" ]] || cp "$FIX/diskfull-log" "$logf"   # another way it says so
+  exit 1
 fi
 v=pass
 if [[ -e "$FIX/outside" ]] || git -C "$dir" ls-tree --name-only "$sha" | grep -q '^broken'; then v=fail; fi
@@ -423,6 +436,69 @@ hasnt "$(cat "$FIX/calls")" "status ${m1:0:7} looper/rolling-check failure"
 rm "$FIX/noverdict"
 check once
 [[ "$(green_ref)" == "$m1" ]] || fail "not built again"
+pass
+
+# --- a full disk (looper#353) ------------------------------------------------------------------
+# A red build whose log says the disk is full is the machine's failure, not
+# main's: no verdict, nothing red posted, nothing filed, main-green unmoved; H's
+# state says so while it checks; with --until-idle the check ends, exit 3, for
+# its machine to free its disk. A pass that builds logs its disk. tacplus#1169:
+# main red, then main-green "red too" on a full disk, filed as no change's.
+fixture diskfull
+g="$(main_ref)"; check once
+m1="$(merge "a change (#41)" a)"
+: > "$FIX/diskfull"
+check once
+(( RC == 2 )) || fail "a full disk exits 2, not $RC"
+has "$OUT" "disk at the start: "; has "$OUT" "disk at the end: "
+has "$OUT" "full on ${m1:0:7} (check): no verdict: the machine's disk is full (No space left on device"
+[[ "$(green_ref)" == "$g" ]] || fail "main-green moved"
+hasnt "$(cat "$FIX/calls")" "looper/rolling-check failure"
+hasnt "$(cat "$FIX/calls")" "created "
+has "$(state)" "${m1:0:7} pending checking ${m1:0:7}: no verdict, the check machine's disk was full"
+check loop --until-idle LOOPER_CHECK_POLL=0
+(( RC == 3 )) || fail "--until-idle on a full disk exits 3, not $RC: $OUT"
+has "$OUT" "the machine's disk is full: the check ends (exit 3)"
+# Freed: checked, green.
+rm "$FIX/diskfull"
+check once
+(( RC == 0 )) || fail "freed: exit $RC"
+[[ "$(green_ref)" == "$m1" ]] || fail "not checked once freed"
+pass
+
+# Red on main for a change, then main-green's run on a full disk: no "no change
+# caused it", main-green not moved over it, nothing decided.
+fixture diskfull-bisect
+g="$(main_ref)"; check once
+m1="$(merge "a broken change (#42)" broken)"
+echo "$g" > "$FIX/diskfull"
+check once
+(( RC == 2 )) || fail "exit $RC"
+has "$OUT" "full on ${g:0:7} (main-green): no verdict: the machine's disk is full"
+[[ "$(green_ref)" == "$g" ]] || fail "main-green moved over a full disk"
+hasnt "$(cat "$FIX/calls")" "created "
+hasnt "$(cat "$FIX/calls")" "pr "
+rm "$FIX/diskfull"
+check once
+(( RC == 1 )) || fail "freed, the red handled: exit $RC"
+has "$(cat "$FIX/calls")" "pr 100 looper/revert-${m1:0:7}"
+pass
+
+# The other ways a full disk says so: docker's pull or git (tacplus-dev/chaos#7,
+# onscreen#19, website#19), and a log the build could not write at all (people#22).
+fixture diskfull-kinds
+g="$(main_ref)"; check once
+m1="$(merge "a change (#43)" a)"
+: > "$FIX/diskfull"
+for l in "docker: write /var/lib/docker/tmp/GetImageBlob2773952964: no space left on device" \
+         "fatal: sha1 file '.git/index.lock' write error. Out of diskspace" ""; do
+  printf '%s' "$l" > "$FIX/diskfull-log"
+  check once
+  (( RC == 2 )) || fail "a full disk ($l) exits 2, not $RC"
+  has "$OUT" "full on ${m1:0:7} (check): no verdict: the machine's disk is full"
+  [[ "$(green_ref)" == "$g" ]] || fail "main-green moved ($l)"
+  hasnt "$(cat "$FIX/calls")" "looper/rolling-check failure"
+done
 pass
 
 # --- the gate's bound (looper#251: the merger asks it of each clean merge) ------------------

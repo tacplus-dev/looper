@@ -140,6 +140,21 @@
 # A cache that cannot be written is left alone and a local one used
 # (LOOPER_VM_LOCAL_CACHE, default $TMPDIR/looper-vm-cache): slower, never stuck.
 #
+# The disk (looper#353: tacplus's check machine full, its main called red on
+# "No space left on device"): a build removes its directory, its containers and
+# its dockerd's data root when it ends; one killed outright (its machine stopped
+# or its looper-vm replaced under it, SIGTERM's grace run out) leaves them, a
+# full tacplus gates run's target/ about 11G, its container perhaps still
+# running. The parent sweeps them at its start and, on a check machine, before
+# each check it starts: a directory of builds/ over 10 minutes old no build
+# holds (its .lock, which the build and what it runs hold for its life)
+# and a container of a build (label looper-vm) whose directory none holds, and
+# at its start what a removal cut off left (*.discarded-*). Then, while the
+# cache's disk is LOOPER_VM_DISK_MAX percent used or more (default 80), the
+# images no container uses are pruned (a build pulls its pin by digest again)
+# and, with no build running, the dependency caches emptied. Each build logs
+# the disk at its start and its end, and a check machine at its start and end.
+#
 # Local builds (point 4): a report's --build, and its pre-land gate, are a
 # local build the report's looper runs (repo-looper's build_server, LOOPER_VM
 # set): `looper-build gates-local` in the commit's pinned build image, a
@@ -166,7 +181,7 @@
 # LOOPER_CACHE, LOOPER_CACHE_HOST, LOOPER_VM_POLL (seconds, default 60),
 # LOOPER_VM_LIST_EVERY (seconds between lists, default 300),
 # LOOPER_VM_IDLE_MINUTES, LOOPER_VM_STOP_GRACE, LOOPER_VM_LIST_TIMEOUT (seconds,
-# default 300), LOOPER_VM_COOLDOWN (seconds, default 300), LOOPER_VM_DOCKER, LOOPER_VM_BUILDS,
+# default 300), LOOPER_VM_COOLDOWN (seconds, default 300), LOOPER_VM_DOCKER, LOOPER_VM_BUILDS, LOOPER_VM_DISK_MAX (the disk, above),
 # LOOPER_VM_DIND_IMAGE (a build's dockerd, by digest; empty, none), LOOPER_VM_DIND_WAIT
 # (seconds it is given to answer, default 60), LOOPER_GHCR_MIRROR (the ghcr.io
 # cache, cloud#134: a ghcr.io image a build pulls and runs is pulled through it;
@@ -268,6 +283,55 @@ cache_dirs() {
   # Each report's model is its own user (looper#68): the shared caches are everyone's.
   chmod 0755 "$CACHE" "$CACHE/git" "$CACHE/work" "$CACHE/builds" 2>/dev/null || true
   chmod 1777 "$CACHE/deps" "$CACHE"/deps/* "$CACHE"/deps/*/* 2>/dev/null || true
+}
+
+# The cache's disk, for a log line ("38% used of 193G, 120G free (/mnt)"), and
+# its percent used alone.
+disk_use() { df -Ph "$CACHE" 2>/dev/null | awk 'NR == 2 { print $5 " used of " $2 ", " $4 " free (" $6 ")" }' || true; }
+disk_pct() { df -P "$CACHE" 2>/dev/null | awk 'NR == 2 { sub("%", "", $5); print $5 }' || true; }
+
+# Whether a build directory is a live build's: made or changed in the last 10
+# minutes (a build starting has made its .lock but may not hold it yet), or
+# its lock held.
+build_live() { # dir
+  [[ -z "$(find "$1" -maxdepth 0 -mmin -10 2>/dev/null)" ]] || return 0
+  [[ -e "$1/.lock" ]] && ! flock -n "$1/.lock" true 2>/dev/null
+}
+
+# What builds killed outright left, removed; the disk bounded (the disk, above).
+# With "start", the parent's start: a removal it cut off finished too.
+sweep() { # [start]
+  local c b d f live=0 u max="${LOOPER_VM_DISK_MAX:-80}"
+  [[ "$max" =~ ^[0-9]+$ ]] || die "LOOPER_VM_DISK_MAX '$max' is not a percent"
+  if [[ "${1:-}" == start ]]; then
+    for f in "$CACHE"/*.discarded-* "$CACHE"/builds/*.discarded-*; do
+      [[ -e "$f" ]] || continue
+      log "the cache $f, a removal cut off, removed"; (rm -rf "$f" >/dev/null 2>&1 &)
+    done
+  fi
+  if command -v "$DOCKER" >/dev/null 2>&1; then
+    while read -r c b; do
+      [[ -n "$c" ]] || continue
+      [[ -z "$b" ]] || ! build_live "$b" || continue
+      "$DOCKER" rm -f -v "$c" >/dev/null 2>&1 && log "the container $c of a build that is gone${b:+ ($b)}, removed"
+    done < <(timeout 60 "$DOCKER" ps -a --filter label=looper-vm --format '{{.Names}} {{.Label "looper-vm.build"}}' 2>/dev/null || true)
+  fi
+  for d in "$CACHE"/builds/*; do
+    [[ -d "$d" && "$d" != *.discarded-* ]] || continue
+    if build_live "$d"; then live=1; continue; fi
+    discard "$d" "a build that is gone left it (killed outright)"
+  done
+  u="$(disk_pct)"
+  [[ "$u" =~ ^[0-9]+$ ]] && (( u >= max )) || return 0
+  log "the disk: $(disk_use), at LOOPER_VM_DISK_MAX (${max}%) or over: the images no container uses pruned"
+  if command -v "$DOCKER" >/dev/null 2>&1; then
+    timeout 600 "$DOCKER" image prune -a -f >/dev/null 2>&1 || log "the images could not be pruned"
+  fi
+  u="$(disk_pct)"
+  [[ "$u" =~ ^[0-9]+$ ]] && (( u >= max )) || { log "the disk: $(disk_use)"; return 0; }
+  if (( live )); then log "the disk: $(disk_use), still over: the dependency caches kept while a build runs"; return 0; fi
+  discard "$CACHE/deps" "the disk is ${u}% used, no build running: the dependency caches emptied"
+  cache_dirs
 }
 
 # --- the parent ---------------------------------------------------------------
@@ -529,6 +593,7 @@ parent() {
   trap stop TERM INT
   cache_ready
   STATE="$CACHE/vm"; mkdir -p "$STATE"; rm -f "$STATE/list" "$STATE/list.new" "$STATE/list.limit" "$STATE/issues.json"
+  sweep start
   vm_credentials
   vm_identity
   log "looper-vm of $WHAT: cache $CACHE, a pass every ${POLL}s, idle exit after $(( IDLE / 60 ))m, $SLOTS local build(s) at once"
@@ -569,7 +634,7 @@ check_repos() {
 
 check_parent() {
   targets
-  local restart="${LOOPER_VM_CHECK_RESTART:-60}" r rc now listed=0 repos=() z idle
+  local restart="${LOOPER_VM_CHECK_RESTART:-60}" r rc now listed=0 repos=() z idle swept
   local -A IDLE_R=()   # REPO -> its last check ended idle
   [[ "$restart" =~ ^[0-9]+$ ]] || die "LOOPER_VM_CHECK_RESTART '$restart' is not a number of seconds"
   [[ "$STOP_GRACE" =~ ^[0-9]+$ ]] && (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is not 5 seconds or more"
@@ -585,9 +650,10 @@ check_parent() {
   trap stop TERM INT
   cache_ready
   STATE="$CACHE/vm"; mkdir -p "$STATE"
+  sweep start
   export LOOPER_KMS_KEYRING="${LOOPER_KMS_KEYRING:-projects/tacplus-ci/locations/us-central1/keyRings/looper}"
   vm_identity check
-  log "the rolling check of $WHAT: cache $CACHE, $SLOTS local build(s) at once"
+  log "the rolling check of $WHAT: cache $CACHE, $SLOTS local build(s) at once, disk at the start: $(disk_use)"
   while :; do
     now=$(date +%s)
     for r in "${!CHILD[@]}"; do
@@ -604,15 +670,18 @@ check_parent() {
     fi
     if (( ${#CHILD[@]} == 0 && ${#repos[@]} )); then
       idle=1; for r in "${repos[@]}"; do [[ -n "${IDLE_R[$r]:-}" ]] || idle=0; done
-      (( idle == 0 )) || { day_said "so far"; log "nothing to check in $WHAT: every check ended idle, the machine's check ends"; exit 0; }
+      (( idle == 0 )) || { day_said "so far"; log "nothing to check in $WHAT: every check ended idle, the machine's check ends; disk at the end: $(disk_use)"; exit 0; }
     fi
+    swept=0
     for r in "${repos[@]}"; do
       [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -z "${CHILD[$r]:-}" ]] || continue
       (( now - ${ENDED[$r]:-0} >= restart )) || continue
+      # The last checks' leftovers gone first, once a pass: another's build may run, never touched.
+      (( swept )) || { sweep; swept=1; }
       LOOPER_VM="$SELF" LOOPER_CACHE="$CACHE" LOOPER_CHECK_DIR="$CACHE/check" LOOPER_CHECK_BUILD="$SELF build" \
         "$LOOPER_CHECK" --repo "$r" --until-idle >> "$STATE/check-$r.log" 2>&1 < /dev/null &
       CHILD[$r]=$!
-      log "$r: its check started (pid $!, log $STATE/check-$r.log)"
+      log "$r: its check started (pid $!, log $STATE/check-$r.log; disk: $(disk_use))"
     done
     record
     builds_said
@@ -1123,7 +1192,7 @@ runtime() { # name dir
   mkdir -p "$2/root"
   pull "$DIND" "its dockerd's image"   # by digest, as the build image
   SIDECAR="$1"
-  "$DOCKER" run -d --privileged --name "$1" --label "looper-vm=$REPO" -v "$(host_path "$CACHE"):$CACHE" \
+  "$DOCKER" run -d --privileged --name "$1" --label "looper-vm=$REPO" --label "looper-vm.build=$(dirname "$2")" -v "$(host_path "$CACHE"):$CACHE" \
     "$PULLED" dockerd --host="unix://$2/docker.sock" --data-root "$2/root" >/dev/null {SLOT_FD}>&- || return 1
   local i; for (( i = 0; i < DIND_WAIT; i++ )); do
     "$DOCKER" exec "$1" docker --host "unix://$2/docker.sock" version >/dev/null 2>&1 && return 0
@@ -1192,6 +1261,8 @@ build() {
   cache_dirs
   local b objects image run id rc=0 cargo m=() rt=()
   b="$(mktemp -d "$CACHE/builds/$REPO-XXXXXX")"; chmod 0755 "$b"
+  # Its lock, held by it and what it runs while they live (the disk's sweep, looper#353).
+  exec {BUILD_FD}>"$b/.lock"; flock -w 60 "$BUILD_FD" || true   # a sweep's look holds it a moment
   # The sidecar first: its data root is under the build's directory.
   # shellcheck disable=SC2064
   trap "slot_ended \$?; [[ -z \"\$SIDECAR\" ]] || \"\$DOCKER\" rm -f -v \"\$SIDECAR\" >/dev/null 2>&1; [[ -z \"\$CREDS\" ]] || rm -rf \"\$CREDS\"; rm -rf '$b' '$CACHE/vm/slots/wait-$$' '$CACHE/vm/slots/run-$$'" EXIT
@@ -1207,6 +1278,7 @@ build() {
   id="looper-vm-$REPO-${sha:0:12}-$$"
   echo "local build of $REPO ${sha:0:7}, the gates ${gates:-full}${base:+ on base ${base:0:7}}, in $image (container $id)"
   take_slot "$REPO${issue:+#$issue} ${sha:0:7}" "$queued"
+  echo "disk at the start: $(disk_use)"
   # The slot's lock is this script's alone: what a build leaves running does not hold it.
   [[ -z "$MIRROR" ]] || mirror_login
   pull "$image" "its build image"; run="$PULLED"
@@ -1223,13 +1295,14 @@ build() {
     rt=(-e DOCKER_HOST="unix://$b/docker/docker.sock")
   fi
   packages "$b"
-  "$DOCKER" run --rm --name "$id" --label "looper-vm=$REPO" "${m[@]}" -w "$b/src" "${rt[@]}" "${PACKAGES[@]}" \
+  "$DOCKER" run --rm --name "$id" --label "looper-vm=$REPO" --label "looper-vm.build=$b" "${m[@]}" -w "$b/src" "${rt[@]}" "${PACKAGES[@]}" \
     -e BUILD_REPO="$REPO" -e BUILD_SHA="$sha" -e BUILD_GATES="$gates" -e BUILD_BASE="$base" -e BUILD_IMAGE="$image" \
     -e BUILD_SRC="$b/src" -e BUILD_OUT="$b/out" \
     -e GOMODCACHE="$CACHE/deps/go/mod" -e GOCACHE="$CACHE/deps/go/build" -e npm_config_cache="$CACHE/deps/npm" \
     -e GRADLE_USER_HOME="$CACHE/deps/gradle" -e SCCACHE_DIR="$CACHE/deps/sccache" -e CCACHE_DIR="$CACHE/deps/ccache" \
     "$run" bash "$b/looper-build" gates-local < /dev/null {SLOT_FD}>&- || rc=$?
   local v; v="$(cat "$b/out/build-verdict" 2>/dev/null)" || v=""
+  echo "disk at the end: $(disk_use)"
   if [[ "$v" == pass && "$rc" == 0 ]]; then echo "verdict: success: the gates ${gates:-full} passed"; exit 0; fi
   echo "verdict: failure: ${v:-the build container exited $rc with no verdict}"
   exit 1

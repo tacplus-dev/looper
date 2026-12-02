@@ -20,7 +20,9 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
-cleanup() { [[ -z "${VM:-}" ]] || kill_tree "$VM"; rm -rf "$TMP"; }
+# Everything the tests started goes with them: a build left waiting on a file
+# in $TMP (a test failed) would hold the output open, the failure never said.
+cleanup() { local c; for c in $(pgrep -P $$); do kill_tree "$c"; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkdir -p "$TMP/bin"
@@ -58,6 +60,8 @@ fail() { echo "FAIL $NAME: $*" >&2; for f in "$FIX/vm.out" "$FIX/calls"; do [[ -
 pass() { echo "ok $NAME"; }
 has() { grep -qF -- "$2" <<<"$1" || fail "expected \"$2\" in: $1"; }
 kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -KILL "$1" 2>/dev/null || true; }
+# Stopped, the root first: killed then, none of it sees another part die.
+freeze_tree() { local c; kill -STOP "$1" 2>/dev/null || true; for c in $(pgrep -P "$1" 2>/dev/null); do freeze_tree "$c"; done; }
 fixture() { # name
   NAME="$1"; FIX="$TMP/$1"; mkdir -p "$FIX"; : > "$FIX/calls"; : > "$FIX/ready"
 }
@@ -184,7 +188,7 @@ reset=$(( $(date +%s) + 10 ))
 jq -n --argjson r "$reset" '{resources: {core: {limit: 5750, remaining: 4000, reset: ($r + 100)}, graphql: {limit: 5750, remaining: 0, reset: $r},
   search: {limit: 30, remaining: 30, reset: $r}, integration_manifest: {limit: 5000, remaining: 0, reset: ($r + 500)}}}' > "$FIX/rate_limit"
 vm PATH="$TMP/bin:$PATH"
-until_true "the limit said" grep -q "rate limit" "$FIX/vm.out"
+until_true "the limit said" grep -q "stopped on the forge's rate limit" "$FIX/vm.out"
 rm "$FIX/limited"
 has "$(cat "$FIX/vm.out")" "the list of alpha failed (exit 1)"
 grep -qx "\[[0-9TZ:-]*\] the list of alpha stopped on the forge's rate limit (graphql 0/5750): no list before $(date -u -d "@$reset" +%FT%TZ), its reset" "$FIX/vm.out" ||
@@ -200,7 +204,7 @@ pass
 fixture list-limited-unread
 echo 1 > "$FIX/ready"; touch "$FIX/limited"
 vm PATH="$TMP/bin:$PATH"
-until_true "the limit said" grep -q "rate limit" "$FIX/vm.out"
+until_true "the limit said" grep -q "stopped on the forge's rate limit" "$FIX/vm.out"
 rm "$FIX/limited"
 has "$(cat "$FIX/vm.out")" "the list of alpha stopped on the forge's rate limit: its reset could not be read; the next list in 0s"
 until_true "1 started" started 1
@@ -456,7 +460,9 @@ case "$1" in
   pull) echo "$* DOCKER_CONFIG=${DOCKER_CONFIG:-}" >> "$FIX/docker-pulls"; [[ ! -e "$FIX/mirror-down" || "$*" != *docker.pkg.dev* ]] ;;
   login) echo "$* DOCKER_CONFIG=${DOCKER_CONFIG:-} password=$(cat)" >> "$FIX/docker-logins"
     [[ -n "${DOCKER_CONFIG:-}" ]] && echo '{"auths":{"stub":{}}}' > "$DOCKER_CONFIG/config.json" ;;
-  image) echo "PATH=/usr/bin"; echo "CARGO_HOME=/usr/local/cargo"; exit 0 ;;
+  image) [[ "$2" != prune ]] || { echo "$*" >> "$FIX/docker-prunes"; exit 0; }
+    echo "PATH=/usr/bin"; echo "CARGO_HOME=/usr/local/cargo"; exit 0 ;;
+  ps) cat "$FIX/docker-ps" 2>/dev/null; exit 0 ;;
   run)
     echo "$*" >> "$FIX/docker-runs"; shift
     vars=() wd="" detached=""
@@ -496,6 +502,9 @@ gl="$(cat "$FIX/green.log")"; rl="$(cat "$FIX/red.log")"
 has "$gl" "local build of alpha ${green:0:7}, the gates full, in ghcr.io/tacplus-dev/build:1.0.0@sha256:"
 has "$gl" "gates of ${green:0:7} in $FIX/cache/builds/alpha-"; has "$gl" "verdict: success: the gates full passed"
 has "$rl" "gates of ${red:0:7}"; has "$rl" "verdict: failure: fail: the gates full (gates.yaml) exited 1"
+# Each logs its disk (looper#353); its containers name its directory, for the sweep.
+has "$gl" "disk at the start: "; has "$gl" "disk at the end: "
+(( $(grep -c -- "--label looper-vm=alpha --label looper-vm.build=$FIX/cache/builds/alpha-" "$FIX/docker-runs") == 4 )) || fail "labels: $(cat "$FIX/docker-runs")"
 # One cache: both mounted it at its own path, with the same dependency caches.
 [[ "$(sort -u "$FIX/cache/deps/go/mod/seen" | tr '\n' ' ')" == "green red " ]] || fail "the shared module cache saw: $(cat "$FIX/cache/deps/go/mod/seen" 2>/dev/null)"
 (( $(grep -c -- "-v $FIX/cache:$FIX/cache .*-e GOMODCACHE=$FIX/cache/deps/go/mod" "$FIX/docker-runs") == 2 )) || fail "runs: $(cat "$FIX/docker-runs")"
@@ -805,10 +814,11 @@ until_true "the parent sees none" grep -q "builds: 0 running, 0 waiting, of 2 sl
 until_true "no markers left" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 # A build killed outright leaves its marker: no slot is held by it (its lock
 # went with it), and the parent drops the marker, saying it ended with no verdict.
+rm -f "$FIX/release-1"   # its gates wait until it is killed
 slot_build 1 & b1=$!
 until_true "build 1 runs again" eval '[[ -n "$(ls "$FIX/cache/vm/slots" | grep "^run-")" ]]'
 until_true "the parent sees it run" eval '(( $(grep -c "alpha#1: its local build of ${sha[1]:0:7} has a build slot" "$FIX/vm.out") == 2 ))'
-kill_tree "$b1"; wait "$b1" 2>/dev/null || true
+freeze_tree "$b1"; kill_tree "$b1"; wait "$b1" 2>/dev/null || true
 until_true "the dead build's marker dropped" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 until_true "the parent logs its end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: no verdict (gone, killed outright), after [0-9]*s running (0s waiting)$" "$FIX/vm.out"
 # On SIGTERM the parent logs the day's line so far: 4 builds, 3's the longest wait.
@@ -978,6 +988,52 @@ grep -q "nothing to check" "$FIX/vm.out" && fail "the machine ended while looper
 t0=$(date +%s); kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
 (( rc == 0 && $(date +%s) - t0 < 25 )) || fail "SIGTERM: exit $rc after $(( $(date +%s) - t0 ))s"
 sleep 0.5; ! pgrep -f "$TMP/bin/looper-check" >/dev/null || fail "a check outlived the machine's SIGTERM"
+pass
+
+# --- the disk (looper#353) --------------------------------------------------------------
+# What builds killed outright left is swept at the machine's start: a build
+# directory over 10 minutes old no build holds (its .lock free, or none) and a
+# container of a build whose directory none holds (or that names none), and a
+# removal cut off (*.discarded-*); a live build's directory and container are
+# kept, and a newer one's (a build starting: its .lock made, not yet held). At LOOPER_VM_DISK_MAX or over, the images no container uses are pruned,
+# and the dependency caches emptied only with no build running. The disk is
+# logged at the start and the end.
+fixture disk-sweep
+c="$FIX/cache"; mkdir -p "$c/builds" "$c/deps/go/mod"; echo "looper-vm cache 1" > "$c/.looper-vm"
+mkdir -p "$c/builds/tacplus-dead/src/target" "$c/builds/tacplus-live" "$c/builds/tacplus-old" "$c/builds/tacplus-new" "$c/builds/tacplus-starting" "$c/deps.discarded-x"
+: > "$c/builds/tacplus-dead/.lock"; echo 11G > "$c/builds/tacplus-dead/src/target/gates"; echo mod > "$c/deps/go/mod/m"
+: > "$c/builds/tacplus-starting/.lock"
+touch -d '-1 hour' "$c/builds/tacplus-old" "$c/builds/tacplus-dead"
+flock "$c/builds/tacplus-live/.lock" sleep 1000 & holder=$!
+until_true "the live build's lock held" eval '! flock -n "$c/builds/tacplus-live/.lock" true'
+touch -d '-1 hour' "$c/builds/tacplus-live"   # a long build's: its lock alone keeps it
+printf '%s\n' "looper-vm-tacplus-dead-docker $c/builds/tacplus-dead" "looper-vm-tacplus-live $c/builds/tacplus-live" "looper-vm-tacplus-old" > "$FIX/docker-ps"
+ARGS=(check --repo tacplus); touch "$FIX/check-idle"
+vm PATH="$TMP/bin:$PATH" LOOPER_VM_LOOPER_CHECK="$TMP/bin/looper-check" LOOPER_VM_CHECK_RESTART=1 LOOPER_VM_DISK_MAX=0
+timeout 60 tail --pid="$VM" -f /dev/null || fail "the machine did not end"
+wait "$VM" || fail "exited $?"; VM=""
+out="$(cat "$FIX/vm.out")"
+until_true "the dead and old builds removed" eval '[[ ! -e "$c/builds/tacplus-dead" && ! -e "$c/builds/tacplus-old" && ! -e "$c/deps.discarded-x" ]]'
+[[ -d "$c/builds/tacplus-live" && -d "$c/builds/tacplus-new" && -d "$c/builds/tacplus-starting" ]] || fail "a live build's directory removed: $(ls "$c/builds")"
+has "$(cat "$FIX/docker-rms")" "rm -f -v looper-vm-tacplus-dead-docker"; has "$(cat "$FIX/docker-rms")" "rm -f -v looper-vm-tacplus-old"
+grep -q tacplus-live "$FIX/docker-rms" && fail "a live build's container removed"
+has "$(cat "$FIX/docker-prunes")" "image prune -a -f"
+has "$out" "the dependency caches kept while a build runs"
+[[ -f "$c/deps/go/mod/m" ]] || fail "the dependency caches emptied while a build runs"
+has "$out" "disk at the start: "; has "$out" "disk at the end: "
+# No build running: the dependency caches emptied, made again.
+kill_tree "$holder"; wait "$holder" 2>/dev/null || true; rm -rf "$c/builds/tacplus-new" "$c/builds/tacplus-starting"; : > "$FIX/docker-ps"
+vm PATH="$TMP/bin:$PATH" LOOPER_VM_LOOPER_CHECK="$TMP/bin/looper-check" LOOPER_VM_CHECK_RESTART=1 LOOPER_VM_DISK_MAX=0
+timeout 60 tail --pid="$VM" -f /dev/null || fail "the machine did not end"
+wait "$VM" || fail "exited $?"; VM=""
+has "$(cat "$FIX/vm.out")" "the dependency caches emptied"
+[[ ! -e "$c/deps/go/mod/m" && -d "$c/deps/go/mod" ]] || fail "the dependency caches not emptied and made again"
+# Under the bound: nothing pruned.
+: > "$FIX/docker-prunes"
+vm PATH="$TMP/bin:$PATH" LOOPER_VM_LOOPER_CHECK="$TMP/bin/looper-check" LOOPER_VM_CHECK_RESTART=1 LOOPER_VM_DISK_MAX=100
+timeout 60 tail --pid="$VM" -f /dev/null || fail "the machine did not end"
+wait "$VM" || fail "exited $?"; VM=""
+[[ ! -s "$FIX/docker-prunes" ]] || fail "pruned under the bound"
 pass
 
 # Every repository's check idle: the machine's check ends, exit 0.
