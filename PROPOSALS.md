@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **The image workflow's smoke, without the wrapper** (2026-12-02, #15): `looper-smoke` no longer needs the host's
+  docker socket, a work directory at the same path or a token (it checks the image's `tacplus` is its base's; the
+  base's own smoke generates), but `.github/workflows/image.yml` still mounts them and its comment names the
+  wrapper. A loop may not change a workflow (the app has no workflows permission): Jody's, at his convenience;
+  nothing breaks meanwhile.
+- **The managers' in-job gates of a tacplus project on another line** (2026-12-02, #15): with the wrapper gone, the
+  rollback's (`LOOPER_MANAGERS=1`) gates in the manager's job give a tacplus project the image's own `tacplus`,
+  which refuses a pin of another line than the image's (no green, never a false one). Step 2 of #273
+  deletes that path; until then such a land is built by a build job (`BUILD_TRIGGER_TOKEN`), as the rollback's pinned
+  repositories' are.
 - **A `Depends-on:` the looper reads, not only writes** (2026-12-01, #342; tacplus-dev/roadmap
   decisions/release-cycle-2026-12-01.md): #342 makes another component's open problem a `Depends-on:` note that holds
   nothing, and takes a `Blocked-by:` of a backport, a release or tag, a relock, a floor move or another repository's

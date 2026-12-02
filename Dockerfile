@@ -6,11 +6,11 @@
 # plus the claude CLI and the looper scripts. Published as
 # ghcr.io/tacplus-dev/looper.
 #
-# No tacplus binary (Jody 2026-10-26): `tacplus` here is a wrapper that runs the
-# release the repository pins (else its MAJOR.MINOR floor's latest patch) in the
-# build image of that line, as a sibling container on the host's docker socket
-# (looper#27; the tacplus/tacplus compiler image is retired, tacplus#193);
-# looper-smoke generates Go with it. No credential is baked in: GH_TOKEN,
+# Its `tacplus` is the base build image's own launcher (looper#15): it runs the
+# release the repository pins, natively, for a model to learn its commands; a
+# build, never a model's run, is the verdict. The looper adds no tacplus of its
+# own (its wrapper, a release in a sibling container, looper#27, is gone), and
+# looper-smoke checks it is the base's. No credential is baked in: GH_TOKEN,
 # CLAUDE_CODE_OAUTH_TOKEN and GITLAB_TOKEN are the pipeline's CI variables,
 # given at run time.
 #
@@ -32,7 +32,7 @@ ARG CLAUDE_CODE_VERSION=2.1.308
 FROM ${BUILD_IMAGE}
 ARG CLAUDE_CODE_VERSION
 LABEL org.opencontainers.image.title="looper" \
-      org.opencontainers.image.description="tacplus-dev looper: the tacplus build image plus the claude CLI and the per-repository looper; tacplus runs in the build image of its line" \
+      org.opencontainers.image.description="tacplus-dev looper: the tacplus build image plus the claude CLI and the per-repository looper; its tacplus is the build image's own" \
       org.opencontainers.image.source="https://github.com/tacplus-dev/looper" \
       org.opencontainers.image.licenses="Apache-2.0"
 # The base image's own binaries, before this file adds any (looper#167): each
@@ -299,7 +299,7 @@ RUN set -eu; python3 -m venv /opt/scanners/venv; \
 COPY looper-lib.sh /usr/local/lib/looper/
 # The runner VMs' startup-script and bake (runner-image, looper#43).
 COPY runner/ /usr/local/lib/looper/runner/
-COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify looper-gatemiss tacplus looper-smoke looper-pkill runner-image looper-vm looper-merger looper-check /usr/local/bin/
+COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify looper-gatemiss looper-smoke looper-pkill runner-image looper-vm looper-merger looper-check /usr/local/bin/
 # The image's Go binaries under the tree's policy (looper#167; README: Security
 # checks): govulncheck -mode=binary on every one under /usr/local/bin, the
 # tools above and the base image's, with this commit's security-exceptions.yaml

@@ -3176,42 +3176,6 @@ lacks "$OUT" "not found"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
 pass
 
-# The manager's land of a tacplus project (looper#79): its gates run the
-# tacplus wrapper, whose compiler is a sibling container on the host's docker,
-# mounting the checkout at its own path. Of the job's files the host has only
-# LOOPER_WORK (the runner's /builds bind mount): a land in a scratch worktree
-# elsewhere (the job's /tmp) had the compiler see an empty directory, and
-# `generate` failed with "tacplus.yaml must declare a language". Here docker
-# is that host: a run whose -w is outside LOOPER_WORK gets an empty directory.
-scenario manager-tacplus-generate
-mkdir -p "$FIX/bin" "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11"
-cat > "$FIX/bin/docker" <<'EOF'
-#!/usr/bin/env bash
-[[ "$1" == run ]] || exit 0
-shift; w=""
-while [[ "$1" == -* ]]; do case "$1" in -e|-u|-v) shift 2 ;; -w) w="$2"; shift 2 ;; *) shift ;; esac; done
-shift   # the image
-case "$w/" in "$FIX/work"/*) cd "$w" ;; *) echo "$w" >> "$FIX/docker-empty"; cd "$(mktemp -d)" ;; esac
-exec "$@"
-EOF
-cat > "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11/tacplus" <<'EOF'
-#!/usr/bin/env bash
-[[ "$1" == generate ]] || exit 2
-grep -q '^language:' tacplus.yaml 2>/dev/null || { echo "INFO	No proto source configured"; echo "Error: tacplus.yaml must declare a language" >&2; exit 1; }
-echo "generated in $PWD" > "$FIX/generated"
-EOF
-chmod +x "$FIX/bin/docker" "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11/tacplus"
-ln -s "$ROOT/tacplus" "$FIX/bin/tacplus"
-printf 'tacplus: "2.5"\nlanguage: go\nsrc: proto\n' > "$FIX/seed/tacplus.yaml"; echo 'tacplus: 2.5.11' > "$FIX/seed/tacplus.lock"
-git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm tacplus; git -C "$FIX/seed" push -q origin main
-queue 4 2026-11-03T10:00:00Z four.txt 4 "tacplus generate"
-manage PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_TACPLUS_HOME="$FIX/work/.tacplus-home"
-[[ ! -e "$FIX/docker-empty" ]] || fail "the compiler saw an empty directory at $(cat "$FIX/docker-empty")"
-has "$(cat "$FIX/generated" 2>/dev/null)" "generated in $FIX/work/alpha/"
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main); $OUT"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged"
-pass
-
 # A code conflict is sent back: nothing merges, the branch stays with its work,
 # the issue says which files and is no longer held, and the report's --land
 # says so and exits 3.
@@ -4442,7 +4406,7 @@ has "$(cat "$FIX/land-4")" "on the gates docs (its one changed path, notes.md, m
 [[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
 ! grep -q glptt-build "$FIX/curl-argv" || fail "the trigger token was on a command line"
 pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
-has "$pr" "Verify with a build job: "; has "$pr" "have no container runtime (no \`docker\`, so no \`tacplus\` here either)"; has "$pr" "\`tacplus\` runs in the build job only"
+has "$pr" "Verify with a build job: "; has "$pr" "have no container runtime (no \`docker\`): agents never build"; has "$pr" "a gate passed only when the build job says so (rule 4, looper#15)"
 lacks "$pr" "limited to 2048m of memory"
 # Rule 4's lines, each once and in order, into "Long builds" (looper#113).
 [[ "$pr" == *"1 on a failure, 2 with none
@@ -4961,7 +4925,7 @@ has "$(cat "$FIX/land-4")" "rc 0"; [[ ! -e "$FIX/builds" ]] || fail "built: $(ca
 [[ "$(cat "$FIX/gates-ran")" == "docs here $(origin rev-parse main~1)" ]] || fail "the gates ran: $(cat "$FIX/gates-ran")"
 has "$OUT$(cat "$FIX/manager.log")" "this job holds no BUILD_TRIGGER_TOKEN"
 p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
-has "$p" "Verify what needs no container"; has "$p" "\`tacplus\` runs in the land's gates only"; lacks "$p" "limited to"
+has "$p" "Verify what needs no container"; has "$p" "a gate passed only when the land's gates say so (rule 4, looper#15)"; lacks "$p" "limited to"
 pass
 
 # An unpinned repository's report runs no model, and its land runs no gates
@@ -6548,7 +6512,7 @@ has "$(cat "$FIX/land-4")" "opened: the merge request #101"
 has "$(cat "$FIX/probe")" "docker: alpha builds locally on this looper VM, through --build (looper#238): a report has no container runtime. Build with: "
 pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$pr" "Verify with a local build: "; has "$pr" "as a container this
-   looper VM starts (looper#238)"; has "$pr" "\`tacplus\` runs in your local builds only (rule 4)."
+   looper VM starts (looper#238)"; has "$pr" "\`tacplus\` here is the build image's own launcher"; has "$pr" "never as the verdict: a gate passed only when your local builds say so (rule 4, looper#15)."
 pass
 
 # On a VM --land opens a merge request instead of queueing a land (looper#250):
@@ -6629,8 +6593,33 @@ list "${VMS[@]}"
 [[ "$(labels alpha 4)" == "approved,bug" ]] || fail "labels $(labels alpha 4)"
 has "$(others)" "Its merge request [#101](https://github.com/tacplus-dev/alpha/pull/101) was merged (${sha:0:7}): the issue is \`looper:merge-request\` no more"
 : > "$FIX/claude.sh"; close_all
+# The build the merge trusted (looper#15): its head's looper/gates, the reader
+# app's; another's, or tacplus-dev/build's (the report's own), is not it.
+mkdir -p "$FIX/statuses"
+jq -n '[{state: "success", context: "looper/gates", description: "pass: gates docs on base x", target_url: "https://gitlab.com/tacplus-dev/build/-/pipelines/77", creator: {login: "someone"}},
+        {state: "success", context: "tacplus-dev/build", description: "pass", target_url: "https://gitlab.com/tacplus-dev/build/-/pipelines/66", creator: {login: "tacplus-reader[bot]"}},
+        {state: "success", context: "looper/gates", description: "pass: gates docs on base y", target_url: "https://gitlab.com/tacplus-dev/build/-/pipelines/88", creator: {login: "tacplus-reader[bot]"}}]' > "$FIX/statuses/$sha.json"
 run_alone LOOPER_VM="$FIX/vm-stub"
-has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md | tail -n +1)" "This issue's merge request, #101 (https://github.com/tacplus-dev/alpha/pull/101), was merged as ${sha:0:7}"
+pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
+has "$pr" "This issue's merge request, #101 (https://github.com/tacplus-dev/alpha/pull/101), was merged as ${sha:0:7}"
+has "$pr" "The build it was merged on: https://gitlab.com/tacplus-dev/build/-/pipelines/88, \`looper/gates\` on its head ${sha:0:7}: pass: gates docs on base y."
+lacks "$pr" "pipelines/77"; lacks "$pr" "pipelines/66"
+has "$pr" "(link it: this prompt names it)"
+pass
+
+# A merged merge request whose head has no looper/gates of the reader app's
+# (looper#15): the prompt says so, and that no gate is claimed to have passed.
+scenario vm-mr-merged-no-build
+pin_seed; build_model notes.md "the docs"; vm_stub
+run LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1
+sha="$(origin rev-parse refs/heads/looper/mr-alpha-4)"
+jq '.state = "closed" | .merged_at = "2026-11-26T00:00:00Z" | .merge_commit_sha = "'"$sha"'"' "$FIX/pulls/alpha-101.json" > "$FIX/x" && mv "$FIX/x" "$FIX/pulls/alpha-101.json"
+list "${VMS[@]}"
+: > "$FIX/claude.sh"; close_all
+run_alone LOOPER_VM="$FIX/vm-stub"
+pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
+has "$pr" "was merged as ${sha:0:7}"
+has "$pr" "No \`looper/gates\` build of its head ${sha:0:7} was found: say so in your comment, and claim no gate passed (looper#15)."
 pass
 
 # Closed unmerged (a send-back): freed, and its next run told to read why and land again.

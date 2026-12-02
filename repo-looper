@@ -1484,8 +1484,9 @@ mr_context() { # issue
   s="$(forge_mr_state "$REPO" "$(forge_mr_branch "$REPO" "$1")" 2>/dev/null)" || return 0
   read -r st k url c <<<"$s"
   case "$st" in
-    merged) printf '\n%s\n%s\n' "This issue's merge request, #$k ($url), was merged${c:+ as ${c:0:7}}: its work is on main." \
-              "Finish the issue as rule 8 says: what changed, the gates its build ran, then close it." ;;
+    merged) printf '\n%s\n%s\n%s\n' "This issue's merge request, #$k ($url), was merged${c:+ as ${c:0:7}}: its work is on main." \
+              "$(mr_build_said "$1")" \
+              "Finish the issue as rule 8 says: what changed, the build it was merged on and the gates it ran, then close it." ;;
     closed) printf '\n%s\n%s\n' "This issue's merge request, #$k ($url), was closed without merging: it was sent back. Read why first" \
               "(\`$(text_cmd pr "$k")\`), fix it on your branch, verify, and --land again: that opens it again (rule 5)." ;;
     # The merger's send-back (looper#251) leaves it open and frees the issue.
@@ -1494,6 +1495,20 @@ mr_context() { # issue
           printf '\n%s\n%s\n' "This issue's merge request, #$k ($url), is open, and the issue is not \`$LABEL_MR\`: the merger sent it back. Read why first" \
             "(\`$(text_cmd pr "$k")\`), resolve it on your branch, verify, and --land again: that updates it (rule 5)." ;;
   esac
+}
+
+# The build a merged merge request was merged on (looper#15): the merger's
+# green, MR_CONTEXT by BUILD_CREATOR on its head (its newest success), which
+# the closing comment links; the report's own builds are feedback, never it.
+mr_build_said() { # issue
+  local sha b
+  sha="$(forge_mr_head "$REPO" "$(forge_mr_branch "$REPO" "$1")" 2>/dev/null)" ||
+    { echo "Its head could not be read, so neither could the build it was merged on: say so in your comment, and claim no gate passed (looper#15)."; return 0; }
+  b="$(gh api "repos/$LOOPER_ORG/$REPO/commits/$sha/statuses?per_page=100" 2>/dev/null |
+       jq -r --arg c "$MR_CONTEXT" --arg who "$BUILD_CREATOR" \
+         'first(.[] | select(.context == $c and .creator.login == $who and .state == "success" and (.target_url // "") != "")) | "\(.target_url) \(.description // "")"' 2>/dev/null)" || b=""
+  if [[ -n "$b" ]]; then echo "The build it was merged on: ${b%% *}, \`$MR_CONTEXT\` on its head ${sha:0:7}: ${b#* }."
+  else echo "No \`$MR_CONTEXT\` build of its head ${sha:0:7} was found: say so in your comment, and claim no gate passed (looper#15)."; fi
 }
 
 # --land outside a looper VM (looper#273): the managers that took its queue
@@ -4320,9 +4335,9 @@ run_claude() { # prompt-file log-file seconds run-dir [issue]
     model_user_up "$MODEL_USER" "$4" || { rm -rf "$dir"; return 1; }
     chmod 0755 "$dir"
     as=(setpriv --reuid "$MODEL_UID" --regid "$MODEL_GID" --init-groups)
-    # Its own caches: cargo's registry (CARGO_HOME, else the image's, shared and root's), tacplus's.
+    # Its own caches: cargo's registry (CARGO_HOME, else the image's, shared and root's); tacplus's is its HOME's.
     limited+=(HOME="$MODEL_HOME" USER="$MODEL_USER" LOGNAME="$MODEL_USER" TMPDIR="$MODEL_HOME/tmp"
-              LOOPER_TACPLUS_HOME="$MODEL_HOME/.tacplus-home" CARGO_HOME="$MODEL_HOME/.cargo")
+              CARGO_HOME="$MODEL_HOME/.cargo")
     withheld+=(-u GIT_CONFIG_PARAMETERS)
   fi
   jq -R -r --unbuffered "$RENDER" < "$dir/out" > "$2" & fmt=$!
@@ -5293,8 +5308,9 @@ finish_rule() { # issue
 8. When your merge request is open, end your run with a checkpoint (rule 10) that says what is done and what
    is left: do not close the issue, which is $LABEL_MR while it is open and is worked again once it
    is merged or closed. When you start a run whose merge request was merged (this prompt says so above),
-   comment on the issue with what changed (the merge request, its commit hashes), the gate set its build ran
-   and its last lines, its base, and anything you could not verify; then, as your last step (any patch
+   comment on the issue with what changed (the merge request, its commit hashes), the build it was merged on
+   (link it: this prompt names it), the gate set its build ran and its last lines, its base, and anything you
+   could not verify; then, as your last step (any patch
    tagged and any backport pull requests open by then), close it: \`$(forge_cmd close "$REPO" "$n")\`. Closing it
    ends your run. A merge request sent back (closed without merging, or left open by the merger, looper#251:
    a conflict, a red status) you fix and --land again.
@@ -5526,7 +5542,7 @@ verify_rule() { # issue
   if [[ -z "${BUILD_JOBS:-}" ]]; then
     printf '%s\n   %s\n   %s' \
       "Verify what needs no container (a script's tests, a linter) yourself: you have no container runtime (no \`docker\`," \
-      "so no \`tacplus\` either, looper#73), and this run has no build jobs (no BUILD_TRIGGER_TOKEN) and no looper VM: the" \
+      "looper#73), and this run has no build jobs (no BUILD_TRIGGER_TOKEN) and no looper VM: the" \
       "land's gates are the verdict. The full gates are $(gates_hint | sed 's/^the full gates, //')."
     return 0
   fi
@@ -5536,7 +5552,7 @@ verify_rule() { # issue
       "HEAD in the build image this repository pins, on the gate set your diff since main calls for, as a container this" \
       "looper VM starts (looper#238), and prints its verdict and the path of its full log, which is yours to read (exit 0 on" \
       "a pass, 1 on a failure, 2 with none within its wait). It is feedback only: $(if mr_mode; then echo "--land builds its merge request's own (rule 5)."; else echo "the manager's merge builds again."; fi) You have" \
-      "no container runtime yourself (no \`docker\`, so no \`tacplus\` here either): your builds are --build's. What needs" \
+      "no container runtime yourself (no \`docker\`): your builds are --build's. What needs" \
       "no container (a script's tests, a linter) you may run yourself. The full gates are $(gates_hint | sed 's/^the full gates, //')."
     printf '\n   %s\n   %s' \
       "A run has at most $VM_BUILDS_PER_ISSUE local builds (LOOPER_VM_BUILDS_PER_ISSUE, its land's own gates among them): the" \
@@ -5547,7 +5563,7 @@ verify_rule() { # issue
     "your committed HEAD in the build image this repository pins, on the gate set your diff since main calls for, as the" \
     "manager's merge will (tacplus-dev/build: no agent), and prints its verdict (exit 0 on a pass, 1 on a failure, 2 with none" \
     "within its wait, 3 with none by this job's end, 4 when no runner took it within $(hours "$BUILD_START"): no verdict yet, and a later --build of the same commit takes it up). You" \
-    "have no container runtime (no \`docker\`, so no \`tacplus\` here either): agents never build (looper#71). What needs" \
+    "have no container runtime (no \`docker\`): agents never build (looper#71). What needs" \
     "no container (a script's tests, a linter) you may run yourself. The full gates are $(gates_hint | sed 's/^the full gates, //')."
   fi
   commit_map origin/main
@@ -5557,11 +5573,14 @@ verify_rule() { # issue
     "merge-train batch's build, whose verdict sends a land that breaks them back with the failure (looper#204)."
 }
 
-# Rule 2's word on tacplus: none in a report with no container runtime (looper#71).
+# Rule 2's word on tacplus (looper#15): the image's is its base build image's
+# own launcher, the model's to learn with; only a build is the verdict.
 tacplus_rule() {
-  if [[ -n "${BUILD_JOBS:-}" && -n "${LOOPER_VM:-}" ]]; then echo "\`tacplus\` runs in your local builds only (rule 4)."
-  elif [[ -n "${BUILD_JOBS:-}" ]]; then echo "\`tacplus\` runs in the build job only (rule 4)."
-  else echo "\`tacplus\` runs in the land's gates only (rule 4)."; fi
+  local v="the land's gates say"
+  if [[ -n "${BUILD_JOBS:-}" && -n "${LOOPER_VM:-}" ]]; then v="your local builds say"
+  elif [[ -n "${BUILD_JOBS:-}" ]]; then v="the build job says"; fi
+  printf '%s\n   %s' "\`tacplus\` here is the build image's own launcher (the release your repository pins, when" \
+    "of its line${LOOPER_TACPLUS_LINE:+, $LOOPER_TACPLUS_LINE}): run it to learn its commands, never as the verdict: a gate passed only when $v so (rule 4, looper#15)."
 }
 
 # A report's outcome, for its job's log: closed, blocked,

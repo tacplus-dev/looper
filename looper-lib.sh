@@ -487,6 +487,14 @@ forge_mr_state() { # repo head
            else "\(if .state == "open" then "open" elif .merged_at then "merged" else "closed" end) \(.number) \(.html_url)\(if .merged_at and .merge_commit_sha then " " + .merge_commit_sha else "" end)" end' <<<"$p"
 }
 
+# The head commit of the newest merge request from head (looper#15: the
+# commit its build status is on); fails when there is none.
+forge_mr_head() { # repo head
+  [[ "$LOOPER_FORGE" == github ]] || return 1
+  gh api "repos/$LOOPER_ORG/$1/pulls?head=$LOOPER_ORG:$2&state=all&per_page=10" |
+    jq -r -e 'sort_by(.number) | last | .head.sha // empty | select(test("^[0-9a-f]{40}$"))'
+}
+
 # Opens the merge request from head to main, or gives the one open already
 # this title and body; prints "<number> <url>".
 forge_mr_open() { # repo head title body
