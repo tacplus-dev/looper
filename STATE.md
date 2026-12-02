@@ -530,6 +530,6 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   websocket fix (#199) until `build:2.7` carries a fixed gh (tacplus-dev/tacplus#969); it replaces `build:2.7`'s buildkitd and
   buildctl (BuildKit 0.34.2: otel and otel/sdk v1.46.0, GO-2026-6974/6975, reachable; main 8fa049b's image build failed on
   them) with the same release built here with otel v1.47.0 (#270) until `build:2.7` carries the fix (tacplus-dev/tacplus#1109)
-- **Blocked on:** #15 (the looper image separate from the build image) waits on the build pipeline (#17);
-  a tag's release (`<repo>/vX.Y.Z`) waits on tacplus-dev/cloud#148's `apply:ci` and `apply:gitlab` and a Maintainer's first
-  protected tag in tacplus-dev/build
+- **Blocked on:** a tag's release (`<repo>/vX.Y.Z`) waits on cloud's `apply:ci` (the tags provider) and `apply:gitlab`
+  (build's three variables) of its main 5fe0668, which no open issue tracks, and a Maintainer's first protected tag in
+  tacplus-dev/build
