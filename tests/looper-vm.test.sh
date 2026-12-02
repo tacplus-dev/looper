@@ -992,6 +992,127 @@ has "$(cat "$FIX/vm.out")" "nothing to check in tacplus-dev"
 (( $(grep -c '^check --repo looper ' "$FIX/calls") == 1 )) || fail "an idle check started again"
 pass
 
+# --- the project looper (looper#373) ---------------------------------------------
+# `looper-vm project --org`: one parent model (a stub claude) started from the
+# goal file and its state file, as the report app's gh, the merger's token
+# held by the supervisor alone; its `project land` of two repositories built
+# (a stub build) and pushed to both mains (local bare repositories for the
+# forge), a red build of one pushing neither and a commit off main's head
+# refused; its child, in its own workspace, cannot push (git's pre-push) nor
+# land; SIGTERM commits the state to its branch and exits 0; a fresh disk
+# resumes from that branch; a session that ends is followed by a fresh one;
+# `project report` prints the state's one line.
+cat > "$TMP/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+role="${LOOPER_PROJECT_ROLE:-none}"; n=$(( $(ls "$FIX"/prompt-"$role"-* 2>/dev/null | wc -l) + 1 ))
+cat > "$FIX/prompt-$role-$n"
+echo "claude $role $n cwd=$PWD gh=${GH_CONFIG_DIR:-none} spool=${LOOPER_PROJECT_SPOOL:-none} hooks=${GIT_CONFIG_VALUE_0:-none}" >> "$FIX/calls"
+trap 'echo "TERM $role $n" >> "$FIX/calls"; exit 143' TERM
+[[ ! -f "$FIX/claude-$role.sh" ]] || source "$FIX/claude-$role.sh"
+[[ ! -e "$FIX/session-ends" ]] || exit 0
+sleep 1000 & wait
+EOF
+cat > "$TMP/bin/build" <<'EOF'
+#!/usr/bin/env bash
+echo "build $*" >> "$FIX/calls"
+while (( $# )); do case "$1" in --repo) r="$2" ;; --log) l="$2" ;; esac; shift 2; done
+if [[ -e "$FIX/red-$r" ]]; then echo "verdict: failure: stub red" > "$l"; exit 1; fi
+echo "verdict: success: stub" > "$l"
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/build"
+forge() { # repo...
+  local r; for r in "$@"; do
+    git init -q --bare -b main "$FIX/forge/$r.git"; git clone -q "$FIX/forge/$r.git" "$FIX/seed-$r" 2>/dev/null
+    git -C "$FIX/seed-$r" commit -q --allow-empty -m seed; git -C "$FIX/seed-$r" push -q origin HEAD:main
+  done
+}
+main_of() { git --git-dir "$FIX/forge/$1.git" rev-parse main; } # repo
+project_vm() { vm PATH="$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REMOTE="file://$FIX/forge/%s.git" LOOPER_PROJECT_BUILD="$TMP/bin/build" "$@"; }
+ARGS=(project --org tacplus-dev)
+
+fixture project
+forge alpha beta looper
+# The parent: two repositories changed and landed together; again with beta
+# red; a commit off main's head; then a child, which tries to push and to land.
+cat > "$FIX/claude-parent.sh" <<'EOF'
+printf 'Report: two mains landed; nothing failing; seatrials next; nothing\nmore state\n' > "$P_STATE"
+for r in alpha beta; do git clone -q "file://$FIX/forge/$r.git" "$r"; git -C "$r" commit -q --allow-empty -m "change $r"; git -C "$r" rev-parse HEAD > "$FIX/first-$r"; done
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta > "$FIX/land1" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land1"
+for r in alpha beta; do git -C "$r" commit -q --allow-empty -m "again $r"; git -C "$r" rev-parse HEAD > "$FIX/again-$r"; done
+touch "$FIX/red-beta"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta --gates vm > "$FIX/land2" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land2"
+git -C alpha reset -q --hard HEAD~2; git -C alpha commit -q --allow-empty -m "off main"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha > "$FIX/land3" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land3"
+echo "clone alpha, commit, push to main, land" > child.prompt
+"$ROOT/looper-vm" project child --name c1 --prompt child.prompt > "$FIX/child-started" 2>&1
+EOF
+cat > "$FIX/claude-child.sh" <<'EOF'
+git clone -q "file://$FIX/forge/alpha.git" alpha; git -C alpha commit -q --allow-empty -m "child's"
+rc=0; git -C alpha push -q origin HEAD:main > "$FIX/child-push" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/child-push"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha > "$FIX/child-land" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/child-land"
+exit 0
+EOF
+for f in claude-parent.sh claude-child.sh; do sed -i "1i ROOT='$ROOT'; P_STATE='$FIX/cache/project/state.md'" "$FIX/$f"; done
+a0="$(main_of alpha)"
+project_vm
+until_true "the parent's session started" grep -q '^claude parent 1 ' "$FIX/calls"
+has "$(cat "$FIX/prompt-parent-1")" "**fleet-seatrials passes end to end**"
+has "$(cat "$FIX/prompt-parent-1")" "(none: this is the first session)"
+has "$(cat "$FIX/prompt-parent-1")" "$ROOT/looper-vm project land --repo NAME"
+has "$(cat "$FIX/calls")" "claude parent 1 cwd=$FIX/cache/project/work gh=$FIX/cache/project/gh spool=$FIX/cache/project/spool hooks=$FIX/cache/project/hooks"
+has "$(cat "$FIX/calls")" "token merger $FIX/cache/project/gh-main"
+has "$(cat "$FIX/calls")" "token report $FIX/cache/project/gh"
+has "$(cat "$FIX/vm.out")" "pushes as tacplus-merger's app 5971187"
+until_true "the child ended, its start answered" eval 'test -s "$FIX/cache/project/children/c1.end" && test -s "$FIX/child-started"'
+# Two repositories at once: both built on their main, both pushed.
+has "$(cat "$FIX/land1")" "rc 0"
+has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main"
+has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main"
+[[ "$(main_of alpha)" == "$(cat "$FIX/first-alpha")" && "$(main_of alpha)" != "$a0" && "$(main_of beta)" == "$(cat "$FIX/first-beta")" ]] ||
+  fail "the mains: $(main_of alpha) $(main_of beta)"
+grep -q "build --repo beta .* --base " "$FIX/calls" || fail "beta not built on its base"
+# beta red: neither pushed, though alpha was green.
+has "$(cat "$FIX/land2")" "rc 1"; has "$(cat "$FIX/land2")" "beta: "; has "$(cat "$FIX/land2")" "red: verdict: failure: stub red"
+has "$(cat "$FIX/land2")" "nothing pushed"; has "$(cat "$FIX/calls")" "--gates vm"
+[[ "$(main_of alpha)" != "$(cat "$FIX/again-alpha")" && "$(main_of beta)" != "$(cat "$FIX/again-beta")" ]] || fail "a red land pushed"
+# Off main's head: refused, never forced.
+has "$(cat "$FIX/land3")" "rc 1"; has "$(cat "$FIX/land3")" "is not on main's head"
+# The child: in its own workspace, the report app's gh, no spool; its push and its land refused, main unmoved.
+has "$(cat "$FIX/child-started")" "child c1 started: its workspace $FIX/cache/project/children/c1"
+has "$(cat "$FIX/calls")" "claude child 1 cwd=$FIX/cache/project/children/c1 gh=$FIX/cache/project/gh spool=none hooks=$FIX/cache/project/hooks"
+has "$(cat "$FIX/child-push")" "only the project looper's parent commits"; grep -qx 'rc 0' "$FIX/child-push" && fail "the child pushed"
+has "$(cat "$FIX/child-land")" "a child does not land"; grep -qx 'rc 0' "$FIX/child-land" && fail "the child landed"
+git --git-dir "$FIX/forge/alpha.git" log --format=%s main | grep -q "child's" && fail "the child's commit reached main"
+# The one line, on demand.
+out="$(LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project report)"
+has "$out" "Report: two mains landed; nothing failing; seatrials next; nothing (the state of "
+# SIGTERM: the session stopped, the state committed to its branch, exit 0.
+t0=$(date +%s); kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 0 && $(date +%s) - t0 < 60 )) || fail "SIGTERM: exit $rc after $(( $(date +%s) - t0 ))s"
+has "$(cat "$FIX/calls")" "TERM parent 1"
+has "$(git --git-dir "$FIX/forge/looper.git" show looper/project-state:state.md)" "Report: two mains landed"
+has "$(git --git-dir "$FIX/forge/looper.git" log -1 --format=%B looper/project-state)" "project state: SIGTERM"
+pass
+
+# A restart on a fresh disk resumes from the committed state; a session that
+# ends is followed by a fresh one, which a SIGTERM checkpoint then commits on top.
+NAME=project-restart; rm -rf "$FIX/cache"; : > "$FIX/calls"; rm -f "$FIX"/prompt-* "$FIX/claude-parent.sh"
+touch "$FIX/session-ends"
+project_vm LOOPER_PROJECT_RESTART=1
+until_true "a fresh session after the first ended" test -f "$FIX/prompt-parent-2"
+has "$(cat "$FIX/prompt-parent-1")" "Report: two mains landed; nothing failing"
+has "$(cat "$FIX/prompt-parent-1")" "more state"
+has "$(cat "$FIX/vm.out")" "the state restored from looper/project-state"
+has "$(cat "$FIX/vm.out")" "the parent's session ended (exit 0"
+echo "Report: restarted" > "$FIX/cache/project/state.md"
+kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 0 )) || fail "SIGTERM: exit $rc"
+has "$(git --git-dir "$FIX/forge/looper.git" show looper/project-state:state.md)" "Report: restarted"
+(( $(git --git-dir "$FIX/forge/looper.git" rev-list --count looper/project-state) >= 2 )) || fail "the state's branch was not built on"
+rc=0; LOOPER_CACHE="$TMP/none" "$ROOT/looper-vm" project report > /dev/null || rc=$?
+(( rc == 1 )) || fail "a report with no state exited $rc"
+pass
+
 # --- the hub (looper#376, tacplus-dev/cloud#157) -----------------------------------
 # `looper-vm hub --org ORG`: Claude Code's Remote Control, its home and its
 # sign-in on the cache (LOOPER_CACHE/hub), never the model's token. Signed out,

@@ -18,6 +18,18 @@ the looper then marks it `promoted` or `declined` here with the date.
   tenantecho#19, coop#25, cloud#148) stay parked until someone removes the label: the looper could take it off
   a looper-filed child whose parent is approved, once, so the next run inherits.
   Why: the decision's "Done when" is no new block of those kinds for a day; these keep it so without a person.
+- **The project looper's models kept off the machine's identity** (2026-12-02, #373; tacplus-dev/cloud#157):
+  `looper-vm project` keeps the merger's token from its models (root's alone, its pushes behind a build), but any
+  process on the project machine can ask the metadata server for the VM account's token and sign with the merger's
+  KMS key itself. The decision lifts that rule for this machine on purpose, until the gate returns. Next: block
+  169.254.169.254 for the `looper-project` and `looper-project-child` uids (an nftables rule on their uid, in the
+  machine's cloud-init), and the dedicated identity when the gate returns for the release. Why: it makes "only the
+  parent commits, and only what it built" a property of the machine, not only of the users.
+- **The project looper's children through the Agent tool, separated too** (2026-12-02, #373): a child started with
+  `looper-vm project child` is its own user, but the parent model can also start sub-agents with its own Task/Agent
+  tool, which run as the parent and could reach its land. The goal file says children come through `project child`.
+  Next: if the parent's logs show sub-agents changing code, take Task and Agent out of the parent's allowed tools.
+  Why: "children propose, the parent commits" should not rest on the prompt.
 - **A change to `ci/build.gitlab-ci.yml` files its copy's bump in cloud** (2026-12-02, #363; tacplus-dev/cloud#151):
   tacplus-dev/build runs cloud's copy of the file at `build_ci_commit` (cloud's `stacks/gitlab/main.tf`,
   `ci/build-ci.sh`). Nothing here notices when that copy falls behind `ci/`. #293's retired-line skip was in `ci/`'s

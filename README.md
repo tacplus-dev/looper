@@ -2342,6 +2342,56 @@ tests/looper-token.test.sh                   # merger: the merger's key and app 
 tests/looper-ruleset.test.sh                 # apply-merger: the merger's App a bypass actor once it is not the manager's
 ```
 
+## The project looper
+
+**`looper-vm project --org tacplus-dev`: one long-lived parent for the whole org, the only committer** (#373;
+`tacplus-dev/roadmap:decisions/project-looper-2026-12-02.md`). It replaces the per-repository loopers, the merger and
+the gate on merge requests once the hub cuts over (tacplus-dev/cloud#157's project machine boots into it); until
+then it runs nowhere. Not in it: pausing those (the hub's, at cut-over), the maintenance looper of a release, and a
+gate in front of main (the release's).
+
+- **The goal file**, [`project/GOAL.md`](project/GOAL.md) (in the image, `/usr/local/share/looper/project/GOAL.md`;
+  `LOOPER_PROJECT_GOAL` another): the rulebook (the hub's draft until Jody's cut is linked there; changing it is
+  Jody's) and the current goal, fleet-seatrials passing end to end. No procedure: issues are information.
+- **The parent**: a model (`LOOPER_PROJECT_MODEL`, the high model) run as `looper-project`, in
+  `LOOPER_CACHE/project/work`, its prompt the goal file, the session's commands and its state file. It clones any
+  repository of the org, reads with the report app's gh, and starts as many children as it wants.
+- **Sole committer.** The merger's token (`tacplus-merger`, app 5971187, every main's bypass actor: Jody, 2026-12-02,
+  "Reuse for now") is the supervisor's, readable by root alone; no model holds it, nor the container socket. The
+  parent commits with `looper-vm project land --repo NAME --dir CHECKOUT [...] [--gates SET]`, a request the
+  supervisor serves: each HEAD, which must be on its main's head, checked out in a scratch repository of root's
+  (borrowing the checkout's objects: none of its hooks or configuration runs as root) and built with
+  `looper-vm build` (`looper-build gates-local`, the VM's slots); every one green, each pushed to its main,
+  fast-forward, never forced; one red, none pushed. No merge request, no merger. A **child**
+  (`looper-vm project child --name NAME --prompt FILE`, also the supervisor's to start) runs as
+  `looper-project-child` in `LOOPER_CACHE/project/children/NAME`: it cannot write the parent's requests, its land
+  is refused, its git's pre-push hook refuses every push, and its gh is the report app's, which main's ruleset
+  refuses. It proposes, a branch or a patch in its workspace; the parent reads it and decides.
+- **State, checkpoint and restart.** The parent's state file, `LOOPER_CACHE/project/state.md`, is its checkpoint:
+  it keeps it current after each step, on the persistent disk. A session runs at most `LOOPER_PROJECT_SESSION`
+  (4 h); when it ends, for any reason, a fresh one starts `LOOPER_PROJECT_RESTART` seconds later (60, doubled after
+  each session shorter than 5 minutes, at most an hour) from the goal file and that state, so a session meant to run
+  for days is many sessions, each resuming, and any one may undo a past decision. The supervisor commits the state
+  file to the looper repository's branch `looper/project-state` (never main, never forced) hourly, after each
+  session and on SIGTERM (its session and children stopped, exit 0 within `LOOPER_VM_STOP_GRACE`, 60 s); a disk
+  with no state resumes from that branch.
+- **The one line**: the state file's first line, `Report: <progress>; <why not>; <what next>; <what it needs>`,
+  which `looper-vm project report` prints for the hub with the state's time. What it judges itself by
+  (seatrials' results, each main's build and tests, the cost audit) is in the goal file.
+
+The VM's own account, which signs for the merger's key, is reachable by any process on the machine (the metadata
+server): the users above keep the token from the models, not the machine's identity; the decision lifts the rule
+that no machine running a model holds a key that writes main for this machine, deliberately, until the gate
+returns with an identity of its own.
+
+```sh
+looper-vm project --org tacplus-dev     # the supervisor: the parent's sessions, its lands and children, until SIGTERM
+looper-vm project land --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...] [--gates SET]   # the parent's commit
+looper-vm project child --name NAME --prompt FILE                                               # the parent's child
+looper-vm project report                # the one line
+tests/looper-vm.test.sh                 # project*: started from the goal file and its state; a land of two repositories built and pushed to both mains, one red pushing neither, one off main's head refused; a child's push and land refused, its gh the report app's; SIGTERM commits the state to its branch, exit 0; a fresh disk resumes from it; a session that ends followed by a fresh one; the report line
+```
+
 ## The hub
 
 **`looper-vm hub --org ORG`: Claude Code's Remote Control, unattended, on the project machine** (looper#376;
