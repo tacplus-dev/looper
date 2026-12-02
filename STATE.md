@@ -308,7 +308,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   unsupported `retired` with nothing filed nor dispatched, and no bug's backport; a malformed file fails the plan), publishing
   `<repo>:<branch>-<commit12>` by digest to the release registry `us-central1-docker.pkg.dev/tacplus-ci/releases` as
   `release-publish@tacplus-ci` (#265; a tag's release to the build project's `BUILD_REGISTRY`, no default, refused
-  without one: tacplus-dev/tacplus#223's to set); `release-report` moves `release-<repo>/<branch>/record` forward only (an
+  without one: tacplus-dev/cloud#148's gitlab stack sets it, the same registry as `<repo>:X.Y.Z` through the provider `tacplus-dev-build-tags`; no tag release has run yet); `release-report` moves `release-<repo>/<branch>/record` forward only (an
   older build never takes a newer one's place; a commit with no root `Dockerfile`, tacplus's, publishes no image and
   is green, its record with no `image` line, #302; `ci/` pins main-57daf1e, which has it, live once the build
   project holds that copy, #315, #319), sets `tacplus-dev/release/<branch>`, and records a red one, which the
@@ -523,4 +523,5 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   buildctl (BuildKit 0.34.2: otel and otel/sdk v1.46.0, GO-2026-6974/6975, reachable; main 8fa049b's image build failed on
   them) with the same release built here with otel v1.47.0 (#270) until `build:2.7` carries the fix (tacplus-dev/tacplus#1109)
 - **Blocked on:** #15 (the looper image separate from the build image) waits on the build pipeline (#17);
-  publishing waits on tacplus-dev/tacplus#223 (Artifact Registry and WIF)
+  a tag's release (`<repo>/vX.Y.Z`) waits on tacplus-dev/cloud#148's `apply:ci` and `apply:gitlab` and a Maintainer's first
+  protected tag in tacplus-dev/build
