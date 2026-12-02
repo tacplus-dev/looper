@@ -11,19 +11,19 @@ exceptions:
     reason: "OpenTelemetry Go AttributeValueLengthLimit (otel/sdk v1.46.0, attrnorm.Truncate) in the image's buildctl, which comes from the base build image (tacplus-dev/tacplus#1109 rebuilds it): BuildKit here builds only our own repositories and takes no trace context or baggage from outside. The looper image is CI tooling (decisions/security-gates-ship-only-2026-11-23.md); the finding failed every image build from 2026-12-01 19:26Z, so no looper fix could reach the machines."
     decided_by: "jodydadescott (hub, tacplus-dev/tacplus#1109, 2026-12-01, by tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md and release-cycle-2026-12-01.md rule 7: 14 days, this binary only)"
     expires: 2026-12-15
-    where: usr/local/bin/buildctl
+    where: "**/usr/local/bin/buildctl"
   - id: GO-2026-6975
     reason: "OpenTelemetry Go W3C baggage parsing amplifies allocations (otel v1.46.0, baggage.Parse) in the image's buildctl, which comes from the base build image (tacplus-dev/tacplus#1109 rebuilds it): BuildKit here builds only our own repositories and takes no trace context or baggage from outside. The looper image is CI tooling (decisions/security-gates-ship-only-2026-11-23.md); the finding failed every image build from 2026-12-01 19:26Z, so no looper fix could reach the machines."
     decided_by: "jodydadescott (hub, tacplus-dev/tacplus#1109, 2026-12-01, by tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md and release-cycle-2026-12-01.md rule 7: 14 days, this binary only)"
     expires: 2026-12-15
-    where: usr/local/bin/buildctl
+    where: "**/usr/local/bin/buildctl"
   - id: GO-2026-6974
     reason: "OpenTelemetry Go AttributeValueLengthLimit (otel/sdk v1.46.0, attrnorm.Truncate) in the image's buildkitd, which comes from the base build image (tacplus-dev/tacplus#1109 rebuilds it): BuildKit here builds only our own repositories and takes no trace context or baggage from outside. The looper image is CI tooling (decisions/security-gates-ship-only-2026-11-23.md); the finding failed every image build from 2026-12-01 19:26Z, so no looper fix could reach the machines."
     decided_by: "jodydadescott (hub, tacplus-dev/tacplus#1109, 2026-12-01, by tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md and release-cycle-2026-12-01.md rule 7: 14 days, this binary only)"
     expires: 2026-12-15
-    where: usr/local/bin/buildkitd
+    where: "**/usr/local/bin/buildkitd"
   - id: GO-2026-6975
     reason: "OpenTelemetry Go W3C baggage parsing amplifies allocations (otel v1.46.0, baggage.Parse) in the image's buildkitd, which comes from the base build image (tacplus-dev/tacplus#1109 rebuilds it): BuildKit here builds only our own repositories and takes no trace context or baggage from outside. The looper image is CI tooling (decisions/security-gates-ship-only-2026-11-23.md); the finding failed every image build from 2026-12-01 19:26Z, so no looper fix could reach the machines."
     decided_by: "jodydadescott (hub, tacplus-dev/tacplus#1109, 2026-12-01, by tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md and release-cycle-2026-12-01.md rule 7: 14 days, this binary only)"
     expires: 2026-12-15
-    where: usr/local/bin/buildkitd
+    where: "**/usr/local/bin/buildkitd"
