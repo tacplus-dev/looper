@@ -1,10 +1,10 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#15).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
-  `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
+  `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own: its `tacplus` is the base build image's own launcher, the pinned release natively when of its line (#15; the wrapper of #27 is gone)
 - **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
   GitLab (a repository on no looper VM, or whose VM did not start, waits for it; a VM is started as its group's stopped
   VM, `startInstances`, its cache disk kept, when the group has one, else by sizing the group to 1, #339); `--land` off a looper VM refuses, on one it opens
@@ -108,10 +108,9 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   repository (an org owner with private membership shows as CONTRIBUTOR, #97; looked up once a prompt), directing the run and the
   rest, with a tool's quoted source text (source-text markers), data; text holding the nonce refused, the
   nonce redacted from what leaves the job; what the model reads later (a comment since, a linked issue, a pull
-  request) through `--issue-text` and `--pr-text`, in the same blocks with the run's nonce (#219); the nightly scan; the `tacplus` wrapper with GitHub credentials for its container
-  (#11), which runs the released tacplus (the repository's `tacplus.lock` pin, else its floor's newest patch,
-  checksum-verified) in the `build:<MAJOR.MINOR>` image of its line, so Go repositories generate (no longer the
-  retired, Go-less `tacplus/tacplus` image), and `looper-smoke` generates Go through it on every image build (#27); the reusable planning-files CI check (`.github/workflows/planning-files.yml`, #13); the GitLab CI files of `ci/` linted as GitLab reads them, a gate (`looper-ci-lint`: YAML, GitLab's JSON schema, extends/stages/needs, and GitLab's lint API with a token, #94); the issue flow (#14):
+  request) through `--issue-text` and `--pr-text`, in the same blocks with the run's nonce (#219); the nightly scan; GitHub credentials for a container that clones (#11); the image's `tacplus`, its base build
+  image's own launcher, for a model to learn with, never the verdict (#15: the looper's wrapper, #27, is gone), which
+  `looper-smoke` checks on every image build; the reusable planning-files CI check (`.github/workflows/planning-files.yml`, #13); the GitLab CI files of `ci/` linted as GitLab reads them, a gate (`looper-ci-lint`: YAML, GitLab's JSON schema, extends/stages/needs, and GitLab's lint API with a token, #94); the issue flow (#14):
   every label the looper uses created where its repository lacks it, by a report, the manager and the scan before they
   set one, a label edit that fails retried once they are (#80; `looper:landing` was in no repository, so no land's hold
   was set and the manager's clearing of it failed);
@@ -351,7 +350,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `looper/mr-NAME-N` pushed at that commit and its pull request opened with its evidence (commit, base, gate set,
   verdict, the log on the run's checkpoint); red, no verdict or a conflict opens nothing; the issue
   `looper:merge-request` while it is open, freed by the VM's list and the kicker once merged or closed, its next run
-  told which; the kicker (while `LOOPER_VM_REPOS` names a VM) starts each open one's build status in the build project,
+  told which, a merged one's prompt naming the build it was merged on (the reader app's `looper/gates` on its head)
+  for the closing comment to link, or that none was found and no gate is claimed (#15; README, The flow); the kicker (while `LOOPER_VM_REPOS` names a VM) starts each open one's build status in the build project,
   on its merge base and the set main's map gives its diff (`repo-looper --gate-set`), never the report's own, with the
   build project's input `context` `looper/gates` (#285): its status is the merger's context, by the reader app, which
   the build project refuses to a report's build (`report`), a release, a nightly or a verify run, and `repo-looper`
