@@ -41,9 +41,18 @@
 # groups (LOOPER_CHECK_GROUPS, gate sets of gates.yaml, default full), all at
 # once, each a local build (LOOPER_CHECK_BUILD, default `looper-vm build`: the
 # commit's pinned build image, through the machine's container socket). A head
-# that pins no build image (build.lock, tacplus.lock) is not checked. While
-# H's builds all wait for the machine's build slots, main is looked at every
-# LOOPER_CHECK_POLL seconds: moved on, they are stopped and the newer head is
+# that pins no build image (build.lock, tacplus.lock) is not checked. With
+# the groups full, an open check and main-green on H's line, H is built on the
+# gate set its changes since main-green call for instead, as a merge request's
+# build is chosen (LOOPER_CHECK_GATE_SET, default `repo-looper --gate-set`, by
+# main-green's gates.yaml; looper#348: one-line ROADMAP.md and STATE.md merges
+# queued on full behind the org's): docs alone build docs. Its builds queue
+# for the machine's slots by the time of main's oldest unchecked merge
+# (--queued), the longest wait first, a head cut off by a replaced machine
+# among them. While H's builds all wait for the machine's build slots, its
+# pending state says how many repositories are ahead of it (`checking <sha7>:
+# waiting for a build slot behind N repositories`, then `: building`), and main
+# is looked at every LOOPER_CHECK_POLL seconds: moved on, they are stopped and the newer head is
 # checked instead (looper#295: one slot for an org, a check of an old head
 # first doubled the wait); a build under way is not stopped.
 #   Green: the ref main-green moves to H (loopers build on it) and H gets the
@@ -112,7 +121,8 @@
 #     oldest of them LOOPER_CHECK_MAX_AGE minutes old or more (one gate's age:
 #     full's minutes in main's gates.yaml, else 70 for tacplus, 30 the others);
 #     its line says when none of those merges has a state of the check: the
-#     check is down, not slow (looper#331).
+#     check is down, not slow (looper#331); else, checking, its place in the
+#     machine's queue: `the check is N repositories behind` (looper#348).
 #   - the head builds on a merge main reverted (the merge or its merged side an
 #     ancestor) with no revert of that revert since (the panel's 10): merging
 #     the same branch again would bring back only its later commits. Its work
@@ -122,7 +132,7 @@
 # main-green and looper/revert-* pushes, pull requests, issues; never main);
 # LOOPER_ORG; LOOPER_CHECK_DIR (default $LOOPER_CACHE/check: its clones, logs
 # and records), LOOPER_CHECK_REMOTE (default https://github.com/ORG/NAME.git),
-# LOOPER_CHECK_BUILD, LOOPER_CHECK_GROUPS, LOOPER_CHECK_POLL (seconds between
+# LOOPER_CHECK_BUILD, LOOPER_CHECK_GROUPS, LOOPER_CHECK_GATE_SET, LOOPER_CHECK_POLL (seconds between
 # looks at an unmoved main, default 60), LOOPER_ROLLING_CONTEXT and
 # LOOPER_MERGER_CONTEXT (the merger's: default looper/rolling-check and
 # looper/gates); LOOPER_CHECK_LOGIN (the check's login, whose statuses alone
@@ -145,6 +155,7 @@ DIR="${LOOPER_CHECK_DIR:-${LOOPER_CACHE:-/cache}/check}"
 POLL="${LOOPER_CHECK_POLL:-60}"
 read -ra BUILD <<<"${LOOPER_CHECK_BUILD:-$HERE/looper-vm build}"
 read -ra CHECK_GROUPS <<<"${LOOPER_CHECK_GROUPS:-full}"
+read -ra GATE_SET <<<"${LOOPER_CHECK_GATE_SET:-$HERE/repo-looper}"
 
 # --- the clone ------------------------------------------------------------------
 
@@ -230,9 +241,33 @@ culprit_issue() { # sha
 
 # --- builds ---------------------------------------------------------------------
 
-BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH=""
+BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH="" QUEUED="" CHECKING=""
 # Whether a build's log says it has its build slot (looper-vm build's take_slot).
 slotted() { grep -qE '^(took )?build slot [0-9]+ of' "$1" 2>/dev/null; } # log
+repos_() { if (( $1 == 1 )); then echo "1 repository"; else echo "$1 repositories"; fi; } # n
+# The check's place in the machine's queue (looper#348), on its pending state
+# while its builds wait for a slot: how many repositories are ahead of it
+# (looper-vm build's "in the queue: N repositories ahead of it"), then that it
+# builds; said again only when it changes, and never over a closed state. The
+# gate's held line names it, so the hub tells a check behind from one down.
+QUEUE_SAID=""
+queue_said() { # sha log...
+  local sha="$1" f n="" l st; shift
+  for f in "$@"; do slotted "$f" && { n=0; break; }; done
+  if [[ -z "$n" ]]; then
+    for f in "$@"; do
+      l="$(grep -oE '^in the queue: [0-9]+' "$f" 2>/dev/null | tail -n 1)" || l=""
+      [[ -z "$l" ]] || n="${l##* }"
+    done
+  fi
+  [[ -n "$n" && "$n" != "$QUEUE_SAID" ]] || return 0
+  [[ -n "$QUEUE_SAID" || "$n" != 0 ]] || return 0
+  st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
+  [[ "$st" == "pending checking $(s7 "$sha")"* ]] || return 0
+  QUEUE_SAID="$n"
+  if (( n )); then set_state pending "$CHECKING: waiting for a build slot behind $(repos_ "$n")"
+  else set_state pending "$CHECKING: building"; fi
+}
 # A check's builds of sha, watched while they wait for the machine's build
 # slots (looper#295): once main moved on and none has its slot yet, they are
 # stopped and the newer head is checked instead (its first line in
@@ -242,6 +277,7 @@ watch_main() { # sha pid... -- log...
   while (( $# )) && [[ "$1" != -- ]]; do pids+=("$1"); shift; done; shift
   logs=("$@")
   while sleep "$(( POLL > 0 ? POLL : 1 ))"; do
+    queue_said "$sha" "${logs[@]}"
     h="$(g ls-remote origin refs/heads/main 2>/dev/null | cut -f1)" || continue
     [[ -n "$h" && "$h" != "$sha" ]] || continue
     for f in "${logs[@]}"; do slotted "$f" && return 0; done
@@ -259,7 +295,7 @@ run_groups() { # sha why group...
   for gr in "$@"; do
     NB=$((NB + 1)); f="$DIR/logs/$REPO/$(date -u +%Y%m%dT%H%M%SZ)-$NB-$(s7 "$sha")-$gr-$why.log"
     : > "$f"
-    "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" < /dev/null > /dev/null 2>&1 &
+    "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" ${QUEUED:+--queued "$QUEUED"} < /dev/null > /dev/null 2>&1 &
     pid[$gr]=$!; lg[$gr]="$f"; BUILD_PIDS+=("$!")
   done
   if [[ "$why" == check ]]; then watch_main "$sha" "${pid[@]}" -- "${lg[@]}" & WATCH=$!; fi
@@ -319,13 +355,33 @@ pass_once() {
     echo "$H" > "$DIR/$REPO.checked"; return 0
   fi
   MOVED=1
-  local st failed rc=0
+  local st failed rc=0 groups=("${CHECK_GROUPS[@]}") set="" on="" oldest
   st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
+  # Its builds queue by main's oldest unchecked merge (looper#348): the
+  # machine's slots take the longest wait first, whatever started first.
+  oldest="$H"; [[ -z "$G" ]] || oldest="$(g rev-list --first-parent "$G..$H" | tail -n 1)"
+  QUEUED="$(g log -1 --format=%ct "${oldest:-$H}")"
+  # The gate set its changes since main-green call for (looper#348), as a merge
+  # request's build is chosen (repo-looper --gate-set, by main-green's
+  # gates.yaml): a head moved by docs alone builds docs, not full. Only from a
+  # green main-green on its line and LOOPER_CHECK_GROUPS full; a closed check
+  # is checked on its groups until green.
+  if [[ -n "$G" && "${CHECK_GROUPS[*]}" == full && "$st" != "failure "* ]] && g merge-base --is-ancestor "$G" "$H"; then
+    set="$("${GATE_SET[@]}" --repo "$REPO" --gate-set "$G" "$H" 2>/dev/null | tail -n 1)" || set=""
+    if [[ "$set" =~ ^[A-Za-z0-9_-]+(\+[A-Za-z0-9_-]+)*$ && "$set" != full ]]; then
+      groups=("$set"); on=" on $set"
+      log "main $(s7 "$H"): its changes since main-green $(s7 "$G") map to $set: checked on $set alone"
+    fi
+  fi
+  CHECKING="checking $(s7 "$H")$on"
   # A closed state stays closed, on each new head, until a full check is green.
   if [[ "$st" == "failure "* ]]; then set_state failure "${st#failure }"
-  else set_state pending "checking $(s7 "$H")"; fi
-  run_groups "$H" check "${CHECK_GROUPS[@]}" || { rc=$?; (( rc == 3 )) && { pass_once; return; }; return 2; }
-  if (( ${#RED[@]} == 0 )); then green "$H" "" || return 2; echo "$H" > "$DIR/$REPO.checked"; return 0; fi
+  else set_state pending "$CHECKING"; fi
+  run_groups "$H" check "${groups[@]}" || { rc=$?; (( rc == 3 )) && { pass_once; return; }; return 2; }
+  if (( ${#RED[@]} == 0 )); then
+    green "$H" "${on:+$on (every change since main-green $(s7 "$G") maps to it)}" || return 2
+    echo "$H" > "$DIR/$REPO.checked"; return 0
+  fi
   failed=("${RED[@]}")
   log "red: ${failed[*]} on main $(s7 "$H"): merging stops, and it runs again (a flake reverts nothing)"
   run_groups "$H" again "${failed[@]}" || return 2
@@ -454,7 +510,7 @@ cut_off() {
   local st
   [[ ${#BUILD_PIDS[@]} -eq 0 ]] || kill -TERM "${BUILD_PIDS[@]}" ${WATCH:+"$WATCH"} 2>/dev/null
   st="$(cat "$DIR/$REPO.state" 2>/dev/null)" || st=""
-  if [[ ${#BUILD_PIDS[@]} -gt 0 && -n "$H" && "$st" == "pending checking $(s7 "$H")" ]]; then
+  if [[ ${#BUILD_PIDS[@]} -gt 0 && -n "$H" && "$st" == "pending checking $(s7 "$H")"* ]]; then
     set_state pending "checking $(s7 "$H"): cut off (SIGTERM: its machine stopped or replaced), checked again at its next start"
   fi
   log "SIGTERM: stopped"; exit 0
@@ -535,7 +591,7 @@ others_of() { # sha...
 }
 
 gate() {
-  local why walk=() st at desc allow unchecked max_u max_a age down=""
+  local why walk=() st at desc allow unchecked max_u max_a age said=""
   refresh || closed "origin cannot be read"
   if ! g cat-file -e "$SHA_Q^{commit}" 2>/dev/null; then
     [[ -n "$BRANCH_Q" ]] && g fetch -q origin "+refs/heads/$BRANCH_Q:refs/remotes/origin/$BRANCH_Q" 2>/dev/null || true
@@ -558,7 +614,15 @@ gate() {
   desc="${st#* }"; st="${st%% *}"
   # No state since main-green on any merge after it: the check has not started
   # on them, it is down, not slow (looper#331: tacplus's, two days).
-  [[ "$at" != "$G" ]] || down="; none of them has a state of the check since main-green $(s7 "$G"): the check is down, not slow"
+  [[ "$at" != "$G" ]] || said="; none of them has a state of the check since main-green $(s7 "$G"): the check is down, not slow"
+  # Else, checking: its place in the machine's queue (looper#348), so the hub
+  # tells a check behind from one down.
+  if [[ -z "$said" && "$st" == pending ]]; then
+    if [[ "$desc" =~ waiting\ for\ a\ build\ slot\ behind\ ([0-9]+)\ repositor ]]; then
+      said="; the check is $(repos_ "${BASH_REMATCH[1]}") behind ($(s7 "$at") waits for a build slot)"
+    elif [[ "$desc" == *": building" ]]; then said="; the check is building $(s7 "$at"), no repository ahead of it"
+    else said="; the check's state on $(s7 "$at"): $desc"; fi
+  fi
   case "$st" in
     success|pending) ;;
     *)
@@ -571,10 +635,10 @@ gate() {
       closed "the rolling check is red on $(s7 "$H") ($desc): merging reopens with its next green check" ;;
   esac
   max_u="${LOOPER_CHECK_MAX_UNCHECKED:-4}"; max_a="$(max_age)"
-  (( unchecked < max_u )) || closed "$unchecked merges on main are unchecked (at most $max_u)$down"
+  (( unchecked < max_u )) || closed "$unchecked merges on main are unchecked (at most $max_u)$said"
   if (( unchecked )); then
     age=$(( ($(date +%s) - $(g log -1 --format=%ct "${walk[-1]}")) / 60 ))
-    (( age < max_a )) || closed "main's oldest unchecked merge, $(s7 "${walk[-1]}"), is ${age}m old (one gate's age, ${max_a}m)$down"
+    (( age < max_a )) || closed "main's oldest unchecked merge, $(s7 "${walk[-1]}"), is ${age}m old (one gate's age, ${max_a}m)$said"
   fi
   why="$(reverted_in "$SHA_Q")"; [[ -z "$why" ]] || closed "$why"
   open_ "$unchecked merge(s) unchecked (at most $max_u), the check's state: $desc"

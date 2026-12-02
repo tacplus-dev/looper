@@ -31,14 +31,22 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/build" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-while (( $# )); do case "$1" in --dir) dir="$2" ;; --sha) sha="$2" ;; --gates) gates="$2" ;; --log) logf="$2" ;; esac; shift 2; done
+while (( $# )); do case "$1" in --dir) dir="$2" ;; --sha) sha="$2" ;; --gates) gates="$2" ;; --log) logf="$2" ;; --queued) echo "$sha $2" >> "$FIX/queued" ;; esac; shift 2; done
 [[ ! -e "$FIX/noverdict" ]] || { echo "build $sha $gates none" >> "$FIX/builds"; exit 3; }
 # $FIX/waiting names a sha whose build waits for a build slot (looper-vm build's line) until stopped.
 if [[ "$(cat "$FIX/waiting" 2>/dev/null)" == "$sha" ]]; then
   trap 'echo "build $sha $gates stopped" >> "$FIX/builds"; exit 143' TERM
   echo "waiting for a build slot: all 1 of this looper VM's (LOOPER_VM_BUILDS) are taken: beta 1234567" > "$logf"
   echo "build $sha $gates waiting" >> "$FIX/builds"
-  while :; do sleep 0.1; done
+  # $FIX/queue: its place in the machine's queue, said as looper-vm build says it
+  # (looper#348); $FIX/slotted: it has its slot, and waits on as a build under way.
+  q=""
+  while :; do
+    n="$(cat "$FIX/queue" 2>/dev/null)" || n=""
+    [[ -z "$n" || "$n" == "$q" ]] || { echo "in the queue: $n repositories ahead of it (beta, gamma)" >> "$logf"; q="$n"; }
+    [[ ! -e "$FIX/slotted" || -n "$(grep '^took build slot' "$logf")" ]] || echo "took build slot 1 of 1 after 3s waiting" >> "$logf"
+    sleep 0.1
+  done
 fi
 v=pass
 if [[ -e "$FIX/outside" ]] || git -C "$dir" ls-tree --name-only "$sha" | grep -q '^broken'; then v=fail; fi
@@ -101,8 +109,15 @@ case "$1 $2" in
   *) echo "stub gh: unknown $*" >&2; exit 1 ;;
 esac
 EOF
-chmod +x "$TMP/bin/build" "$TMP/bin/gh"
-export PATH="$TMP/bin:$PATH"
+# The stub gate set, as repo-looper --gate-set is called (--repo NAME
+# --gate-set BASE HEAD): docs when every path BASE..HEAD changes is a .md, else full.
+cat > "$TMP/bin/gateset" <<'EOF'
+#!/usr/bin/env bash
+echo "gate-set $*" >> "$FIX/gatesets"
+if git -C "$FIX/origin.git" diff --name-only "$4" "$5" | grep -qv '\.md$'; then echo full; else echo docs; fi
+EOF
+chmod +x "$TMP/bin/build" "$TMP/bin/gh" "$TMP/bin/gateset"
+export PATH="$TMP/bin:$PATH" LOOPER_CHECK_GATE_SET="$TMP/bin/gateset"
 
 fail() { echo "FAIL $NAME: $*" >&2; for f in "$FIX/out" "$FIX/calls" "$FIX/builds"; do [[ -f "$f" ]] && { echo "--- $f" >&2; cat "$f" >&2; }; done; exit 1; }
 pass() { echo "ok $NAME"; }
@@ -567,4 +582,61 @@ for (( i = 0; i < 100; i++ )); do grep -q "^build $m3 full waiting" "$FIX/builds
 kill -TERM "$bg"; wait "$bg" || true
 has "$(state)" "${m3:0:7} failure ${st#* failure }"
 hasnt "$(cat "$FIX/calls")" "status ${m3:0:7} looper/rolling-check pending"
+pass
+
+# --- a check scaled to its diff, and its place in the queue (looper#348) ------------------
+# On 2026-12-01 the org's check queued fifteen repositories' heads, one-line
+# ROADMAP.md and STATE.md merges among them, each on the full gates behind the
+# others. A head whose changes since main-green map to a lighter gate set
+# (repo-looper --gate-set, as a merge request's build is chosen) is checked on
+# that set alone, as a merge request's gate is; one that calls for full, or
+# LOOPER_CHECK_GROUPS set, on those. Each build is queued by the time of
+# main's oldest unchecked merge (--queued), so the machine's slots take the
+# oldest wait first, a head cut off by a replaced machine among them.
+fixture scaled
+g0="$(main_ref)"; check once
+m1="$(GIT_COMMITTER_DATE="$(date -d '-5 minutes' -R)" merge "a ROADMAP line (#101)" ROADMAP.md)"
+m2="$(merge "STATE (#102)" STATE.md)"
+check once
+(( RC == 0 )) || fail "exit $RC: $OUT"
+has "$(cat "$FIX/gatesets")" "gate-set --repo alpha --gate-set $g0 $m2"
+has "$(cat "$FIX/builds")" "build $m2 docs pass"
+hasnt "$(cat "$FIX/builds")" "build $m2 full"
+has "$(cat "$FIX/calls")" "status ${m2:0:7} looper/rolling-check pending checking ${m2:0:7} on docs"
+has "$(state)" "${m2:0:7} success open: green ${m2:0:7} on docs (every change since main-green ${g0:0:7} maps to it)"
+[[ "$(green_ref)" == "$m2" ]] || fail "main-green did not move to the docs-checked ${m2:0:7}"
+has "$(cat "$FIX/queued")" "$m2 $(git -C "$W" log -1 --format=%ct "$m1")"
+m3="$(merge "code (#103)" a README.md)"
+check once
+has "$(cat "$FIX/builds")" "build $m3 full pass"
+has "$(state)" "${m3:0:7} success open: green ${m3:0:7}"
+m4="$(merge "docs again (#104)" CONTRIBUTING.md)"
+check once LOOPER_CHECK_GROUPS="g1 g2"
+has "$(cat "$FIX/builds")" "build $m4 g1 pass"; has "$(cat "$FIX/builds")" "build $m4 g2 pass"
+hasnt "$(cat "$FIX/builds")" "build $m4 docs"
+pass
+# While its build waits for one of the machine's slots, its pending state says
+# how many repositories are ahead of it, and once it has its slot, that it
+# builds; the gate's held line names the queue, so the hub tells behind from down.
+fixture queue
+check once
+m1="$(GIT_COMMITTER_DATE="$(date -d '-11 minutes' -R)" merge "waits (#111)" a)"
+echo "$m1" > "$FIX/waiting"; echo 3 > "$FIX/queue"
+env FIX="$FIX" LOOPER_CHECK_REMOTE="$FIX/origin.git" LOOPER_CHECK_DIR="$FIX/check" LOOPER_CHECK_BUILD="$TMP/bin/build" \
+  LOOPER_CHECK_POLL=1 "$ROOT/looper-check" --repo alpha > "$FIX/bg.out" 2>&1 &
+bg=$!
+waits() { local i; for (( i = 0; i < 100; i++ )); do [[ "$(state)" == "$1" ]] && return 0; sleep 0.1; done; kill "$bg"; fail "the state is not \"$1\": $(state)"; }
+waits "${m1:0:7} pending checking ${m1:0:7}: waiting for a build slot behind 3 repositories"
+check gate --branch looper/alpha-1 --sha "$m1"
+(( RC == 1 )) || fail "open with the oldest unchecked merge 11m old: $OUT"
+has "$OUT" "closed: main's oldest unchecked merge, ${m1:0:7}, is 11m old (one gate's age, 10m); the check is 3 repositories behind (${m1:0:7} waits for a build slot)"
+hasnt "$OUT" "down"
+echo 1 > "$FIX/queue"
+waits "${m1:0:7} pending checking ${m1:0:7}: waiting for a build slot behind 1 repository"
+: > "$FIX/slotted"
+waits "${m1:0:7} pending checking ${m1:0:7}: building"
+check gate --branch looper/alpha-1 --sha "$m1"
+has "$OUT" "is 11m old (one gate's age, 10m); the check is building ${m1:0:7}, no repository ahead of it"
+kill -TERM "$bg"; wait "$bg" || true
+has "$(state)" "${m1:0:7} pending checking ${m1:0:7}: cut off (SIGTERM"
 pass

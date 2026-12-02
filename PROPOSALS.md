@@ -1581,7 +1581,10 @@ the looper then marks it `promoted` or `declined` here with the date.
   run (#280) and the recap now each repository's check lag (`check-lag/<repo>`): if the lag stays over the merger's
   bound with the waste gone, set `LOOPER_VM_BUILDS` on the check machine (tacplus-dev/cloud's `looper-env`, a setting)
   from the builds' measured CPU (most of the org's full gates are a few minutes of one or two cores), or size the
-  machine up.
+  machine up. #348 made a check machine's default three quarters of its CPUs, at least 2 (3 on check-tacplus-dev),
+  and its builds line logs the one-minute load; left: size it from that load over a few days (a cloud `looper-env`
+  setting, or the machine), and a per-build CPU figure (the build container's cgroup) beside the load, which mixes
+  the builds.
 - **A lighter check for a main that moved only by planning files** (2026-11-29, #295): the looper's own pushes to main
   (`HISTORY.md: #N (looper)`, a `STATE.md` or `PROPOSALS.md` line) each move main and each get the full gates on the
   check machine, as a merge does: on 2026-11-29 gateway's and cloud's newest heads were such pushes, waiting behind
@@ -1589,6 +1592,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   diff since `main-green` calls for in main's `gates.yaml` (docs for `*.md`) when every changed path is one of them,
   full otherwise; a decision for the hub, as the check's full gates on every head are the decision record's
   (agentic-dev-flow-2026-11-25.md, step 6), and a gate-map miss on such a diff is what gatemiss (#253) reads.
+  Done by #348 at Jody's asking (the set `repo-looper --gate-set` gives the diff since `main-green`, full while closed).
+- **A gate set that builds nothing** (2026-12-02, #348): #348 asked that a merge mapping to no set, or to docs, be
+  checked "by that set alone, or by none where gates.yaml says so", but no `gates.yaml` can say "none" today (every
+  set has a `run:`, `read_gate_map` refuses one without, and a path no set names is full): a docs-only head builds
+  the `docs` set, about a minute plus its slot and image pull. A `none` (say `run: none`, or a set's `build: false`)
+  would be a change to the gate map's format, which every repository's `gates.yaml`, the merge request's build and
+  gatemiss read: a decision for the hub, worth it only if the docs set's builds show in the check's lag.
 - **The check machine's cache lost with its VM** (2026-11-29, #295): tacplus-dev/cloud's check machine keeps its cache
   on its boot disk, "deleted with the VM", and a template change (a new image digest) replaces the VM: every record of
   `looper-check` (`NAME.checked`, its clones) goes with it. Since #295 a lost record costs no build (main at
