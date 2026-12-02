@@ -528,7 +528,7 @@ pin_tacplus_commit() { # scratch-git-dir version
 }
 
 # A release: the build project's pipeline runs on its protected tag
-# <repo>/vX.Y.Z (what Workload Identity Federation trusts, tacplus#223), and
+# <repo>/vX.Y.Z (what Workload Identity Federation trusts, tacplus-dev/cloud#148), and
 # the repository's tag vX.Y.Z is the commit built.
 #
 # A branch's (looper#252) runs on the build project's protected main, which
@@ -542,7 +542,7 @@ check_release() { # dir
   fi
   [[ -n "${BUILD_TAG:-}" ]] || return 0
   [[ -n "$BUILD_REGISTRY" ]] ||
-    verdict fail "a release of $BUILD_REPO $BUILD_TAG publishes to BUILD_REGISTRY, which this pipeline does not set (no default: tacplus-dev/tacplus#223 names where a tag's release goes)"
+    verdict fail "a release of $BUILD_REPO $BUILD_TAG publishes to BUILD_REGISTRY, which this pipeline does not set (no default: tacplus-dev/cloud#148's gitlab stack sets it to the release registry)"
   [[ "${CI_COMMIT_TAG:-}" == "$BUILD_REPO/$BUILD_TAG" ]] ||
     verdict fail "a release build of $BUILD_REPO $BUILD_TAG runs on the build project's protected tag $BUILD_REPO/$BUILD_TAG, not '${CI_COMMIT_REF_NAME:-}'"
   local at
@@ -1934,7 +1934,7 @@ cmd_scan() {
 
 # The registry's short-lived GCP token, from the job's GitLab id_token
 # (GCP_ID_TOKEN), through Workload Identity Federation (GCP_WIF_PROVIDER,
-# tacplus#223); GCP_PUBLISH_SA, when set, is impersonated. A branch
+# tacplus-dev/cloud#148); GCP_PUBLISH_SA, when set, is impersonated. A branch
 # release's (looper#265) is the release account's, GCP_RELEASE_PUBLISH_SA,
 # through GCP_RELEASE_WIF_PROVIDER, both its job's: never the tags'. No key file, no
 # stored token: gcloud's config and the registry client's (DOCKER_CONFIG's
@@ -1949,7 +1949,7 @@ registry_login() { # tmp
     done
     provider="$GCP_RELEASE_WIF_PROVIDER"; sa=(--service-account="$GCP_RELEASE_PUBLISH_SA")
   else
-    : "${GCP_WIF_PROVIDER:?the build project variable GCP_WIF_PROVIDER is not set (tacplus-dev/tacplus#223)}"
+    : "${GCP_WIF_PROVIDER:?the build project variable GCP_WIF_PROVIDER is not set (tacplus-dev/cloud#148)}"
     provider="$GCP_WIF_PROVIDER"
     [[ -n "${GCP_PUBLISH_SA:-}" ]] && sa=(--service-account="$GCP_PUBLISH_SA")
   fi
