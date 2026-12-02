@@ -341,6 +341,29 @@ spec:
       image: nginx
       securityContext:
         privileged: true'
+# A repository's vendored releases, left out of Trivy's config scan
+# (looper#190; tacplus-dev/cluster#33): upstream's chart, its templates with
+# upstream's writable root, and the render the repository deploys.
+VENDORED=(security-scan.yaml '# Vendored upstream releases, never edited (looper#190).
+config_skip:
+  - gitlab-runner/release/
+  - "deploymentproxy/release"'
+  gitlab-runner/release/Chart.lock 'dependencies: []'
+  gitlab-runner/release/templates/deployment.yaml 'securityContext:
+  readOnlyRootFilesystem: false'
+  deploymentproxy/release/templates/deployment.yaml 'securityContext:
+  readOnlyRootFilesystem: false'
+  gitlab-runner/release-notes/deployment.yaml 'securityContext:
+  readOnlyRootFilesystem: false')
+scan_commit scanvendored "${VENDORED[@]:0:8}" tests/fixtures/render/out/20-ci.yaml 'securityContext:
+  readOnlyRootFilesystem: true'
+scan_commit scanvendoredrender "${VENDORED[@]:0:8}" tests/fixtures/render/out/20-ci.yaml 'securityContext:
+  readOnlyRootFilesystem: false'
+scan_commit scanvendorednear "${VENDORED[@]}"
+scan_commit scanskipbad security-scan.yaml 'config_skip:
+  - ../outside/' gitlab-runner/release/Chart.lock 'dependencies: []'
+scan_commit scanskipmissing security-scan.yaml 'config_skip:
+  - charts/gone/'
 # A recorded baseline (looper#146): two files written 0644 (gosec's G306,
 # MEDIUM), baselined; then the same two moved down by an edit above them and a
 # third beside them; the planted pin with a baseline that names its HIGH
@@ -779,9 +802,18 @@ cat > "$SB/trivy" <<EOF
 $(opt -o)
 case "\$1" in
   version) echo '{"Version":"0.76.1","VulnerabilityDB":{"UpdatedAt":"2026-11-01T19:08:08Z","DownloadedAt":"2026-11-01T21:04:18Z"}}'; exit ;;
-  fs) if [[ -f "\$tree/k8s/pod.yaml" ]]; then
-        echo '{"Results":[{"Target":"k8s/pod.yaml","Class":"config","Type":"kubernetes","Misconfigurations":[{"ID":"KSV-0017","Severity":"HIGH","Status":"FAIL","Title":"Privileged container"}]}]}' > "\$out"
-      else echo '{"Results":[]}' > "\$out"; fi ;;
+  fs) { [[ ! -f "\$tree/k8s/pod.yaml" ]] ||
+          echo '{"Target":"k8s/pod.yaml","Class":"config","Type":"kubernetes","Misconfigurations":[{"ID":"KSV-0017","Severity":"HIGH","Status":"FAIL","Title":"Privileged container"}]}'
+        # A writable root filesystem (KSV-0014) in any manifest, and a chart's
+        # dependency with an advisory (no fix) in any Chart.lock (looper#190).
+        for f in \$(cd "\$tree" && grep -rl --include='*.yaml' 'readOnlyRootFilesystem: false' . | sed 's:^\./::' | LC_ALL=C sort); do
+          jq -cn --arg t "\$f" '{Target: \$t, Class: "config", Type: "kubernetes",
+            Misconfigurations: [{ID: "KSV-0014", Severity: "HIGH", Status: "FAIL", Title: "Root file system is not read-only"}]}'
+        done
+        for f in \$(cd "\$tree" && find . -name Chart.lock | sed 's:^\./::' | LC_ALL=C sort); do
+          jq -cn --arg t "\$f" '{Target: \$t, Class: "lang-pkgs", Type: "helm",
+            Vulnerabilities: [{VulnerabilityID: "CVE-2026-50001", PkgName: "redis", InstalledVersion: "17.0.0", Severity: "MEDIUM", Title: "a planted chart advisory"}]}'
+        done; } | jq -s '{Results: .}' > "\$out" ;;
   # A Dockerfile's base image: a Debian package with a fixed version (krb5, as cloud#97's).
   image) jq -n --arg ref "\$tree" '{Results: [{Target: (\$ref + " (debian 12.11)"), Class: "os-pkgs", Type: "debian",
       Vulnerabilities: [{VulnerabilityID: "CVE-2026-40001", PkgName: "libkrb5-3", InstalledVersion: "1.20.1-2+deb12u3",
@@ -3679,6 +3711,38 @@ if scan BUILD_SHA="${SHA[scanpod]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err";
 rm "$TMP/private"
 [[ ! -s "$TMP/codeql.log" ]] || fail "CodeQL ran on a private repository"
 grep -q "^- codeql: not run: demo is not known to be public" "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+unset 'SCAN_API[-1]'
+pass
+
+# looper#190 (tacplus-dev/cluster#33, "scan what ships"): upstream's chart
+# templates, rendered with upstream's defaults, are not what the cluster
+# deploys; its render is, and that is still config-scanned.
+NAME="security: security-scan.yaml's config_skip leaves vendored paths out of Trivy's config scan, listed in the summary; the rest is still scanned"
+mkdir -p "$TMP/scanbin-nightly"; cp "$SB/codeql" "$SB/trivy" "$TMP/scanbin-nightly/"
+SCAN_API+=(PATH="$TMP/bin:$TMP/scanbin-nightly:$( ((REAL_SCAN)) || echo "$SB:")$PATH")
+scan BUILD_SHA="${SHA[scanvendored]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err" ||
+  fail "the vendored templates failed it: $(blocking) $(cat "$OUT/security/verdict")"
+[[ "$(jq -r '[.[] | .id + " " + .where] | join(",")' "$OUT/security/config-skipped.json")" == \
+   "KSV-0014 deploymentproxy/release/templates/deployment.yaml,KSV-0014 gitlab-runner/release/templates/deployment.yaml" ]] ||
+  fail "not kept aside: $(cat "$OUT/security/config-skipped.json" 2>&1)"
+! jq -e 'any(.kind == "config")' "$OUT/security/findings.json" >/dev/null || fail "counted: $(cat "$OUT/security/findings.json")"
+# The vulnerability scan of those paths stays.
+jq -e 'any(.id == "CVE-2026-50001" and (.where | endswith("(gitlab-runner/release/Chart.lock)")))' "$OUT/security/findings.json" >/dev/null ||
+  fail "their dependencies not checked: $(cat "$OUT/security/findings.json")"
+grep -qF "### Left out of Trivy's config scan (security-scan.yaml's config_skip; looper#190)" "$OUT/security/summary.md" &&
+  grep -qxF -- "- deploymentproxy/release/: 1 (KSV-0014)" "$OUT/security/summary.md" &&
+  grep -qxF -- "- gitlab-runner/release/: 1 (KSV-0014)" "$OUT/security/summary.md" || fail "not listed: $(cat "$OUT/security/summary.md")"
+# A path it does not name is scanned: the render with a writable root fails, as does a sibling of a named path.
+if scan BUILD_SHA="${SHA[scanvendoredrender]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err"; then fail "a writable render passed"; fi
+[[ "$(blocking)" == "trivy KSV-0014 tests/fixtures/render/out/20-ci.yaml" ]] || fail "$(blocking)"
+if scan BUILD_SHA="${SHA[scanvendorednear]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err"; then fail "a sibling of a named path passed"; fi
+[[ "$(blocking)" == "trivy KSV-0014 gitlab-runner/release-notes/deployment.yaml" ]] || fail "$(blocking)"
+# A path outside the tree fails the run; one that names nothing in it is a warning.
+if scan BUILD_SHA="${SHA[scanskipbad]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err"; then fail "a path outside the tree passed"; fi
+scan_verdict_is "fail: security-scan.yaml: line 2: config_skip: ../outside/ is not a directory of the tree"
+scan BUILD_SHA="${SHA[scanskipmissing]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err" || fail "a stale path failed: $(cat "$OUT/security/verdict")"
+grep -qxF -- "- security-scan.yaml: config_skip: charts/gone/ is no directory of the tree (nothing to leave out)" "$OUT/security/summary.md" ||
+  fail "no warning: $(cat "$OUT/security/summary.md")"
 unset 'SCAN_API[-1]'
 pass
 

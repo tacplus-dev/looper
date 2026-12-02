@@ -42,7 +42,10 @@
 # ships fails (looper#225): one in CI tooling (a dependency of the pipeline's
 # tools, under bin/ or ci/, or a CI image's base image, a Dockerfile's under
 # ci/) is reported, never failing; so is an unpinned FROM of a release
-# Dockerfile (looper#234), HIGH, which the nightly files. A finding the commit's
+# Dockerfile (looper#234), HIGH, which the nightly files. A misconfiguration
+# under a directory the commit's security-scan.yaml names (config_skip: its
+# vendored upstream releases, looper#190) is kept aside and listed, never
+# counted. A finding the commit's
 # security-baseline.json records (by tool, rule and file, not line: up to its
 # count) is baselined, never new (new: not the last nightly's, looper#211); a secret, a HIGH or CRITICAL finding, one
 # the policy fails or an exception accepts is never baselined. A land's build
@@ -975,6 +978,60 @@ read_exceptions() { # file
   ' "$1"
 }
 
+# --- the config scan's skipped paths (looper#190) ----------------------------------
+
+# security-scan.yaml, the same strict subset of YAML: a list "config_skip:" of
+# the tree's directories (vendored upstream releases, never edited) whose
+# misconfiguration findings are left out (tacplus-dev/cluster#33, "scan what
+# ships": what deploys is the render, not upstream's templates with upstream's
+# defaults). Prints them one a line, each ending in "/"; a file it cannot read
+# that way, or a path not under the root, is a problem, never an empty list.
+read_config_skip() { # file
+  [[ -f "$1" ]] || return 0
+  awk '
+    function str(v) { gsub(/^[ \t]+|[ \t]+$/, "", v)
+      if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2); return v }
+    /^[ \t]*(#|$)/ { next }
+    /^config_skip:[ \t]*(\[\])?[ \t]*$/ { seen = 1; next }
+    seen && /^  - / { p = $0; sub(/^  - /, "", p); p = str(p); o = p; sub(/^\.\//, "", p); sub(/\/+$/, "", p)
+      if (p == "" || p == "." || p ~ /^\// || p ~ /(^|\/)\.\.?(\/|$)/ || p ~ /\/\//) {
+        print "line " NR ": config_skip: " o " is not a directory of the tree" > "/dev/stderr"; bad = 1; next }
+      print p "/"; next }
+    { print "line " NR ": not a config_skip entry: " $0 > "/dev/stderr"; bad = 1 }
+    END { if (!seen && NR) { print "no config_skip: list" > "/dev/stderr"; bad = 1 }; exit bad }
+  ' "$1"
+}
+
+# The commit's skipped paths, into SCAN_SKIP (its file is the tree's: a reused
+# scan's are the same); one that is no directory of the tree is a warning.
+SCAN_SKIP_FILE=security-scan.yaml
+SCAN_SKIP=()
+config_skip_paths() { # src
+  local out p
+  SCAN_SKIP=()
+  if ! out="$(read_config_skip "$1/$SCAN_SKIP_FILE" 2>"$SCAN_WORK/skip.err")"; then
+    problems+=("$SCAN_SKIP_FILE: $(head -1 "$SCAN_WORK/skip.err")"); return 0
+  fi
+  while IFS= read -r p; do
+    [[ -n "$p" ]] || continue
+    SCAN_SKIP+=("$p")
+    [[ -d "$1/$p" ]] || warnings+=("$SCAN_SKIP_FILE: config_skip: $p is no directory of the tree (nothing to leave out)")
+  done <<<"$out"
+}
+
+# Trivy's misconfiguration findings under a skipped path are kept aside
+# (security/config-skipped.json), not counted; its vulnerabilities there (the
+# chart's dependencies) are counted as before.
+skip_config_paths() {
+  local f="$SCAN_OUT/norm/trivy-source.json" s
+  ((${#SCAN_SKIP[@]})) && [[ -f "$f" ]] || return 0
+  s="$(printf '%s\n' "${SCAN_SKIP[@]}" | jq -R . | jq -sc .)"
+  jq --argjson s "$s" '[.[] | select(.kind == "config" and (.where as $w | any($s[]; . as $p | $w | startswith($p))))]' "$f" > "$SCAN_OUT/config-skipped.json"
+  jq --argjson s "$s" '[.[] | select(.kind == "config" and (.where as $w | any($s[]; . as $p | $w | startswith($p))) | not)]' "$f" > "$f.tmp"
+  mv "$f.tmp" "$f"
+  log "Trivy's config scan: $(jq length "$SCAN_OUT/config-skipped.json") finding(s) under $(printf '%s\n' "${SCAN_SKIP[@]}" | paste -sd, - | sed 's/,/, /g') left out ($SCAN_SKIP_FILE)"
+}
+
 # --- run ----------------------------------------------------------------------------
 
 # A step of looper-build's, whose fail verdict is this run's.
@@ -1053,6 +1110,7 @@ cmd_run() {
 scan_tree() { # src previous-findings started [base-findings]
   local src="$1" previous="$2" started="$3" base="${4:-/nonexistent}"
   log "security ($SCAN_KIND): $BUILD_REPO $BUILD_SHA"
+  config_skip_paths "$src"
   scan_restore "$src" || scan_scanners "$src" "$started"
   scan_policy "$src" "$previous" "$started" "$base"
 }
@@ -1072,6 +1130,7 @@ scan_scanners() { # src started
   # The release Dockerfiles' FROMs (looper#234): the commit's, in every kind.
   tool_pins "$src" source ""
   skip_generated_tree "$src"
+  skip_config_paths
   for t in "${trees[@]}"; do IFS='|' read -r tree label prefix <<<"$t"; mark_test_code "$tree" "$label" "$prefix"; done
   if need syft; then
     t0="$(date +%s)"
@@ -1101,7 +1160,7 @@ SCAN_TOOLS=""       # tool_versions, read once for the key
 SCAN_REUSE_WHY=""   # why a build scanned, not reused
 SCAN_REUSED=""      # the summary's line, when it reused
 # What a stored scan holds: the scanners' reports and what they were checked against.
-SCAN_STORED=(raw norm sbom.cdx.json sbom.spdx.json durations.json generated.json "$SEMGREP_READ" tools.json databases.json scan/state.json)
+SCAN_STORED=(raw norm sbom.cdx.json sbom.spdx.json durations.json generated.json config-skipped.json "$SEMGREP_READ" tools.json databases.json scan/state.json)
 
 # A directory's files, by path and bytes, and its links' targets, as one
 # hash; none when it is empty or not there.
@@ -1709,6 +1768,15 @@ write_summary() { # blocking started
     echo; echo "### Not counted: the generated tree ($(scan_gen_list))"
     jq -r 'length as $n | "\($n) SAST finding(s) and secret(s) in the code tacplus generates (security/generated.json): tacplus scans its generated output at the source; its dependencies are checked here (looper#108)."
            , (group_by(.tool + " " + .id)[] | "- \(.[0].tool) \(.[0].id): \(length)")' "$SCAN_OUT/generated.json"
+  fi
+  # Never silent (looper#190): each path left out, and what it left out.
+  if ((${#SCAN_SKIP[@]})) && [[ -f "$SCAN_OUT/config-skipped.json" ]]; then
+    echo; echo "### Left out of Trivy's config scan ($SCAN_SKIP_FILE's config_skip; looper#190)"
+    echo "$(jq length "$SCAN_OUT/config-skipped.json") misconfiguration finding(s) under the paths the repository names as vendored upstream releases (security/config-skipped.json), not counted: only what ships from them (a render, say) is config-scanned, where it is; their dependencies are still checked (SCA)."
+    for p in "${SCAN_SKIP[@]}"; do
+      jq -r --arg p "$p" '[.[] | select(.where | startswith($p))] | "- \($p): \(length)\(if length > 0 then " (" + (map(.id) | unique | join(", ")) + ")" else "" end)"' \
+        "$SCAN_OUT/config-skipped.json"
+    done
   fi
   if ((${#binaries[@]})); then
     echo; echo "### The image's binaries (govulncheck -mode=binary on every Go binary under $SCAN_IMAGE_ROOT/usr/local/bin)"
