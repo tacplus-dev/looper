@@ -225,8 +225,8 @@
 # backported. A feature is built only when a ROADMAP.md links it (the
 # repository's or tacplus-dev/roadmap's); otherwise the model proposes its
 # design (on the issue and in PROPOSALS.md) and the issue is needs-decision,
-# unless it is the looper's follow-up of approved, roadmapped work, which
-# inherits its parent's approval and its ROADMAP.md line (looper#264, inherit).
+# unless it is the looper's follow-up of an approved issue, which inherits its
+# parent's approval and its ROADMAP.md line (looper#264, looper#342, inherit).
 # The nightly scan files its findings as bugs and never approves a feature;
 # every prompt reads the roadmaps before opening an issue. The platform
 # roadmap's scan files no issue: it writes suggestions (looper#50, below).
@@ -3685,18 +3685,6 @@ bearer_token() { # www-authenticate header
           | jq -r '.token // .access_token // empty')" && [[ -n "$tok" ]] || return 1
   echo "$tok"
 }
-# The tags a registry publishes for a name (looper#226), one a line, as the
-# registry API lists them, behind the same anonymous challenge.
-image_tags() { # host/name
-  local host="${1%%/*}" path="${1#*/}" url hdr ch tok auth=()
-  url="https://$host/v2/$path/tags/list?n=10000"
-  # A GET: ghcr answers a HEAD of a list with 405, no challenge.
-  hdr="$(curl -sSi --retry 2 "$url" 2>/dev/null | tr -d '\r')" || return 1
-  if ch="$(grep -i -m 1 '^www-authenticate: *bearer ' <<<"$hdr")"; then
-    tok="$(bearer_token "$ch")" || return 1; auth=(-H "Authorization: Bearer $tok")
-  fi
-  curl -fsS --retry 2 "${auth[@]}" "$url" 2>/dev/null | jq -er '.tags | arrays | .[]'
-}
 
 # At the job's start: the digest its image's tag names now, logged.
 image_start() {
@@ -4602,13 +4590,72 @@ resume() { # issue then
   printf '\nIts last checkpoint:\n\n%s\n' "$msg"
 }
 
+# A Blocked-by the release cycle never allows (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 3: only "cannot be written
+# without" blocks): prints what it is when the issue or pull request is a
+# backport (a pull request into release/X.Y from the repository itself, or an
+# issue titled `Backport ...`), a release or a tag (titled `Release`, `Tag` or
+# `Cut` and a version, or a release build that is red), a relock, a floor
+# move, or another repository's security fix (labelled `security`, or titled
+# with an advisory's id or a scanner's finding); 1 for any other, or one that
+# cannot be read (a blocker as before). The run's rule 9 says the same: this
+# is the floor under it, by what the forge says of the issue.
+never_block() { # repo n
+  local route base fork title labels
+  if route="$(forge_pr_route "$1" "$2" 2>/dev/null)" && [[ -n "$route" ]]; then
+    read -r base _ fork <<<"$(head -n 1 <<<"$route")"
+    if [[ "$fork" != true && "$base" =~ ^release/[0-9]+\.[0-9]+$ ]]; then echo "a backport (into $base)"; return 0; fi
+  fi
+  title="$(forge_issue_view "$1" "$2" title .title 2>/dev/null)" || return 1
+  shopt -s nocasematch
+  local rc=0
+  if [[ "$title" =~ ^[[:space:]]*backport([[:space:]]|$) ]]; then echo "a backport"
+  elif [[ "$title" =~ ^[[:space:]]*(release|tag|cut)[[:space:]]+v?[0-9]+\.[0-9]+ || "$title" =~ release\ build\ of\ .*\ is\ red ]]; then echo "a release or a tag"
+  elif [[ "$title" =~ relock ]]; then echo "a relock"
+  elif [[ "$1" != "$REPO" ]] && { [[ "$title" =~ (CVE-[0-9]{4}-|GHSA-|RUSTSEC-|GO-[0-9]{4}-|(^|[^a-z])(gosec|govulncheck|semgrep|osv-scanner|cargo-deny|trivy)([^a-z]|$)|security\ finding) ]] ||
+         { labels="$(forge_issue_view "$1" "$2" labels '.labels[].name' 2>/dev/null)" && grep -qix security <<<"$labels"; }; }; then
+    echo "another repository's security fix"
+  elif [[ "$title" =~ (^|[^a-z])floor([^a-z]|$) ]]; then echo "a floor move"
+  else rc=1; fi
+  shopt -u nocasematch
+  return "$rc"
+}
+
+# The issue's notes on other components' open problems (looper#342): the
+# run's outcome's `Depends-on:` lines and the Blocked-by ones never a block
+# (outcome_blocked's run-dir/blockers-never), each open one its body lacks
+# added as a `Depends-on:` line, which holds nothing; prints the ones added.
+# This issue itself, a closed one and one that cannot be read are left out.
+outcome_depends() { # issue run-dir
+  local n="$1" r b ref body add="" lines=()
+  [[ -f "$2/outcome" ]] || return 0
+  while read -r r b; do
+    [[ -n "$r" && "$r $b" != "$REPO $n" ]] || continue
+    [[ "$(issue_state "$r" "$b" 2>/dev/null)" == OPEN ]] || continue
+    if [[ "$r" == "$REPO" ]]; then ref="#$b"; else ref="$LOOPER_ORG/$r#$b"; fi
+    lines+=("Depends-on: $ref")
+  done < <({ parse_depends "$REPO" < "$2/outcome"; cat "$2/blockers-never" 2>/dev/null; } | awk 'NF && !seen[$0]++')
+  (( ${#lines[@]} )) || return 0
+  body="$(forge_issue_view "$REPO" "$n" body .body)" || return 0
+  for ref in "${lines[@]}"; do
+    parse_depends "$REPO" <<<"$body" | grep -qxF "$(parse_depends "$REPO" <<<"$ref")" || add+="$ref"$'\n'
+  done
+  [[ -n "$add" ]] || return 0
+  forge_issue_edit "$REPO" "$n" --body "$body
+
+${add%$'\n'}" >/dev/null || { log "#$n: its Depends-on lines could not be added" >&2; return 0; }
+  printf '%s' "$add"
+}
+
 # The issue waits on other open issues: the run's outcome file names them as
 # `Blocked-by:` lines, whether it pushed a fix whose gates wait or rightly
 # pushed nothing (looper#22). Adds the lines its body lacks and prints them
 # all. One it names that is closed by now is dropped (looper#46), and listed
 # in run-dir/blockers-closed. Fails, adding none, when the outcome names none,
 # or any it names does not exist or is the issue itself: 2 when every one it
-# names is closed (nothing waits: the issue resumes), else 1. An open one in
+# names is closed (nothing waits: the issue resumes), 3 when every one is
+# open and never a block (never_block, looper#342: noted as Depends-on lines
+# instead, the issue resumes), else 1. An open one in
 # another repository whose Parent line names the issue is approved with it
 # (parent_approve). A pull request is closed once merged or closed unmerged
 # (looper#276); an open one brings the open issues it closes (forge_pr_issues),
@@ -4621,10 +4668,20 @@ resume() { # issue then
 # (1), as for a missing blocker.
 outcome_blocked() { # issue run-dir
   local n="$1" refs r b ref state body add="" lines=() closed=() halves=() pi own why
-  rm -f "$2/blockers-closed"
+  rm -f "$2/blockers-closed" "$2/blockers-never"
   [[ -f "$2/outcome" ]] || return 1
   refs="$(parse_blockers "$REPO" < "$2/outcome" | awk '!seen[$0]++')"
   [[ -n "$refs" ]] || return 1
+  # The open ones the decision never lets hold an issue (looper#342): noted
+  # as Depends-on lines (outcome_depends), never added, nor followed further.
+  refs="$(while read -r r b; do
+            if [[ "$r $b" != "$REPO $n" && "$(issue_state "$r" "$b" 2>/dev/null)" == OPEN ]] && why="$(never_block "$r" "$b")"; then
+              log "#$n: its Blocked-by $LOOPER_ORG/$r#$b is $why: never a block, a Depends-on (looper#342)" >&2
+              echo "$r $b" >> "$2/blockers-never"; continue
+            fi
+            echo "$r $b"
+          done <<<"$refs")"
+  [[ -n "$refs" ]] || return 3
   # Each open pull request's issues, after it (or in its place).
   refs="$(while read -r r b; do
             [[ "$(issue_state "$r" "$b" 2>/dev/null)" == OPEN ]] || { echo "$r $b"; continue; }
@@ -4857,25 +4914,25 @@ main_roadmap() { git -C "$CHECKOUT" show origin/main:ROADMAP.md 2>/dev/null; }
 
 # A follow-up inherits its parent's approval (looper#264, tacplus-dev/roadmap
 # decisions/issue-flow-2026-10-27.md): a feature no ROADMAP.md links is built
-# all the same when it is the stated other half of approved, roadmapped work:
-# the looper's own app (LOOPER_APP) filed it, its body's first line is
-# `Parent: <org>/<repo>#N`, that parent is open or closed as done, carries
-# approved, a ROADMAP.md on main links it, and a comment of the looper's app
-# on it links this issue. One level only: a parent on a roadmap by an
-# inherited line alone passes on its first parent's, which must have named
-# this issue itself. What the parent's scope does not cover the model judges
-# (inherit_judge). The inherited line (inherit_line) goes on the issue's
-# branch, so it reaches main with the issue's land, which the manager lets
-# change ROADMAP.md by that line alone (roadmap_inherited).
+# all the same when it is the stated other half of an approved issue: the
+# looper's own app (LOOPER_APP) filed it, its body's first line is
+# `Parent: <org>/<repo>#N`, and that parent is open or closed as done and
+# carries approved. Under the release cycle (looper#342, tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md) a component's part of an approved
+# feature is approved: the parent need not be on a roadmap itself, nor have
+# named this issue, and an inherited approval passes on. What the parent's
+# scope does not cover the model judges (inherit_judge). The inherited line
+# (inherit_line) goes on the issue's branch, so it reaches main with the
+# issue's land, which the manager lets change ROADMAP.md by that line alone
+# (roadmap_inherited).
 LOOPER_APP="${LOOPER_APP:-tacplus-looper[bot]}"
 INHERITED="- Inherited (looper#264):"   # an inherited ROADMAP.md line's start
 
-# 0: inherited, INHERIT_PARENT and INHERIT_ROOT (`<repo>#<n>`, the parent and
-# its first parent) set; 1: not, INHERIT_WHY saying why (empty when the issue
-# names no parent); 2: the forge cannot be read.
+# 0: inherited, INHERIT_PARENT (`<org>/<repo>#<n>`) set; 1: not, INHERIT_WHY
+# saying why (empty when the issue names no parent); 2: the forge cannot be read.
 inherit() { # issue
-  local n="$1" t a body ref pr pn st l root rr rn c own=""
-  INHERIT_WHY="" INHERIT_PARENT="" INHERIT_ROOT=""
+  local n="$1" t a body ref pr pn st l
+  INHERIT_WHY="" INHERIT_PARENT=""
   body="$(forge_issue_view "$REPO" "$n" body .body)" || return 2
   ref="$(head -n 1 <<<"$body" | tr -d '\r' | sed -nE 's/^[[:space:]]*[Pp][Aa][Rr][Ee][Nn][Tt]:[[:space:]]*([^[:space:]]+)[[:space:]]*$/\1/p')"
   [[ -n "$ref" ]] || return 1
@@ -4890,37 +4947,7 @@ inherit() { # issue
   [[ "$st" == "OPEN "* || "$st" == "CLOSED COMPLETED" ]] || { INHERIT_WHY="its parent $ref is closed, not as done"; return 1; }
   l="$(forge_issue_view "$pr" "$pn" labels '.labels[].name')" || return 2
   grep -qxF "$LABEL_APPROVED" <<<"$l" || { INHERIT_WHY="its parent $ref does not carry \`$LABEL_APPROVED\`"; return 1; }
-  c=0; root="$(roadmapped "$pr" "$pn")" || c=$?
-  (( c != 2 )) || return 2
-  (( c == 0 )) || { INHERIT_WHY="no ROADMAP.md on main links its parent $ref"; return 1; }
-  rr="${root% *}"; rn="${root#* }"
-  [[ "$rr" != "$REPO" ]] || own=own
-  t="$(forge_issue_texts "$rr" "$rn")" || return 2
-  c="$(tail -n +2 <<<"$t" | jq -r --arg a "$LOOPER_APP" 'select(.a == $a) | .t')" || return 2
-  if ! links_issue "$REPO" "$n" $own <<<"$c"; then
-    if [[ "$root" == "$pr $pn" ]]; then INHERIT_WHY="its parent $ref has no comment of the looper's naming it"
-    else INHERIT_WHY="its parent $ref is on a roadmap by an inherited line, and its first parent, $LOOPER_ORG/$rr#$rn, has no comment of the looper's naming it (one level only)"; fi
-    return 1
-  fi
-  INHERIT_PARENT="$LOOPER_ORG/$pr#$pn" INHERIT_ROOT="$LOOPER_ORG/$rr#$rn"
-}
-
-# Whether a ROADMAP.md on main links the issue: its repository's (but by
-# another issue's inherited line) or the platform's. Prints `<repo> <n>`, the
-# issue itself, or, when its repository's links it by its own inherited line
-# alone, that line's first parent. 1: none; 2: the platform's cannot be read.
-roadmapped() { # repo n
-  local m p l r
-  if [[ "$1" != "$REPO" ]] || ! m="$(main_roadmap)"; then m="$(forge_file "$1" ROADMAP.md 2>/dev/null)" || m=""; fi
-  if links_issue "$1" "$2" own <<<"$(grep -vF -- "$INHERITED" <<<"$m")"; then echo "$1 $2"; return 0; fi
-  p="$(platform_file ROADMAP.md)" || return 2
-  if links_issue "$1" "$2" <<<"$p"; then echo "$1 $2"; return 0; fi
-  l="$(grep -F -- "$INHERITED" <<<"$m" | grep -E "\(#$2\), the other half of " | head -n 1)" || return 1
-  r="$(sed -nE 's/.*, itself inherited from ([^ ,;]+).*/\1/p' <<<"$l")"
-  [[ -n "$r" ]] || r="$(sed -nE 's/.*\(#[0-9]+\), the other half of ([^ ,;]+).*/\1/p' <<<"$l")"
-  r="${r#"$LOOPER_ORG/"}"
-  [[ "$r" == *"#"* && "${r##*#}" =~ ^[0-9]+$ ]] || return 1
-  echo "${r%#*} ${r##*#}"
+  INHERIT_PARENT="$LOOPER_ORG/$pr#$pn"
 }
 
 # The looper's comment that the issue inherited (a later run judges it no more).
@@ -4930,12 +4957,10 @@ inherited_said() { # issue
   grep -qF -- "$INHERIT_MARK" <<<"$c"
 }
 
-# The issue's inherited ROADMAP.md line (inherit's INHERIT_PARENT and INHERIT_ROOT).
+# The issue's inherited ROADMAP.md line (inherit's INHERIT_PARENT).
 inherit_line() { # issue title
-  local why="which a ROADMAP.md links and Jody approved"
-  [[ "$INHERIT_ROOT" == "$INHERIT_PARENT" ]] || why="itself inherited from $INHERIT_ROOT"
-  printf '%s %s (#%s), the other half of %s, %s; its approval came with it. The looper, %s.\n' \
-    "$INHERITED" "$(tr -s '\n\r' '  ' <<<"$2" | sed 's/ *$//')" "$1" "$INHERIT_PARENT" "$why" "$(date -u +%F)"
+  printf '%s %s (#%s), the other half of %s, which is approved; its approval came with it (looper#342). The looper, %s.\n' \
+    "$INHERITED" "$(tr -s '\n\r' '  ' <<<"$2" | sed 's/ *$//')" "$1" "$INHERIT_PARENT" "$(date -u +%F)"
 }
 
 # ROADMAP.md with the line: the last of its `## Next` section, else at its end.
@@ -5038,7 +5063,8 @@ inherit_judge() { # issue run-dir limit
   cat > "$dir/prompt.md" <<PR
 You are the looper of $LOOPER_ORG/$REPO, judging whether issue #$n inherits its parent's approval (looper#264).
 Change no file, push nothing, comment nothing. Issue #$n is a feature no ROADMAP.md links, filed by the looper as
-the other half of $INHERIT_PARENT, which is approved and on a roadmap$([[ "$INHERIT_ROOT" == "$INHERIT_PARENT" ]] || echo " by an inheritance from $INHERIT_ROOT"), and that named it. It is built with its
+the other half of $INHERIT_PARENT, which is approved. A component's part of an approved feature is approved
+($RELEASE_CYCLE): it needs no ROADMAP.md line of its own to be built. It is built with its
 parent's approval unless it is any of these ($ISSUE_FLOW):
 - production: a change to a production system, its data or its traffic;
 - a new standing cost: something that bills or runs on from now on (a service, a node, a schedule, a subscription);
@@ -5157,7 +5183,9 @@ kind_rule() { # kind
     echo "   This repository has no release on main yet (no vX.Y.Z tag): there is no patch to release."
   fi
   printf '%s\n' "   A repository with release/MAJOR.MINOR branches: the fix is also backported as a pull request against each" \
-    "   release branch whose .0 tag is under twelve months old (never pushed to one directly), whose description" \
+    "   release branch whose .0 tag is under twelve months old and that is not retired (until the external release only" \
+    "   main and the line the fleet runs are patched, the hub retiring the rest: $RELEASE_CYCLE, rule 5), never" \
+    "   pushed to one directly, whose description" \
     "   says \`Backport of #<this issue> to release/X.Y\` and names the patch tag to cut on that branch once it merges." \
     "   One per fix and line: where one for this issue and that line is open already, update it, never open another" \
     "   (\`gh pr list --repo $LOOPER_ORG/$REPO --base release/X.Y --search 'Backport of #<this issue>'\`). The merger merges it once" \
@@ -5725,7 +5753,7 @@ work_issue() { # issue
     local on=0; on_roadmap "$n" || on=$?
     case "$on" in
       0) ;;
-      1) # A follow-up of approved, roadmapped work inherits its approval (looper#264).
+      1) # A follow-up of an approved issue inherits its approval (looper#264, looper#342).
          local ih=0; inherit "$n" || ih=$?
          if (( ih == 2 )); then
            hold "$n" "$LABEL_STUCK" "The looper could not read this feature's parent, or what it needs of it, to tell whether it inherits its approval (looper#264): it is neither built nor proposed. Marked $LABEL_STUCK for a person to look at."
@@ -5746,7 +5774,7 @@ work_issue() { # issue
     commit_inherited "$n" || true
     if ! inherited_said "$n"; then
       forge_issue_edit "$REPO" "$n" --add-label "$LABEL_APPROVED" >/dev/null || true
-      forge_issue_comment "$REPO" "$n" "This feature inherits the approval of its parent, $INHERIT_PARENT (looper#264): the looper filed it as that issue's other half, the parent is \`$LABEL_APPROVED\` and on a roadmap$([[ "$INHERIT_ROOT" == "$INHERIT_PARENT" ]] || echo " by its own inheritance from $INHERIT_ROOT"), the looper named this issue on $INHERIT_ROOT, and its scope is the parent's. So it is built: its ROADMAP.md line, which says it was inherited, is committed on [\`$(wip_branch "$n")\`]($(wip_url "$n")) and reaches main with its land. $INHERIT_MARK" >/dev/null || true
+      forge_issue_comment "$REPO" "$n" "This feature inherits the approval of its parent, $INHERIT_PARENT (looper#264): the looper filed it as that issue's other half, the parent is \`$LABEL_APPROVED\`, and its scope is the parent's: a component's part of an approved feature is approved ($RELEASE_CYCLE). So it is built: its ROADMAP.md line, which says it was inherited, is committed on [\`$(wip_branch "$n")\`]($(wip_url "$n")) and reaches main with its land. $INHERIT_MARK" >/dev/null || true
     fi
     inherited="
 This issue inherits the approval of its parent, $INHERIT_PARENT (looper#264): no ROADMAP.md linked it, so the
@@ -5799,7 +5827,8 @@ Rules:
    file it there yourself, labelled \`$LABEL_APPROVED\` and this issue's kind (\`$kind\`), never \`$LABEL_DECISION\`, its body's first line \`Parent: $LOOPER_ORG/$REPO#$n\`,
    then what to change there and why (rule 11's "never \`$LABEL_APPROVED\`" is for a feature of its own, not this
    issue's half); an open issue there that already holds it gets \`$LABEL_APPROVED\` and a comment with that line
-   instead. When this issue waits on it, rule 9. If it asks for something you believe is wrong, or needs a
+   instead. It inherits this issue's approval ($RELEASE_CYCLE; looper#342): its run adds its ROADMAP.md line,
+   naming this issue, in its own change, and it is never parked for want of one. When this issue waits on it, rule 9. If it asks for something you believe is wrong, or needs a
    decision you may not make (a public contract the issue does not settle, a change in another repository it
    does not call for), comment on the issue with the question and your recommendation, add the label
    $LABEL_DECISION, and stop without committing.
@@ -5823,9 +5852,20 @@ $(land_rule "$n")
    the line for this issue and for any release.
 $(kind_rule "$kind")
 $(finish_rule "$n")
-9. If the fix is landed but the gates cannot run until another open issue is done (a compiler floor that
-   does not exist yet, say), or there is rightly nothing to change here until another open issue is done,
-   do not close this issue: comment what you pushed (if anything) and why it waits, and write the line
+9. The release cycle ($RELEASE_CYCLE; looper#342): the components are built in parallel and brought together
+   for the release. A problem that is another component's, with an open issue there (file it there if there is
+   none, rule 11), holds nothing here: write the line \`Depends-on: $LOOPER_ORG/<repo>#N\` (\`#N\` in this repository),
+   one per issue, to $run/outcome, which does not end your run; do this issue's own part, land it (rule 5) and go
+   on. The looper adds them to the issue as notes, which hold nothing. Waiting for a tag, a release, a relock, a
+   floor move, a backport, a pull request closed without merging, or a security fix that lives in another
+   repository is never a block, and neither is fleet-seatrials' integration red: its failure is filed on the
+   component that owns it and holds no merge. Name those \`Depends-on:\` (the looper takes a \`Blocked-by:\` of
+   those kinds as one). Until the external release a merge request's security gate fails only on a finding its own
+   change brings into its own code, and always on a leaked secret; a finding in generated code, a base image, a
+   dependency another component owns, or one already on its base, is reported and filed on its owner, never a
+   reason to wait (the decision's rule 7). Only when this issue's work cannot be written at all until another open
+   issue is done (an interface that is not defined yet, say), or the fix is landed and its gates cannot run until
+   it is, do not close this issue: comment what you pushed (if anything) and why it waits, and write the line
    \`Blocked-by: #N\` (this repository) or \`Blocked-by: $LOOPER_ORG/<repo>#N\`, one per issue it waits on,
    to $run/outcome as your last step: that ends your run. The looper adds them to the issue, which is
    worked again once they are all closed. Never name this issue itself, nor a closed one.
@@ -5956,6 +5996,15 @@ Run record: $(run_record "$run")." >/dev/null || true
   local blocked what by those="that issue is" brc=0 dropped="" also=""
   blocked="$(outcome_blocked "$n" "$run")" || brc=$?
   [[ -s "$run/blockers-closed" ]] && dropped="$(sed 's/.*/`&`/' "$run/blockers-closed" | paste -sd, - | sed 's/,/, /g')"
+  # Its notes on other components' open problems (looper#342): never a hold.
+  local noted
+  noted="$(outcome_depends "$n" "$run")"
+  if [[ -n "$noted" ]]; then
+    local never_said=""
+    [[ ! -s "$run/blockers-never" ]] || never_said=" Its run's outcome named $(while read -r r b; do if [[ "$r" == "$REPO" ]]; then echo "#$b"; else echo "$LOOPER_ORG/$r#$b"; fi; done < "$run/blockers-never" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g') as \`Blocked-by:\`: a tag, a release, a relock, a floor move, a backport or another repository's security fix is never a block (looper#342, rule 3), so each is a note instead."
+    forge_issue_comment "$REPO" "$n" "This issue now notes $(sed 's/.*/`&`/' <<<"$noted" | paste -sd, - | sed 's/,/, /g') ($RELEASE_CYCLE, rule 2): another component's open problem, which that component fixes; this issue's work goes on beside it, and nothing holds it on the note.$never_said" >/dev/null || true
+    log "#$n notes $(paste -sd, - <<<"$noted") (looper#342)"
+  fi
   if (( brc == 0 )); then
     report "$n" blocked
     if [[ -n "$pending" ]]; then
@@ -6036,7 +6085,8 @@ $(sed 's/^/> /' "$run/step")"
   # An outcome it wrote that was not taken (a Blocked-by naming this issue, or
   # one that cannot be read) is for a person; one naming only issues closed by
   # now resumes: nothing waits (looper#46).
-  [[ ! -s "$run/outcome" ]] || progress=""
+  # A `Depends-on:` line is a note (looper#342), never an outcome not taken.
+  ! grep -qviE '^[[:space:]]*(depends-on:.*)?$' "$run/outcome" 2>/dev/null || progress=""
   # A run idle after its build had no verdict within the wait (a build that
   # ran that long, or hung) is retried, never stuck (looper#133).
   local capped=""; [[ "$stopped" != idle ]] || capped="$(build_capped "$run")" || true
@@ -6074,14 +6124,16 @@ This issue stays $LABEL_APPROVED, and $LABEL_LANDING until that verdict: then th
     log "#$n ended with its land queued; the manager merges it, and the issue resumes after its verdict"
     return 0
   fi
-  if (( brc == 2 )); then
+  if (( brc == 2 || brc == 3 )); then
+    local names="names only issues closed by now ($dropped), so it was not taken: nothing waits on them."
+    (( brc == 2 )) || names="names only issues that are never a block (looper#342, rule 3), so it was not taken: they are noted as \`Depends-on:\`, and nothing waits on them.${dropped:+ Those closed by now ($dropped) are dropped.}"
     report "$n" ended
-    forge_issue_comment "$REPO" "$n" "The run's outcome names only issues closed by now ($dropped), so it was not taken: nothing waits on them.${head_after:+ It landed main ${head_before:0:7}..${head_after:0:7}$on.} $where
+    forge_issue_comment "$REPO" "$n" "The run's outcome $names${head_after:+ It landed main ${head_before:0:7}..${head_after:0:7}$on.} $where
 
 $done_left
 
 This issue stays $LABEL_APPROVED: the next run resumes from that branch. Run record: $(run_record "$run")." >/dev/null || true
-    log "#$n: its outcome names only closed issues ($(paste -sd, - "$run/blockers-closed")); it resumes on the next pass"; return 0
+    log "#$n: its outcome names only $( (( brc == 2 )) && echo "closed issues ($(paste -sd, - "$run/blockers-closed"))" || echo "issues never a block (looper#342)"); it resumes on the next pass"; return 0
   fi
   # Nothing to do (looper#181): a resumed run that ended by itself with
   # nothing landed or queued and its work the tree it started from changed
@@ -6226,11 +6278,25 @@ verify_bugs() { # run-dir
 # build-now trigger since.
 release_bugs() { # run-dir
   local api="${LOOPER_BUILD_API:-https://gitlab.com/api/v4}" project="${LOOPER_BUILD_PROJECT:-tacplus-dev%2Fbuild}" out="$1/release"
-  local b slug f commit why run at rat n i
+  local b slug f commit why run at rat n i rf retired="" bad=""
   [[ "$LOOPER_FORGE" == github ]] || return 0
   [[ -n "${GITLAB_TOKEN:-}" ]] || { log "scan: no GITLAB_TOKEN: the build's red releases are not read"; return 0; }
   mkdir -p "$out"
+  # Only main and the line the fleet runs are patched (looper#342; tacplus-dev/roadmap
+  # decisions/release-cycle-2026-12-01.md, rule 5): a line main's release-lines.yaml
+  # retires gets no red release bug; a malformed one, no release line does.
+  rf="$(mktemp)"
+  if git -C "$CHECKOUT" show origin/main:release-lines.yaml > "$rf" 2>/dev/null; then
+    retired="$(retired_lines "$rf" 2>"$rf.err")" || { bad="$(head -n 1 "$rf.err")"; bad="${bad:-unreadable}"; retired=""; }
+  fi
+  rm -f "$rf" "$rf.err"
   for b in main $(git -C "$CHECKOUT" ls-remote origin 'refs/heads/release/*' 2>/dev/null | sed -n 's:^[0-9a-f]*\trefs/heads/::p' | grep -E '^release/[0-9]+\.[0-9]+$' || true); do
+    if [[ "$b" != main && -n "$bad" ]]; then
+      log "scan: main's release-lines.yaml of $REPO is malformed ($bad): no red release filed for a release line (looper#342)"; continue
+    fi
+    if [[ "$b" != main ]] && i="$(awk -F '\t' -v b="$b" '$1 == b { print $2; f = 1 } END { exit !f }' <<<"$retired")"; then
+      log "scan: $REPO $b is retired (main's release-lines.yaml: $i): no red release filed for it (looper#342)"; continue
+    fi
     slug="${b//\//-}"; f="$out/$slug"
     curl -fsS --retry 2 -H @<(printf 'PRIVATE-TOKEN: %s\n' "$GITLAB_TOKEN") -o "$f.red" \
       "$api/projects/$project/packages/generic/release-$REPO/$slug/red" 2>/dev/null || { rm -f "$f.red"; continue; }
@@ -6322,12 +6388,51 @@ auditors_note() {
 # or not: one a land's build or a --build saw first is not new to the nightly,
 # and was never filed. Writes report-dir/unfiled.json (the open issues' texts
 # beside it, a file: thousands are past what an argument holds, looper#201).
-security_unfiled() { # report-dir
-  forge_issue_list "$REPO" open 1000 number,title,body,comments \
+# Only this repository's: one whose `owner` is another repository of the org
+# (looper#342: the code tacplus generates, a dependency or a base image another
+# component owns) is security_file_owned's to file there.
+security_unfiled() { # report-dir [repo]
+  local r="${2:-$REPO}"
+  forge_issue_list "$r" open 1000 number,title,body,comments \
     '[.[] | .title + "\n" + (.body // "") + "\n" + ([.comments[]?.body // ""] | join("\n"))]' > "$1/open-issues.json" || return 1
-  jq --slurpfile open "$1/open-issues.json" '[.[] | select(.excepted == null and (.blocking or (.severity | IN("HIGH", "CRITICAL"))))
+  jq --slurpfile open "$1/open-issues.json" --arg r "$r" '[.[] | select((.owner // $r) == $r and .excepted == null and (.blocking or (.severity | IN("HIGH", "CRITICAL"))))
     | select(([.id] + (.aliases // []) | map(select(. != ""))) as $ids | any($open[0][]; . as $t | any($ids[]; . as $i | $t | contains($i))) | not)]' \
-    "$1/findings.json" > "$1/unfiled.json"
+    "$1/findings.json" > "$1/unfiled$([[ "$r" == "$REPO" ]] || echo "-$r").json"
+}
+
+# After the model (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 7): the findings another
+# repository of the org owns, filed there, one issue for this repository's
+# (its body's marker), or a comment on it while it is open; each one its open
+# issues name already, never again.
+security_file_owned() { # report-dir
+  local o n i list body mark
+  while read -r o; do
+    [[ -n "$o" ]] || continue
+    security_unfiled "$1" "$o" || { log "scan: $o's open issues could not be read: the findings of $REPO it owns are not filed"; continue; }
+    n="$(jq length "$1/unfiled-$o.json")"; (( n > 0 )) || continue
+    list="$(jq -r '.[:200][] | "- \(.severity) \(.tool) \(.id): \(.where)\(if (.title // "") != "" then " (" + .title + ")" else "" end)\(if (.aliases // []) != [] then "; aliases " + (.aliases | join(", ")) else "" end)"' "$1/unfiled-$o.json")$( (( n <= 200 )) || printf '\n- and %s more: the report of %s' "$((n - 200))" "$REPO")"
+    mark="<!-- looper-security-of: $REPO -->"
+    if ! i="$(forge_issue_list "$o" open 100 number,body "[.[] | select(.body // \"\" | contains(\"$mark\")) | .number] | min // empty")"; then
+      log "scan: $o's open issues could not be read: the findings of $REPO it owns are not filed"; continue
+    fi
+    if [[ -n "$i" ]]; then
+      if forge_issue_comment "$o" "$i" "The nightly scan of \`$REPO\` of $(date -u +%F) found $n more finding(s) this repository owns, that no open issue here names:
+
+$list" >/dev/null; then log "scan: $n security finding(s) of $REPO that $o owns: added to $o#$i"
+      else log "scan: $n security finding(s) of $REPO that $o owns, and $o#$i could not be commented: the next scan adds them"; fi
+      continue
+    fi
+    body="$mark
+The build pipeline's security report of \`$REPO\` (looper-scan, README: Security checks; the build project's package \`security-$REPO/latest\`) has $n finding(s) the policy fails or HIGH or CRITICAL, not excepted, in what this repository owns: the code it generates, or a dependency or a base image of its that \`$REPO\` builds with. They are reported on their owner and do not fail \`$REPO\`'s merges (tacplus-dev/looper#342; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 7): fix them here (a fixed version, a generator fix), or accept one in \`security-exceptions.yaml\`; the release gate ships none unaccepted. The nightly scan of \`$REPO\` adds each new one as a comment while this issue is open.
+
+$list"
+    if i="$(forge_issue_create "$o" "Security findings of $REPO that $o owns ($n, the nightly scan of $REPO)" "$body" "$LABEL_BUG")"; then
+      log "scan: $n security finding(s) of $REPO that $o owns: filed on it as $o#$i"
+    else
+      log "scan: $n security finding(s) of $REPO that $o owns, and the issue could not be filed: the next scan files them"
+    fi
+  done < <(jq -r --arg r "$REPO" '[.[] | .owner // $r | select(. != $r and test("^[A-Za-z0-9._-]+$"))] | unique[]' "$1/findings.json")
 }
 
 # After the model (looper#211): the findings of unfiled.json no open issue
@@ -6359,7 +6464,8 @@ security_item() { # report-dir or ""
    it did not fail the land, and it is still yours to file; one whose \`scope\` is \`tooling\` is in CI tooling, what
    only the pipelines run: it fails no land, and is still yours to file, as CI tooling, looper#225). File every finding of $1/unfiled.json: each one the
    policy fails (\`blocking\`) or HIGH or CRITICAL, not \`excepted\`, new or not (a land's build may have seen it first),
-   whose id and aliases no open issue names (looper#211). File them one issue per cause, not per finding:
+   whose id and aliases no open issue names (looper#211). One whose \`owner\` is another repository (looper#342:
+   the code tacplus generates, a dependency or a base image another component owns) is not in it: the looper files it there. File them one issue per cause, not per finding:
    findings that share a fix (the same upstream issue, the same generated template, the same dependency bump)
    are one issue listing them all (each one's tool, id and where), its title the cause (looper#129); the other
    new ones, if any, as one issue that lists them. Name each finding's id in the issue that holds it (its body, or a
@@ -6669,39 +6775,36 @@ IT
   return 0
 }
 
-# The relock (looper#212): a pinned image follows its line's newest patch, by
-# a commit the merge train lands on the gates like any land. Nothing moved a
-# pin but a person: kernel, stratum, eventbus and redo pinned tacplus 2.6.1's
-# build image while the 2.6 line was at 2.6.13, its fixes for 86 HIGH and
-# CRITICAL CVEs reaching none of their gates. The nightly scan, before its
-# model, reads main's pins: each pin file's `build_image:` and each Dockerfile
-# FROM by digest (`<name>:<tag>@sha256:...`, kernel#67) moves to its tag's
-# digest now, and one of the tacplus build image (TACPLUS_IMAGE_REPO) at a
-# patch tag to its line's newest released patch (tacplus-dev/tacplus's
-# releases, TACPLUS_RELEASES_URL, as the tacplus wrapper reads them), and
-# tacplus.lock's `tacplus:` with it, as `tacplus pin` writes them; never
-# backwards. A CI image (looper#226: build.lock's tacplus build image, and
-# any pin of it at its line's floating tag or a dated one) moves to its
-# line's newest dated build instead, `<YYYYMMDD>-<commit>`, immutable, which
-# tacplus publishes with every build of a line (a release's, its nightly
-# rebuild on current packages, tacplus-dev/tacplus#966): never a floating tag
-# (cluster#54: build:2.6 moved and broke every cluster build). Every other
-# file naming a moved ref moves with it (the CI file's image, pin.yaml's
-# `job:`, a Dockerfile's ARG; never markdown, which says what was). What moves
-# is the run's relock.txt, a move a line. The scan's model then fixes the CI
-# tools' advisories of the security report (looper#226: a bump of the tool's
-# pin, else a 14-day exception for that binary), and the moves and its fixes
-# are one bug of the repository (its body carries RELOCK_MARK; one open at a
+# The relock (looper#212): a pinned image follows its tag, by a commit the
+# merge train lands on the gates like any land. Nothing moved a pin but a
+# person: kernel, stratum, eventbus and redo kept build images whose fixes for
+# 86 HIGH and CRITICAL CVEs reached none of their gates. The nightly scan,
+# before its model, reads main's Dockerfiles: each FROM by digest
+# (`<name>:<tag>@sha256:...`, kernel#67) moves to its tag's digest now, never
+# backwards. tacplus's own pins follow tacplus main (looper#342; tacplus-dev/
+# roadmap decisions/release-cycle-2026-12-01.md, rule 5): a pin file whose
+# `tacplus:` is `main` (looper#344), and a FROM of the tacplus build image
+# (TACPLUS_IMAGE_REPO) at a dated tag no release branch holds (built from
+# main), move to main's newest green build, relock_main's and
+# relock_main_mr's, a merge request with no issue. One at a release line (a
+# pin file's `tacplus: X.Y.Z` and its `build_image:`, the tacplus build image
+# at a line's, a patch's or a line's dated tag) is never moved here: no floor
+# move, no relock to a line's newest patch, no issue a repository. Every
+# other file naming a moved ref moves with it (the CI file's image, a
+# Dockerfile's ARG; never markdown, which says what was). What moves is the
+# run's relock.txt, a move a line. The scan's model then fixes the CI tools'
+# advisories of the security report (looper#226: a bump of the tool's pin,
+# else a 14-day exception for that binary), and the moves and its fixes are
+# one bug of the repository (its body carries RELOCK_MARK; one open at a
 # time), `approved`, and one land: a commit on main and the checkpoint
 # carrying .looper/land, pushed as a report's --land leaves its branch, with
 # the manager's identity (no new credential), the issue looper:landing until
 # the manager's verdict. Green, its next run closes it; red, it fixes what
 # came back. A release Dockerfile's FROM at a floating tag (looper#234: not a
 # CI image's, under ci/, nor a test's), a builder stage's and a global ARG's
-# default too, is pinned at its tag's digest with them. A maintenance issue with its branch already on origin (queued,
-# or a report's work) is left to it, its model told. A pin following tacplus
-# main (looper#344, `tacplus: main`) is relock_main's and relock_main_mr's: no
-# line's rule moves it, and its moves are a merge request with no issue.
+# default too, is pinned at its tag's digest with them. A maintenance issue
+# with its branch already on origin (queued, or a report's work) is left to
+# it, its model told.
 TACPLUS_IMAGE="${TACPLUS_IMAGE_REPO:-ghcr.io/tacplus-dev/tacplus/build}"
 TACPLUS_RELEASES="${TACPLUS_RELEASES_URL:-https://api.github.com/repos/tacplus-dev/tacplus/releases?per_page=100}"
 TACPLUS_COMPARE="${TACPLUS_COMPARE_URL:-https://api.github.com/repos/tacplus-dev/tacplus/compare}"
@@ -6739,22 +6842,6 @@ tacplus_releases() {
 }
 # The released tags, vX.Y.Z (no draft, no prerelease).
 tacplus_tags() { tacplus_releases | jq -r '.[] | select(.draft | not) | select(.prerelease | not) | .tag_name' 2>/dev/null; }
-# The newest released patch of a tacplus line (X.Y.Z), read once a run.
-tacplus_newest() { # MAJOR.MINOR
-  local v
-  v="$(awk -v l="$1" '$1 == l { print $2; exit }' "${RELOCK_RELEASES:-/dev/null}" 2>/dev/null)"
-  if [[ -z "$v" ]]; then
-    v="$(tacplus_tags | sed -n -E "s/^v(${1//./\\.}\.[0-9]+)$/\1/p" | sort -t. -k3,3n | tail -n 1)"
-    [[ -n "$v" ]] || return 1
-    [[ -z "$RELOCK_RELEASES" ]] || echo "$1 $v" >> "$RELOCK_RELEASES"
-  fi
-  echo "$v"
-}
-# A tacplus version where its line's newest patch is: the newer of the two.
-tacplus_follow() { # X.Y.Z
-  local v; v="$(tacplus_newest "${1%.*}")" || return 1
-  if (( ${v##*.} > ${1##*.} )); then echo "$v"; else echo "$1"; fi
-}
 # The line a dated build is of (looper#226): the oldest line whose release
 # branch holds the commit its tag names (a branch holds the commits of the
 # line it was branched from, never a later line's), read from tacplus-dev/
@@ -6777,23 +6864,6 @@ tacplus_line_of() { # commit
     esac
   done
   return 2
-}
-# A line's newest dated build (looper#226), "<tag>@<digest>": the dated tag
-# (<YYYYMMDD>-<commit>) of the image its floating tag names now, which tacplus
-# moves to each build of the line it publishes; read once a run.
-tacplus_dated() { # MAJOR.MINOR
-  local v d t td n=0
-  v="$(awk -v l="$1" '$1 == "dated" && $2 == l { print $3; exit }' "${RELOCK_RELEASES:-/dev/null}" 2>/dev/null)"
-  [[ -z "$v" ]] || { echo "$v"; return 0; }
-  d="$(image_digest "$TACPLUS_IMAGE:$1")" || return 1
-  while read -r t; do
-    n=$((n + 1)); (( n <= 64 )) || break
-    td="$(image_digest "$TACPLUS_IMAGE:$t")" || continue
-    [[ "$td" == "$d" ]] || continue
-    [[ -z "$RELOCK_RELEASES" ]] || echo "dated $1 $t@$d" >> "$RELOCK_RELEASES"
-    echo "$t@$d"; return 0
-  done < <(image_tags "$TACPLUS_IMAGE" | grep -E '^[0-9]{8}-[0-9a-f]{7,40}$' | sort -r)
-  return 1
 }
 # tacplus main's newest green build (looper#344; tacplus-dev/tacplus#1154,
 # docs/USER.md "Following main"), "<commit> <image>": main-green's head on
@@ -6844,40 +6914,26 @@ relock_main() { # dir file moves unread
   echo "$f: $r ($TACPLUS_WEB/compare/$old...$new)" >> "$3"
   [[ "$nimg" == "$img" ]] || { replace_in "$1/$f" "$img" "$nimg"; echo "$f: $img → $nimg ($r)" >> "$3"; }
 }
-# A ref by digest where it should be, printed "<ref> <why>": its tag the
-# tacplus line's newest patch for the tacplus build image at a patch tag, its
-# line's newest dated build for one at the line's tag or a dated one (or a
-# patch tag, given dated: a CI image's pin), main's newest green build for a
-# dated one no release branch holds (looper#344: built from main), else at
-# its tag's digest now. Nothing (and 1) when it cannot be read, why (and 4)
-# when main's cannot; 2 for no ref by digest.
-relock_ref() { # name:tag@sha256:... [dated]
-  local name tag otag d line="" nt rc c m
+# A ref by digest where it should be, printed "<ref> <why>": main's newest
+# green build for a dated tacplus build image no release branch holds
+# (looper#344: built from main), else at its tag's digest now. Nothing (and
+# 1) when it cannot be read, why (and 4) when main's cannot; 2 for no ref by
+# digest, 5 for one of the tacplus build image at a release line (never
+# moved here, looper#342).
+relock_ref() { # name:tag@sha256:...
+  local name tag rc c m
   [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9._/:-]*):([A-Za-z0-9_][A-Za-z0-9._-]*)@sha256:[0-9a-f]{64}$ ]] || return 2
-  name="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" otag="${BASH_REMATCH[2]}"
+  name="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}"
   if [[ "$name" == "$TACPLUS_IMAGE" ]]; then
-    if [[ "$tag" =~ ^[0-9]{8}-([0-9a-f]{7,40})$ ]]; then
-      c="${BASH_REMATCH[1]}"; rc=0; line="$(tacplus_line_of "$c")" || rc=$?
-      (( rc == 0 )) || (( rc == 2 )) || return 1
-      if (( rc == 2 )); then
-        m="$(main_ahead "$c")" || { [[ -z "$m" ]] || { echo "tacplus main: $m"; return 4; }; echo "$1 -"; return 0; }
-        echo "${m#* } tacplus main ${c:0:12} → ${m:0:12}, $TACPLUS_WEB/compare/$c...${m%% *}"; return 0
-      fi
-    elif [[ "$tag" =~ ^[0-9]+\.[0-9]+$ ]]; then line="$tag"
-    elif [[ -n "${2:-}" && "$tag" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then line="${BASH_REMATCH[1]}"; fi
-    if [[ -n "$line" ]]; then
-      nt="$(tacplus_dated "$line")" || return 1
-      # The same image at an immutable tag stays as it is; never backwards.
-      if [[ "${nt#*@}" == "${1##*@}" && "$tag" != "$line" ]] || [[ "$tag" =~ ^[0-9]{8}- && "${tag:0:8}" > "${nt:0:8}" ]]; then
-        echo "$1 -"; return 0
-      fi
-      echo "$name:$nt the $line line's newest build"; return 0
-    fi
-    if [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then tag="$(tacplus_follow "$tag")" || return 1; fi
+    [[ "$tag" =~ ^[0-9]{8}-([0-9a-f]{7,40})$ ]] || return 5
+    c="${BASH_REMATCH[1]}"; rc=0; tacplus_line_of "$c" >/dev/null || rc=$?
+    (( rc != 0 )) || return 5
+    (( rc == 2 )) || return 1
+    m="$(main_ahead "$c")" || { [[ -z "$m" ]] || { echo "tacplus main: $m"; return 4; }; echo "$1 -"; return 0; }
+    echo "${m#* } tacplus main ${c:0:12} → ${m:0:12}, $TACPLUS_WEB/compare/$c...${m%% *}"; return 0
   fi
   d="$(image_digest "$(registry_name "$name"):$tag")" || return 1
-  if [[ "$tag" == "$otag" ]]; then echo "$name:$tag@$d its tag's digest now"
-  else echo "$name:$tag@$d the ${tag%.*} line's newest patch"; fi
+  echo "$name:$tag@$d its tag's digest now"
 }
 # An image's name as its registry serves it: Docker Hub's have no host.
 registry_name() { # name
@@ -6953,32 +7009,17 @@ replace_in() { # file old new
 # ("<file>: <from> → <to> (<why>)"), each pin it could not read one of the
 # unread file. Returns 0 whether or not anything moved.
 relock() { # dir record unread
-  local dir="$1" f ref v nv moves unread from to fl pl raw an
+  local dir="$1" f fl pl raw ref an from to moves unread
   : > "$2"; : > "$3"
   # A pin file moves whole or not at all: its tacplus and its image together.
+  # Only one following tacplus main moves (looper#344); one at a release line
+  # is never moved here (looper#342).
   moves="$(mktemp)"; unread="$(mktemp)"
   for f in "${PIN_FILES[@]}"; do
-    [[ -f "$dir/$f" ]] || continue
+    [[ -f "$dir/$f" && "$RELOCK_PART" != other ]] || continue
+    grep -qE '^tacplus:[[:space:]]*"?main"?[[:space:]]*$' "$dir/$f" || continue
     : > "$moves"; : > "$unread"
-    # A tacplus main pin (looper#344): its own move alone, never a line's.
-    if grep -qE '^tacplus:[[:space:]]*"?main"?[[:space:]]*$' "$dir/$f"; then
-      [[ "$RELOCK_PART" != other ]] || continue
-      relock_main "$dir" "$f" "$moves" "$unread"
-    else
-      [[ "$RELOCK_PART" != main ]] || continue
-      v="$(sed -n -E 's/^tacplus:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?[[:space:]]*$/\1/p' "$dir/$f" | head -n 1)"
-      if [[ -n "$v" ]]; then
-        if ! nv="$(tacplus_follow "$v")"; then echo "$f: tacplus $v: its line's releases could not be read ($TACPLUS_RELEASES)" >> "$unread"
-        elif [[ "$nv" != "$v" ]]; then
-          sed -i -E "s/^(tacplus:[[:space:]]*\"?)${v//./\\.}(\"?[[:space:]]*)$/\1$nv\2/" "$dir/$f"
-          echo "$f: tacplus $v → $nv (the ${v%.*} line's newest patch)" >> "$moves"
-        fi
-      fi
-      # build.lock pins a CI image (looper#226): its line's newest build, a patch tag too.
-      while read -r ref; do
-        relock_one "$dir" "$f" "$ref" "$moves" "$unread" "$([[ "$f" == tacplus.lock ]] || echo dated)"
-      done < <(sed -n -E 's/^build_image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$dir/$f")
-    fi
+    relock_main "$dir" "$f" "$moves" "$unread"
     if [[ -s "$unread" ]]; then
       git -C "$dir" checkout -q -- "$f"; cat "$unread" >> "$3"
       [[ ! -s "$moves" ]] || echo "$f: left as it is: not all of it could be read" >> "$3"
@@ -7025,16 +7066,16 @@ pin_one() { # dir file line ref record unread [arg]
   replace_ref_on "$1/$2" "$3" "$4" "$name:$tag@$d" "${7:+$7=}"
   echo "$2: $4 → $name:$tag@$d (a floating FROM, pinned at its tag's digest now)" >> "$5"
 }
-relock_one() { # dir file ref record unread [dated]
+relock_one() { # dir file ref record unread
   local out new why rc=0
   # tacplus main's moves (looper#344) are a dated tacplus build image's alone.
   [[ "$RELOCK_PART" != main || "$3" == "$TACPLUS_IMAGE":[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-* ]] || return 0
-  out="$(relock_ref "$3" "${6:-}")" || rc=$?
+  out="$(relock_ref "$3")" || rc=$?
   new="${out%% *}" why="${out#* }"
   if [[ "$RELOCK_PART" == main ]]; then [[ "$rc" == 4 || "$why" == "tacplus main "* ]] || return 0
   elif [[ "$RELOCK_PART" == other ]]; then [[ "$rc" != 4 && "$why" != "tacplus main "* ]] || return 0; fi
   case "$rc" in
-    2) return 0 ;;
+    2|5) return 0 ;;
     4) echo "$2: $3: $out: left as it is" >> "$5"; return 0 ;;
     1) echo "$2: $3: its tag's digest could not be read" >> "$5"; return 0 ;;
   esac
@@ -7049,15 +7090,15 @@ relock_issue() {
 relock_body() { # record main tools
   cat <<B
 $RELOCK_MARK
-The nightly scan of $(date -u +%F) (main at \`${2:0:7}\`) found pinned images behind their lines and tags (tacplus-dev/looper#212, #226), and CI tools with advisories:
+The nightly scan of $(date -u +%F) (main at \`${2:0:7}\`) found base images behind their tags (tacplus-dev/looper#212, #226), and CI tools with advisories:
 
 $( [[ -s "$1" ]] && sed 's/^/- /' "$1" || echo "- No pin is behind.")
 $(maint_tools "$3")
 
-Every gate, compiler and security check of this repository runs in its pinned build image: a pin behind its line's
-newest build keeps them on an image whose fixes the line has released, a FROM behind its tag ships a base
-without its fixes, and a release's FROM at a floating tag ships whatever that tag names the day it is built
-(tacplus-dev/looper#234). A CI tool's advisory is fixed by its pin, else accepted for 14 days for that binary
+A FROM behind its tag ships a base without its fixes, and a release's FROM at a floating tag ships whatever
+that tag names the day it is built (tacplus-dev/looper#234). tacplus's own pins (\`tacplus:\`, its build image)
+at a release line are not this issue's: a component follows tacplus main's build, a pin of it relocked with no
+issue (tacplus-dev/looper#342, #344, tacplus-dev/tacplus#1154). A CI tool's advisory is fixed by its pin, else accepted for 14 days for that binary
 (tacplus-dev/roadmap decisions/security-gates-ship-only-2026-11-23.md).
 
 ## Fix
@@ -7065,7 +7106,7 @@ The nightly maintenance: these moves and fixes, in one commit. $(if managers_on;
 manager's merge train, which lands it on the gates its diff calls for (the full gates, for a pin), and its verdict is
 a comment here."; else echo "The looper opens it as this issue's merge request, whose build status runs the
 gates its diff calls for (the full gates, for a pin); the merger merges it once green (looper#273)."; fi) If it comes back (red: the new image's tools, a repository test of its pins, say), fix what it says
-and land again; if it could not be queued, make these moves yourself (\`tacplus pin\` writes tacplus.lock's), verify
+and land again; if it could not be queued, make these moves yourself, verify
 and land them. A move under \`.github/workflows/\` needs \`$LABEL_WORKFLOWS\` on this issue (set by someone with write
 access) for the looper's token to push it.
 
@@ -7201,14 +7242,16 @@ relock_main_mr() { # run-dir
 # The scan's item 4, printed for the prompt.
 relock_item() { # run-dir
   local run="$1"
-  [[ "$LOOPER_FORGE" == github ]] || { echo "4. Pins that break the project's rule: a tacplus floor or base image that is not the latest released MAJOR.MINOR line it should follow."; return 0; }
+  [[ "$LOOPER_FORGE" == github ]] || { echo "4. Pins: a base image behind its tag. tacplus's own pins (its version, floor and build image) are not yours to file: they follow tacplus main's build, relocked with no issue (tacplus-dev/looper#342, #344; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 5): file no floor move and no relock for them."; return 0; }
   [[ -n "$MAINT_WT" ]] || { echo "4. Pins: the looper could not read main's, or the open issues (looper#212): file nothing for them."; return 0; }
   cat <<IT
-4. Pins that break the project's rule: a tacplus floor or base image that is not the latest released
-   MAJOR.MINOR line it should follow. A pin's patch, dated build and digest are the looper's (tacplus-dev/looper#212,
-   #226): it read main's pins (each pin file's \`build_image:\` and \`tacplus:\`, each Dockerfile FROM by digest, and
-   every file naming them) against their lines' newest patches and builds and their tags' digests now, and pinned each
-   release Dockerfile's FROM at a floating tag at its tag's digest (#234); file nothing for those.
+4. Pins: a base image behind its tag. A FROM's digest is the looper's (tacplus-dev/looper#212, #226): it read main's
+   Dockerfile FROMs by digest (and every file naming them) against their tags' digests now, and pinned each release
+   Dockerfile's FROM at a floating tag at its tag's digest (#234); file nothing for those. tacplus's own pins (a pin
+   file's \`tacplus:\` and \`build_image:\`, the tacplus build image, a floor) are not yours to file either: they
+   follow tacplus main's build, a pin of it relocked by the looper with no issue (tacplus-dev/looper#342, #344,
+   tacplus-dev/tacplus#1154; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 5), one at a release line
+   never moved: file no floor move and no relock for them.
 IT
   if [[ ! -s "$run/relock.txt" ]]; then echo "   None is behind."
   elif [[ -n "$MAINT_HELD" ]]; then echo "   Behind ($run/relock.txt): the maintenance land is #$MAINT_N, already at work."
@@ -7264,8 +7307,8 @@ maint_land() { # run-dir taken-worktree report-dir
   [[ -s "$run/tools.patch" ]] || rm -f "$run/tools.md"
   if [[ -z "$(git -C "$MAINT_WT" status --porcelain)" ]]; then rm -rf "$MAINT_WT"; MAINT_WT=""; return 0; fi
   if [[ -s "$run/relock.txt" ]]; then
-    title="Pinned images behind their lines: relock ($(head -n 1 "$run/relock.txt" | sed 's/ (.*//; s/@sha256:[0-9a-f]*//g')$( (( $(wc -l < "$run/relock.txt") < 2 )) || echo ", and $(( $(wc -l < "$run/relock.txt") - 1 )) more"))"
-    msg="Relock: the pinned images to their lines' newest patches and builds and their tags' digests"
+    title="Base images behind their tags: relock ($(head -n 1 "$run/relock.txt" | sed 's/ (.*//; s/@sha256:[0-9a-f]*//g')$( (( $(wc -l < "$run/relock.txt") < 2 )) || echo ", and $(( $(wc -l < "$run/relock.txt") - 1 )) more"))"
+    msg="Relock: the pinned base images to their tags' digests"
   else
     title="CI tools' advisories: the nightly maintenance ($(maint_tools "$run/tools.md" "$run/tools.patch" | grep -m 1 -oE '^- [^ ]+' | cut -c3-))"
     msg="Nightly maintenance: the CI tools' advisories"
@@ -7480,8 +7523,9 @@ filed, or whose cause an open issue already holds (add it to that issue's list i
 it fixes, the evidence (command and output), the fix you recommend and acceptance criteria. Label it
 \`$LABEL_APPROVED\` too when the fix is mechanical and safe (a patched dependency version, a gate fix with an obvious
 cause); otherwise \`$LABEL_DECISION\`. A cause another repository's open issue fixes (a generator's template, an
-upstream release) is filed with its \`Blocked-by: <org>/<repo>#N\` line in the body from the start, one per issue it
-waits on, so no report runs until that issue closes. If nothing is found, file nothing.
+upstream release) is its owner's ($RELEASE_CYCLE, rules 2 and 7; looper#342): add the findings to that issue in a
+comment, and file the cause here with its \`Depends-on: <org>/<repo>#N\` line in the body, one per issue, never a
+\`Blocked-by:\`: it holds nothing, and a report does what this repository can meanwhile. If nothing is found, file nothing.
 An idea for new behaviour you come across is a feature, never \`$LABEL_APPROVED\`: add it to PROPOSALS.md (what, why,
 links), the one file you may change but item 5's. Leave them in the checkout: commit nothing and push nothing (only the
 manager's identity writes main, looper#83); the looper commits your PROPOSALS.md change on main, and item 5's with the
@@ -7495,7 +7539,7 @@ PR
     taken="$(scan_take "$base" PROPOSALS.md security-exceptions.yaml ci)" || { log "scan: the model's files could not be read"; taken=""; }
   else log "scan: its clone could not be made: no model ran"; fi
   maint_land "$run" "$taken" "$report"
-  [[ -z "$report" ]] || security_file_unfiled "$report"
+  [[ -z "$report" ]] || { security_file_unfiled "$report"; security_file_owned "$report"; }
   [[ -n "$before" ]] && scan_labels "$before"
   # Its PROPOSALS.md, the looper's commit (looper#83): the change since the
   # scan's main, on the current main; nothing else the model left.

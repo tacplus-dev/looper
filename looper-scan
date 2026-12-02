@@ -50,7 +50,12 @@
 # blocking findings its change adds: one the base's build reported too (by
 # tool, rule and file, up to its count) is standing, reported and not failed,
 # the nightly's to file (a base no build published: its nearest published
-# first-parent ancestor's, else the last nightly's, looper#217); a nightly and a release fail on every one. A tool that cannot run
+# first-parent ancestor's, else the last nightly's, looper#217); a nightly and a release fail on every one. Until
+# the first external release (BUILD_SECURITY_PRE_RELEASE=1, looper#342) a build
+# fails only on a secret or a finding its change adds in its own code: one in
+# generated code, a base image, a dependency another repository of the org
+# owns, or a file its change did not touch is reported with its owner, never
+# failing; every finding carries its owner (the nightly files it there). A tool that cannot run
 # fails the run. It runs in the looper image (jq, the scanners), never in the
 # repository's build image; it sources looper-build for the build's
 # credentials (the tacplus-reader app, read-only) and checkout.
@@ -93,6 +98,13 @@ SCAN_REUSE_HOURS="${BUILD_SCAN_REUSE_HOURS:-24}"
 EXCEPTIONS_FILE=security-exceptions.yaml
 # The findings a repository accepts as its starting point, at its root (looper#146).
 BASELINE_FILE=security-baseline.json
+# The security gate's pre-release mode (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 7: "reported always, blocking at
+# the release"): 1, a build's (a land's, a merge request's) blocking finding
+# fails it only when it is its change's own (scan_policy); unset or 0, the
+# policy as it was. A nightly and a release keep the full policy whatever it
+# says. ci/build.gitlab-ci.yml sets it; the external release removes that line.
+SCAN_PRE_RELEASE_SWITCH="${BUILD_SECURITY_PRE_RELEASE:-}"
 # What a baseline records and matches: a finding no policy fails, not a secret,
 # MEDIUM, LOW or UNKNOWN, no exception's; its file, its where without the line
 # or the line range (gosec's "669-684", looper#156), whose first line is its line.
@@ -130,6 +142,32 @@ def glob_re: "^" + (split("**/") | map(split("**") | map(split("*") | map(split(
     | map(gsub("(?<c>[.+^$()|{}\\[\\]\\\\])"; "\\\(.c)")) | join("[^/]")) | join("[^/]*")) | join(".*")) | join("(.*/)?")) + "$";
 def in_where($glob): ($glob | glob_re) as $re
   | (file_of | test($re)) or any(.where | capture("^[^ ]+ \\((?<p>[^,)]+)[,)]").p; test($re));
+'
+# Whose a finding is (looper#342), a repository of the org: the code the gates
+# generated (generated/) or a tacplus.yaml's generated tree ($gen), tacplus's;
+# a base image of the org's (ghcr.io/<org>/<repo>/..., or a binary its record
+# names), that repository's; a dependency the org's (its package names
+# github.com/<org>/<repo>: a Go module, a git dependency), that repository's;
+# else the repository's own ($repo), a third-party base image or dependency
+# included: it pins them. Needs JQ_SCOPE.
+JQ_OWNER='
+def generated_in($gen): [file_of, dep_file] | any(.[]; . as $f | ($f | startswith("generated/")) or any($gen[]; . as $p | $f | startswith($p)));
+def image_ref: (.where | capture("\\(image (?<r>[^ ]+): ").r) // null;
+def base_image: image_ref != null or (.where | test(", the base image.s: "));
+def image_repo($org): ((image_ref // "") | capture("^ghcr\\.io/" + $org + "/(?<r>[^/:@]+)").r)
+  // (.where | capture(", the base image.s: " + $org + "/(?<r>[^ ,)/]+)").r) // null;
+def dep_repo($org): if .kind == "sca" and image_ref == null
+  then (.where | split(" (")[0] | capture("(^|/)github\\.com/" + $org + "/(?<r>[A-Za-z0-9._-]+)").r | sub("\\.git$"; "")) // null else null end;
+def owner($repo; $org; $gen): if generated_in($gen) then "tacplus" else image_repo($org) // dep_repo($org) // $repo end;
+def outside($repo; $org; $gen; $changed):
+  if .standing then "standing"
+  elif .kind == "secret" then null
+  elif generated_in($gen) then "generated"
+  elif base_image then "base-image"
+  elif (dep_repo($org) // $repo) != $repo then "dependency"
+  elif $changed != null and (dep_file as $f | any($changed[]; . == $f) | not) then "untouched"
+  else null end;
+def failing: .blocking and (.standing | not) and .outside == null;
 '
 
 scan_usage() {
@@ -1000,6 +1038,7 @@ cmd_run() {
   local src="$SCAN_WORK/src"
   build_step fetch_commit "$src"
   build_step refuse_push_credential "$src"
+  change_files "$src"
   # The tree as the gates built it: their untracked sources and bytecode (built/).
   if [[ -d "$BUILD_OUT/built" ]]; then
     cp -a "$BUILD_OUT/built/." "$src/"
@@ -1321,6 +1360,25 @@ find_base() { # base-findings previous-findings
   log "no findings of the base $BUILD_BASE, of its ancestors or of a nightly: every blocking finding fails"
 }
 
+# The pre-release mode (looper#342): whether this run uses it (a build's,
+# switched on), and the files its change touched from its base, as a JSON
+# list in SCAN_WORK/changed.json; a base it cannot read leaves none, and every
+# file counts as its change's (the summary says so).
+pre_release() { [[ "$SCAN_PRE_RELEASE_SWITCH" == 1 && "$SCAN_KIND" == build ]]; }
+SCAN_CHANGED_UNREAD=""
+change_files() { # src
+  local src="$1"
+  pre_release && [[ -n "${BUILD_BASE:-}" ]] || return 0
+  git -C "$src" rev-parse -q --verify "$BUILD_BASE^{commit}" >/dev/null 2>&1 || git -C "$src" fetch -q --depth 1 origin "$BUILD_BASE" >/dev/null 2>&1 || true
+  if git -C "$src" diff --no-renames --name-only "$BUILD_BASE" "$BUILD_SHA" -- > "$SCAN_WORK/changed.txt" 2>/dev/null; then
+    jq -R . "$SCAN_WORK/changed.txt" | jq -sc . > "$SCAN_WORK/changed.json"
+    log "pre-release: its change touches $(jq length "$SCAN_WORK/changed.json") file(s) from its base ${BUILD_BASE:0:12}"
+  else
+    rm -f "$SCAN_WORK/changed.json"; SCAN_CHANGED_UNREAD=1
+    log "pre-release: the files its change touches from its base $BUILD_BASE could not be read: every file counts as its change's"
+  fi
+}
+
 # A commit's published findings into file, if they are there and a list.
 base_package() { # commit file
   curl -fsS -H "JOB-TOKEN: $CI_JOB_TOKEN" -o "$2" "$(package_url "$1" findings.json)" 2>/dev/null &&
@@ -1388,6 +1446,16 @@ scan_policy() { # dir previous-findings started [base-findings]
     | .out
     | sort_by(if .blocking then 0 else 1 end, {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}[.severity] // 4, .tool, .id, file_of, line_of)' \
     "${norms[@]}" > "$SCAN_OUT/findings.json" || scan_verdict fail "the findings could not be read together (a tool's report)"
+  # Whose each finding is, in every kind (looper#342: the nightly scan files
+  # one on its owner); in the pre-release mode, why one is not its change's.
+  [[ "$SCAN_PRE_RELEASE_SWITCH" =~ ^[01]?$ ]] || problems+=("BUILD_SECURITY_PRE_RELEASE '$SCAN_PRE_RELEASE_SWITCH' is not 1 (on) or 0 (off)")
+  local gen
+  gen="$(printf '%s\n' "${SCAN_GEN[@]+"${SCAN_GEN[@]}"}" | jq -R 'select(. != "")' | jq -sc .)"
+  jq --arg repo "$BUILD_REPO" --arg org "$BUILD_ORG" --argjson gen "$gen" --argjson pre "$(pre_release && echo true || echo false)" \
+     --slurpfile changed <(cat "$SCAN_WORK/changed.json" 2>/dev/null || echo null) "$JQ_BASELINE$JQ_SCOPE$JQ_OWNER"'
+    map(. + {owner: owner($repo; $org; $gen)} | if $pre then . + {outside: outside($repo; $org; $gen; $changed[0])} else . end)' \
+    "$SCAN_OUT/findings.json" > "$SCAN_WORK/owned.json" && mv "$SCAN_WORK/owned.json" "$SCAN_OUT/findings.json" ||
+    scan_verdict fail "the findings' owners could not be told"
 
   # A run's scanners wrote them (looper#309: a reused scan's are its own); an image's run, here.
   [[ -f "$SCAN_OUT/tools.json" ]] || tool_versions > "$SCAN_OUT/tools.json"
@@ -1395,15 +1463,15 @@ scan_policy() { # dir previous-findings started [base-findings]
   write_sarif > "$SCAN_OUT/findings.sarif"
   local blocking failing
   blocking="$(jq '[.[] | select(.blocking)] | length' "$SCAN_OUT/findings.json")"
-  failing="$(jq '[.[] | select(.blocking and (.standing | not))] | length' "$SCAN_OUT/findings.json")"
+  failing="$(jq "$JQ_OWNER"'[.[] | select(failing)] | length' "$SCAN_OUT/findings.json")"
   write_summary "$blocking" "$started" > "$SCAN_OUT/summary.md"
   cat "$SCAN_OUT/summary.md" >&2
 
   if ((${#problems[@]})); then scan_verdict fail "${problems[0]}$( ((${#problems[@]} > 1)) && echo " (and $((${#problems[@]} - 1)) more: security/summary.md)")"; fi
   if ((failing)); then
-    scan_verdict fail "$failing security finding(s) the policy fails$([[ -z "$SCAN_BASE_READ" ]] || echo ", not the base's"): $(jq -r '[.[] | select(.blocking and (.standing | not)) | .id][0:3] | join(", ")' "$SCAN_OUT/findings.json") (security/summary.md)"
+    scan_verdict fail "$failing security finding(s) the policy fails$([[ -z "$SCAN_BASE_READ" ]] || echo ", not the base's"): $(jq -r "$JQ_OWNER"'[.[] | select(failing) | .id][0:3] | join(", ")' "$SCAN_OUT/findings.json") (security/summary.md)"
   fi
-  ((blocking == 0)) || log "$blocking blocking finding(s), each the base's (standing): main's, the nightly's to file"
+  ((blocking == 0)) || log "$blocking blocking finding(s), none its change's own (the base's, standing, or another's: pre-release): the nightly's to file"
   scan_verdict pass
 }
 
@@ -1583,7 +1651,7 @@ write_sarif() {
          results: map({ruleId: .id, level: (if .blocking then "error" elif .excepted or .baselined or .test then "note" else "warning" end),
            message: {text: ((.title // "") + (if .excepted then " (accepted: security-exceptions.yaml)" elif .baselined then " (baselined: security-baseline.json)" elif .test then " (in test code)" elif .scope == "tooling" then " (CI tooling: never failing)" else "" end)
                             + (if .standing then " (standing: the base has it)" else "" end))},
-           properties: {severity: .severity, fix: .fix, kind: .kind, scope: .scope, new: .new, baselined: .baselined, test: .test, standing: .standing, aliases: .aliases},
+           properties: {severity: .severity, fix: .fix, kind: .kind, scope: .scope, new: .new, baselined: .baselined, test: .test, standing: .standing, aliases: .aliases, owner: .owner, outside: .outside},
            locations: [{physicalLocation: {artifactLocation: {uri: (.where | sub(":[0-9]+$"; ""))},
              region: {startLine: ((.where | capture(":(?<l>[0-9]+)$").l // "1") | tonumber)}}}]})}))}' \
     "$SCAN_OUT/findings.json"
@@ -1605,10 +1673,19 @@ write_summary() { # blocking started
   elif [[ -n "$SCAN_BASE" ]]; then
     echo; echo "No findings of the base ${SCAN_BASE:0:12} (its build published none), of its last $SCAN_BASE_DEPTH first-parent commits or of a nightly: every finding failing the policy fails this build."
   fi
+  if pre_release; then
+    echo; printf 'The pre-release mode (BUILD_SECURITY_PRE_RELEASE, looper#342; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 7): this build fails only on a finding its change adds in its own code, and on any secret; %s finding(s) failing the policy are not its change'"'"'s (below), reported on their owners, not failed here.\n' \
+      "$(jq '[.[] | select(.blocking and .outside != null and .outside != "standing")] | length' "$f")"
+    [[ -z "$SCAN_CHANGED_UNREAD" ]] || { echo; echo "The files its change touches from its base ${BUILD_BASE:0:12} could not be read: every file counts as its change's."; }
+  fi
   [[ -z "${SCAN_REPORTS:-}" ]] || { echo; echo "Reports: $SCAN_REPORTS"; }
   if ((${#problems[@]})); then echo; echo "### Problems (each fails the run)"; for p in "${problems[@]}"; do echo "- $p"; done; fi
   if ((${#warnings[@]})); then echo; echo "### Warnings (none fails the run)"; for p in "${warnings[@]}"; do echo "- $p"; done; fi
-  if (($1)); then echo; echo "### Failing the policy"; jq -r '.[] | select(.blocking) | "- \(.severity) \(.tool) \(.id): \(.where)\(if .title != "" then ": " + .title else "" end)\(if .standing then " (standing)" else "" end)"' "$f"; fi
+  if (($1)); then echo; echo "### Failing the policy"; jq -r '.[] | select(.blocking) | "- \(.severity) \(.tool) \(.id): \(.where)\(if .title != "" then ": " + .title else "" end)\(if .standing then " (standing)" elif .outside != null then " (\(.outside): \(.owner)'"'"'s)" else "" end)"' "$f"; fi
+  if jq -e 'any(.blocking and .outside != null and .outside != "standing")' "$f" >/dev/null; then
+    echo; echo "### Not this change's (reported on their owners, not failing: the pre-release mode; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 7)"
+    jq -r '.[] | select(.blocking and .outside != null and .outside != "standing") | "- \(.severity) \(.tool) \(.id): \(.where) (\(.outside): \(.owner)'"'"'s)"' "$f"
+  fi
   if jq -e 'any(.new)' "$f" >/dev/null; then echo; echo "### New since the last nightly"; jq -r '.[] | select(.new) | "- \(.severity) \(.tool) \(.id): \(.where)"' "$f"; fi
   # What the last nightly had too (looper#211): the nightly scan files each one no open issue names.
   if jq -e "$JQ_STANDING"'any(standing_high)' "$f" >/dev/null; then

@@ -630,7 +630,8 @@ pass
 # main nor release/X.Y, or from a fork. The issue waits on the open issues that
 # own it instead, those it closes and its body's `Backport of #N`; with none,
 # the outcome is refused, as for a missing blocker. Into release/X.Y from the
-# repository itself, it is the merger's (and kept as before).
+# repository itself, it is a backport: never a block, a Depends-on note
+# (looper#342), and the issues it closes are not followed.
 pr_file() { # repo n base fork body [closes: repo n]...
   local f="$FIX/issues/$1-$2.json" t; issue "$1" "$2" OPEN "" "$5"
   t="$(jq --arg r "$1" --arg b "$3" --argjson f "$4" '$ARGS.positional as $c | . + {pull: true, url: "https://github.com/tacplus-dev/\($r)/pull/\(.number)", base: $b, fork: $f,
@@ -649,7 +650,7 @@ t="$(jq '.closes = [["beta", 12]]' "$FIX/issues/beta-11.json")"; printf '%s\n' "
 run
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
 b="$(body alpha 4)"
-has "$b" "Blocked-by: tacplus-dev/beta#7"; has "$b" "Blocked-by: tacplus-dev/beta#8"
+has "$b" "Depends-on: tacplus-dev/beta#7"; lacks "$b" "Blocked-by: tacplus-dev/beta#7"; lacks "$b" "beta#8"
 lacks "$b" "beta#2"; lacks "$b" "beta#9"; lacks "$b" "beta#11"
 has "$b" "Blocked-by: tacplus-dev/beta#3"; has "$b" "Blocked-by: tacplus-dev/beta#12"
 has "$OUT" "tacplus-dev/beta#9: nothing merges it (into feature/x)"
@@ -773,6 +774,98 @@ has "$(cat "$FIX/comments")" "the next run resumes"
 lacks "$(cat "$FIX/comments")" "looper:stuck"
 pass
 
+# Readiness (looper#342; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md,
+# rules 2 and 3): another component's open problem is noted, never a hold. The
+# run's outcome names it as a `Depends-on:` line, which ends no run: the run
+# lands its own part, and the looper adds the line to the issue's body, where
+# nothing reads it as a blocker.
+titled() { jq --arg t "$3" '.title = $t' "$FIX/issues/$1-$2.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/$1-$2.json"; }
+scenario depends-on-noted
+push_fix; printf '%s\n' 'printf "Depends-on: tacplus-dev/beta#7\nDepends-on: tacplus-dev/beta#8\nDepends-on: #4\n" > "$OUTCOME"' >> "$FIX/claude.sh"
+issue beta 7 OPEN "" "Beta's own problem."
+issue beta 8 CLOSED "" "Fixed already."
+run
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
+has "$(body alpha 4)" "Fix it."
+has "$(body alpha 4)" "Depends-on: tacplus-dev/beta#7"
+lacks "$(body alpha 4)" "beta#8"; lacks "$(body alpha 4)" "Depends-on: #4"; lacks "$(body alpha 4)" "Blocked-by"
+c="$(cat "$FIX/comments")"
+has "$c" "\`Depends-on: tacplus-dev/beta#7\`"
+has "$c" "the next run resumes"
+lacks "$c" "looper:stuck"
+[[ -z "$(LOOPER_ORG=tacplus-dev LOOPER_FORGE=github bash -c 'source "$1"; parse_blockers alpha' _ "$ROOT/looper-lib.sh" <<<"$(body alpha 4)")" ]] ||
+  fail "a Depends-on line read as a blocker"
+# Rule 9 tells the run so, in its own words, and points at the decision (looper#342 item 5).
+p="$(tr '\n' ' ' < "$(ls "$FIX"/project/looper-runs/*-issue-4/prompt.md)" | tr -s ' ')"
+has "$p" "9. The release cycle (tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md; looper#342)"
+has "$p" "write the line \`Depends-on: tacplus-dev/<repo>#N\` (\`#N\` in this repository), one per issue"
+has "$p" "do this issue's own part, land it (rule 5) and go on"
+has "$p" "Waiting for a tag, a release, a relock, a floor move, a backport, a pull request closed without merging, or a security fix that lives in another repository is never a block"
+has "$p" "fleet-seatrials' integration red: its failure is filed on the component that owns it and holds no merge"
+has "$p" "fails only on a finding its own change brings into its own code, and always on a leaked secret"
+has "$p" "Only when this issue's work cannot be written at all until another open issue is done"
+has "$p" "until the external release only main and the line the fleet runs are patched"
+pass
+
+# One noted by a run that lands nothing and checkpointed a step is still that
+# run's progress: the outcome holds nothing, so it resumes, never stuck.
+scenario depends-on-nothing-pushed
+echo 'echo x > a.txt; echo "Depends-on: tacplus-dev/beta#7" > "$OUTCOME"' >> "$FIX/claude.sh"
+step "a.txt written; left: the tests"
+issue beta 7 OPEN "" "Beta's own problem."
+run
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
+has "$(body alpha 4)" "Depends-on: tacplus-dev/beta#7"
+has "$(cat "$FIX/comments")" "the next run resumes"
+lacks "$(cat "$FIX/comments")" "looper:stuck"
+pass
+
+# A Blocked-by the decision never allows (rule 3: a tag, a release, a relock, a
+# floor move, a backport, another repository's security fix) is taken as a
+# Depends-on: noted, never held on. One the work cannot be written without
+# (an interface not defined yet) is a Blocked-by as before.
+scenario blocked-by-never-kinds
+push_fix
+printf '%s\n' 'printf "Blocked-by: #3\nBlocked-by: tacplus-dev/beta#7\nBlocked-by: tacplus-dev/tacplus#9\nBlocked-by: tacplus-dev/beta#11\nBlocked-by: tacplus-dev/gamma#2\nBlocked-by: tacplus-dev/beta#12\nBlocked-by: tacplus-dev/tacplus#10\nBlocked-by: tacplus-dev/gamma#3\n" > "$OUTCOME"' >> "$FIX/claude.sh"
+issue alpha 3 OPEN "" "The interface this needs."; titled alpha 3 "Define the Widget interface"
+issue beta 7 OPEN "" "Again."; titled beta 7 "Backport #3 again: #5 into release/2.6 (red)"
+issue tacplus 9 OPEN "" "Cut it."; titled tacplus 9 "Release v2.8.0"
+pr_file beta 11 release/2.6 false "Backport of #2 to release/2.6." beta 2
+issue beta 2 OPEN "" "The fix."
+issue gamma 2 OPEN bug "A finding."; titled gamma 2 "gosec G115: internal/x.go:21 fails the security floor"
+issue beta 12 OPEN "" "Relock."; titled beta 12 "Pinned images behind their lines: relock (build.lock)"
+issue tacplus 10 OPEN "" "Floor."; titled tacplus 10 "Declare the tacplus floor 2.7"
+issue gamma 3 OPEN security "Its fix."; titled gamma 3 "A dependency's advisory"
+run
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
+b="$(body alpha 4)"
+has "$b" "Blocked-by: #3"
+for r in beta#7 tacplus#9 beta#11 gamma#2 beta#12 tacplus#10 gamma#3; do
+  has "$b" "Depends-on: tacplus-dev/$r"; lacks "$b" "Blocked-by: tacplus-dev/$r"
+done
+lacks "$b" "beta#2"
+has "$OUT" "#4: its Blocked-by tacplus-dev/beta#11 is a backport (into release/2.6): never a block, a Depends-on (looper#342)"
+has "$OUT" "#4: its Blocked-by tacplus-dev/tacplus#9 is a release or a tag: never a block, a Depends-on (looper#342)"
+has "$OUT" "#4: its Blocked-by tacplus-dev/gamma#2 is another repository's security fix: never a block, a Depends-on (looper#342)"
+has "$(cat "$FIX/comments")" "this issue is now \`Blocked-by: #3\`"
+has "$(cat "$FIX/comments")" "never a block (looper#342"
+pass
+
+# Every Blocked-by it names never a block: nothing holds the issue, which
+# resumes, its notes added.
+scenario blocked-by-never-kinds-only
+echo 'echo x > a.txt; echo "Blocked-by: tacplus-dev/tacplus#9" > "$OUTCOME"' >> "$FIX/claude.sh"
+issue tacplus 9 OPEN "" "Cut it."; titled tacplus 9 "Tag v2.7.4"
+run
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
+has "$(body alpha 4)" "Depends-on: tacplus-dev/tacplus#9"
+lacks "$(body alpha 4)" "Blocked-by"
+has "$(cat "$FIX/comments")" "never a block (looper#342"
+has "$(cat "$FIX/comments")" "the next run resumes"
+lacks "$(cat "$FIX/comments")" "looper:stuck"
+origin ls-tree -r --name-only looper/alpha-4 | grep -qx a.txt || fail "work not kept: $(origin ls-tree -r --name-only looper/alpha-4)"
+pass
+
 # The other-repository half of an approved issue (looper#218) is filed already
 # approved, its Parent line naming the issue: the prompt says so, and the issue
 # waits on it.
@@ -785,6 +878,8 @@ EOS
 run
 p="$(tr '\n' ' ' < "$(ls "$FIX"/project/looper-runs/*-issue-4/prompt.md)" | tr -s ' ')"
 has "$p" "A change it needs in another repository of tacplus-dev (its other half) is part of it, approved with it (looper#218)"
+has "$p" "It inherits this issue's approval (tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md; looper#342): its run adds its ROADMAP.md line"
+has "$p" "it is never parked for want of one"
 has "$p" "labelled \`approved\` and this issue's kind (\`bug\`), never \`needs-decision\`, its body's first line \`Parent: tacplus-dev/alpha#4\`"
 has "$p" "a change in another repository it does not call for"
 [[ "$(labels beta 1)" == bug,approved ]] || fail "beta#1 labels $(labels beta 1)"
@@ -1679,9 +1774,9 @@ has "$(cat "$FIX/comments")" "could not read"
 main_unchanged
 pass
 
-# A follow-up inherits its parent's approval (looper#264): a feature no
-# ROADMAP.md links, filed by the looper's app as the other half of approved,
-# roadmapped work that named it, is built, its inherited ROADMAP.md line
+# A follow-up inherits its parent's approval (looper#264; looper#342, the
+# release cycle): a feature no ROADMAP.md links, filed by the looper's app as
+# the other half of an approved issue, is built, its inherited ROADMAP.md line
 # landing with it; anything else is proposed as before.
 APP='tacplus-looper[bot]'
 followup() { # [author] [parent]: alpha#4, a feature with a Parent line
@@ -1721,13 +1816,13 @@ run
 [[ "$(prompts)" == "You are the looper of tacplus-dev/alpha, judging whether issue #4 inherits its parent's approval (looper#264).|You are the looper of tacplus-dev/alpha, working issue #4. "* ]] \
   || fail "prompts: $(prompts)"
 jp="$(cat "$FIX"/project/looper-runs/*-issue-4/inherit/prompt.md)"
-has "$jp" "the other half of tacplus-dev/beta#7"; has "$jp" "a new standing cost"; has "$jp" "outside the parent's stated scope"
+has "$jp" "the other half of tacplus-dev/beta#7, which is approved. A component's part of an approved feature is approved"; has "$jp" "a new standing cost"; has "$jp" "outside the parent's stated scope"
 has "$jp" "Do beta's half here."; has "$jp" "The whole thing."
 pp="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$pp" "This issue inherits the approval of its parent, tacplus-dev/beta#7 (looper#264)"
 [[ "$(cat "$FIX/head")" == "ROADMAP: #4, inherited from tacplus-dev/beta#7 (looper#264)" ]] || fail "the model's branch: $(cat "$FIX/head")"
 has "$(cat "$FIX/head-files")" "ROADMAP.md | 1 +"
-line="- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which a ROADMAP.md links and Jody approved; its approval came with it. The looper, $(date -u +%F)."
+line="- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which is approved; its approval came with it (looper#342). The looper, $(date -u +%F)."
 [[ "$(origin show main:ROADMAP.md)" == $'# Roadmap: alpha\n\n## Now\n- Running (#1)\n\n## Next\n- Other (#2)\n'"$line"$'\n\n## Later\n- Someday (#3)' ]] \
   || fail "ROADMAP.md: $(origin show main:ROADMAP.md)"
 [[ "$(origin log -2 --format=%s main)" == $'HISTORY.md: #4 (looper)\nfix' ]] || fail "main: $(origin log --oneline main)"
@@ -1800,11 +1895,16 @@ has "$(prompts)" "working issue #4"
 has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
 pass
 
-# No ROADMAP.md links its parent (another repository's #7 is not it).
+# No ROADMAP.md links its parent: its approval is enough (looper#342, the
+# release cycle: a component's part of an approved feature is approved).
 scenario followup-parent-not-roadmapped
 inheriting; beta_roadmap "- Elsewhere (tacplus-dev/gamma#7)"
+echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
+push_fix; close_it
 run
-not_inherited "no ROADMAP.md on main links its parent tacplus-dev/beta#7"
+has "$(prompts)" "working issue #4"
+has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which is approved"
+[[ "$(labels alpha 4)" == "approved,feature" ]] || fail "labels $(labels alpha 4)"
 pass
 
 # The platform's ROADMAP.md linking it will do.
@@ -1816,12 +1916,16 @@ run
 has "$(prompts)" "working issue #4"
 pass
 
-# Its parent never named it: no comment, or a person's, not the looper's.
+# Its parent never named it (no comment, or a person's): it inherits all the
+# same, the run that filed it having said nothing there (looper#342).
 scenario followup-parent-never-named
 inheriting; parent 7 approved,feature; names 7 jody "Someone should file tacplus-dev/alpha#4."
 names 7 "$APP" "Filed tacplus-dev/alpha#40."
+echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
+push_fix; close_it
 run
-not_inherited "its parent tacplus-dev/beta#7 has no comment of the looper's naming it"
+has "$(prompts)" "working issue #4"
+has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
 pass
 
 # Its first line is not a Parent line: no inheritance, said as before.
@@ -1834,26 +1938,17 @@ has "$(prompts)" "proposing a design for issue #4"; lacks "$(prompts)" "inherits
 lacks "$(cat "$FIX/comments")" "does not inherit"
 pass
 
-# A follow-up of a follow-up (one level only): beta#8 is on a roadmap by its
-# inherited line from beta#7, so alpha#4 inherits only if beta#7 named it.
-second_level() {
-  inheriting; followup "$APP" beta#8
-  parent 8 approved,feature; names 8 "$APP" "Filed its other half, tacplus-dev/alpha#4."
-  beta_roadmap $'- The whole thing (#7)\n- Inherited (looper#264): Issue 8 (#8), the other half of tacplus-dev/beta#7, which a ROADMAP.md links and Jody approved; its approval came with it. The looper, 2026-11-26.'
-}
+# A follow-up of a follow-up: beta#8 is approved by its own inheritance from
+# beta#7, and passes it on, whoever named whom (looper#342).
 scenario followup-second-level
-second_level; parent 7 approved,feature; names 7 "$APP" "Filed tacplus-dev/beta#8."
-run
-not_inherited "its parent tacplus-dev/beta#8 is on a roadmap by an inherited line, and its first parent, tacplus-dev/beta#7, has no comment of the looper's naming it (one level only)"
-pass
-
-scenario followup-second-level-named
-second_level
+inheriting; followup "$APP" beta#8
+parent 8 approved,feature
+beta_roadmap $'- The whole thing (#7)\n- Inherited (looper#264): Issue 8 (#8), the other half of tacplus-dev/beta#7, which a ROADMAP.md links and Jody approved; its approval came with it. The looper, 2026-11-26.'
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
 push_fix; close_it
 run
 has "$(prompts)" "working issue #4"
-has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#8, itself inherited from tacplus-dev/beta#7; its approval came with it."
+has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#8, which is approved; its approval came with it (looper#342)."
 pass
 
 # The manager lets the inherited line alone through: a land that changes
@@ -2160,8 +2255,8 @@ pass
 
 # One issue per cause, not per finding (looper#129): findings that share a fix
 # are one issue listing them all, its title the cause; a cause another
-# repository's open issue fixes is filed with its Blocked-by line from the
-# start, so it is not planned until that issue closes. A stub report with 3
+# repository's open issue fixes is filed with its Depends-on line, a note that
+# holds nothing (looper#342): it is planned while that issue is open. A stub report with 3
 # findings of one cause (generated crates without a license, beta#2's fix):
 # the model, following the prompt, files one issue.
 scenario scan-security-cause
@@ -2176,23 +2271,22 @@ cat > "$FIX/scan.sh" <<'EOS'
 f="$(ls "$FIX"/project/looper-runs/*-scan/security/findings.json)"
 gh issue create --repo tacplus-dev/alpha --title "Generated crates declare no license (cargo-deny unlicensed, 3 findings)" --label bug,approved \
   --body "$(jq -r '.[] | "- \(.tool) \(.id) at \(.where)"' "$f")
-Blocked-by: tacplus-dev/beta#2"
+Depends-on: tacplus-dev/beta#2"
 EOS
 OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 pp="$(cat "$FIX"/project/looper-runs/*-scan/prompt.md)"
 has "$pp" "one issue per cause, not per finding"
 has "$pp" "the same upstream issue, the same generated template, the same dependency bump"
 has "$pp" "its title the cause"
-has "$pp" "with its \`Blocked-by: <org>/<repo>#N\` line in the body from the start"
+has "$pp" "add the findings to that issue in a
+comment, and file the cause here with its \`Depends-on: <org>/<repo>#N\` line in the body, one per issue, never a
+\`Blocked-by:\`"
 [[ "$(ls "$FIX"/issues/alpha-*.json | wc -l)" == 2 ]] || fail "not one issue: $(jq -s 'map(.title)' "$FIX"/issues/alpha-*.json)"
 for c in am jwk x509; do has "$(body alpha 5)" "cargo-deny:unlicensed:$c@0.1.0"; done
-has "$(body alpha 5)" "Blocked-by: tacplus-dev/beta#2"
+has "$(body alpha 5)" "Depends-on: tacplus-dev/beta#2"
 [[ "$(labels alpha 5)" == "bug,approved" ]] || fail "#5 labels $(labels alpha 5)"
 OUT="$(looper -- --repo alpha --list 2>/dev/null)" || fail "--list exited non-zero"
-[[ -z "$OUT" ]] || fail "planned while beta#2 is open: $OUT"
-issue beta 2 CLOSED approved,bug "Fixed."
-OUT="$(looper -- --repo alpha --list 2>/dev/null)" || fail "--list exited non-zero"
-[[ "$OUT" == 5 ]] || fail "not planned once beta#2 closed: $OUT"
+[[ "$OUT" == 5 ]] || fail "not planned while beta#2 is open: $OUT"
 pass
 
 # Every finding the policy fails or HIGH or CRITICAL, not excepted, is filed
@@ -2227,6 +2321,42 @@ rm -rf "$FIX"/project/looper-runs/*-scan
 OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ "$(jq -c . "$(ls -d "$FIX"/project/looper-runs/*-scan)/security/unfiled.json")" == '[]' ]] || fail "filed again"
 [[ "$(ls "$FIX"/issues/alpha-*.json | wc -l)" == 4 ]] || fail "filed again: $(jq -s 'map(.title)' "$FIX"/issues/alpha-*.json)"
+pass
+
+# A finding another repository owns (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 7: the code tacplus generates, a
+# dependency another component owns, its base image) is filed on its owner,
+# one issue there for this repository's findings, never here; one its open
+# issues name already is not filed again; a later one is a comment on that
+# issue. The model is handed this repository's own alone.
+scenario scan-security-owner
+templates
+issue beta 2 OPEN bug "Bump chassis: GO-2026-0012"
+mkdir -p "$FIX/security"
+jq -n '[{tool: "osv-scanner", id: "GO-2026-0010", aliases: [], severity: "HIGH", fix: true, where: "a@1.0 (go.mod)", title: "a", new: false, excepted: null, blocking: true, owner: "alpha"},
+        {tool: "osv-scanner", id: "GO-2026-0011", aliases: [], severity: "HIGH", fix: true, where: "github.com/tacplus-dev/beta@0.1.0 (go.mod)", title: "b", new: false, excepted: null, blocking: true, owner: "beta"},
+        {tool: "osv-scanner", id: "GO-2026-0012", aliases: [], severity: "HIGH", fix: true, where: "github.com/tacplus-dev/beta@0.1.0 (go.mod)", title: "c", new: false, excepted: null, blocking: true, owner: "beta"}]' > "$FIX/security/findings.json"
+echo '## Security checks: alpha' > "$FIX/security/summary.md"
+OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+d="$(ls -d "$FIX"/project/looper-runs/*-scan)/security"
+[[ "$(jq -c 'map(.id)' "$d/unfiled.json")" == '["GO-2026-0010"]' ]] || fail "unfiled: $(cat "$d/unfiled.json")"
+has "$(body alpha 5)" "GO-2026-0010"; lacks "$(body alpha 5)" "GO-2026-0011"
+[[ -f "$FIX/issues/beta-3.json" ]] || fail "not filed on beta: $(ls "$FIX/issues")"
+has "$(body beta 3)" "<!-- looper-security-of: alpha -->"
+has "$(body beta 3)" "HIGH osv-scanner GO-2026-0011: github.com/tacplus-dev/beta@0.1.0 (go.mod)"
+has "$(body beta 3)" "decisions/release-cycle-2026-12-01.md"
+lacks "$(body beta 3)" "GO-2026-0012"
+[[ "$(labels beta 3)" == bug ]] || fail "beta#3 labels $(labels beta 3)"
+has "$OUT" "scan: 1 security finding(s) of alpha that beta owns: filed on it as beta#3"
+# The next night: a new one beta owns is a comment on that issue; the filed ones, nothing.
+jq '. + [{tool: "osv-scanner", id: "GO-2026-0013", aliases: [], severity: "CRITICAL", fix: true, where: "github.com/tacplus-dev/beta@0.1.0 (go.mod)", title: "d", new: true, excepted: null, blocking: true, owner: "beta"}]' \
+  "$FIX/security/findings.json" > "$FIX/security/f.json" && mv "$FIX/security/f.json" "$FIX/security/findings.json"
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+[[ ! -f "$FIX/issues/beta-4.json" ]] || fail "filed twice on beta"
+has "$(jq -r '[.comments[].body] | join("\n")' "$FIX/issues/beta-3.json")" "CRITICAL osv-scanner GO-2026-0013"
+lacks "$(jq -r '[.comments[].body] | join("\n")' "$FIX/issues/beta-3.json")" "GO-2026-0011"
+has "$OUT" "scan: 1 security finding(s) of alpha that beta owns: added to beta#3"
 pass
 
 # The nightly scan files the build pipeline's red formal verification
@@ -2291,6 +2421,28 @@ has "$OUT" "the red release of alpha main (https://gitlab.com/tacplus-dev/build/
 rm -rf "$FIX/release"
 OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ "$(ls "$FIX"/issues/alpha-*.json | wc -l)" == "$n" ]] || fail "filed without a record"
+# A line main's release-lines.yaml retires (looper#342: only main and the line
+# the fleet runs are patched; the hub retires the rest) gets no red release
+# bug, its record not even read; a malformed file, none for any line; main's
+# is filed all the same.
+git -C "$FIX/seed" push -q origin main:release/1.3
+mkdir -p "$FIX/release/release-1.3" "$FIX/release/main"
+printf 'repo alpha\nbranch release/1.3\ncommit %s\nwhy no pin\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/33\nat 2026-11-26T03:00:00Z\n' "$C" > "$FIX/release/release-1.3/red"
+printf '%s\n' 'retired:' '  release/1.3: "2026-12-01, Jody: the fleet runs main"' > "$FIX/seed/release-lines.yaml"
+git -C "$FIX/seed" add release-lines.yaml && git -C "$FIX/seed" commit -qm "retire release/1.3" && git -C "$FIX/seed" push -q origin main
+: > "$FIX/gitlab"
+OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+[[ "$(ls "$FIX"/issues/alpha-*.json | wc -l)" == "$n" ]] || fail "a retired line's red release filed: $(jq -s 'map(.title)' "$FIX"/issues/alpha-*.json)"
+! grep -q "release-alpha/release-1.3/red" "$FIX/gitlab" || fail "a retired line's red record read"
+has "$OUT" "scan: alpha release/1.3 is retired (main's release-lines.yaml: 2026-12-01, Jody: the fleet runs main): no red release filed for it (looper#342)"
+printf '%s\n' 'retired:' '  release/1.3:' > "$FIX/seed/release-lines.yaml"
+git -C "$FIX/seed" commit -qam "malformed" && git -C "$FIX/seed" push -q origin main
+printf 'repo alpha\nbranch main\ncommit %s\nwhy just gates exited 3: a gate fails\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/34\nat 2026-11-27T03:00:00Z\n' "$C" > "$FIX/release/main/red"
+: > "$FIX/gitlab"
+OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+! grep -q "release-alpha/release-1.3/red" "$FIX/gitlab" || fail "a line read with release-lines.yaml malformed"
+has "$OUT" "scan: main's release-lines.yaml of alpha is malformed (line 2: not a release/X.Y and its decision:"
+[[ "$(ls "$FIX"/issues/alpha-*.json | wc -l)" == "$(( n + 1 ))" ]] || fail "main's red release not filed beside a malformed release-lines.yaml"
 pass
 
 # Trace propagation is a standing rule (looper#51): the work prompt states it
@@ -4389,14 +4541,14 @@ pp="$(cat "$FIX"/project/looper-runs/*-scan/prompt.md)"
 has "$pp" "3. The repository's own gates failing on main ("; lacks "$pp" "nightly build's verdict"; lacks "$pp" "You have no container runtime"
 pass
 
-# The relock (looper#212): the nightly scan, before its model, moves each pin
-# by digest behind its line or tag, tacplus.lock's build image and tacplus to
-# the line's newest released patch (no draft, no other line, never backwards)
-# and a Dockerfile FROM to its tag's digest now; files one approved bug for
-# them, and queues the relock on its branch, a commit and the land's
-# checkpoint, for the manager, which lands it. A relock already queued is left
-# to it; on a newer patch the open bug gets the next relock, and with none
-# behind, or the releases unread, nothing is filed.
+# The relock (looper#212): the nightly scan, before its model, moves each
+# Dockerfile FROM by digest behind its tag to its tag's digest now; files one
+# approved bug for them, and queues the relock on its branch, a commit and the
+# land's checkpoint, for the manager, which lands it. tacplus's own pins (a pin
+# file's tacplus and build image, a FROM of the tacplus build image by digest)
+# are never moved at a release line (looper#342: they follow tacplus main, its relock looper#344): no
+# release read, nothing filed for them. A relock already queued is left to it;
+# with none behind, nothing is filed.
 scenario scan-relock
 templates; : > "$FIX/scan.sh"
 dg() { printf "sha256:%s" "$(printf "$1%.0s" {1..64})"; }
@@ -4406,35 +4558,34 @@ printf 'FROM %s:2.6.1@%s AS build\nFROM --platform=$BUILDPLATFORM ghcr.io/tacplu
   "$B" "$(dg a)" "$(dg b)" "$(dg e)" > "$FIX/seed/Dockerfile"
 printf 'full:\n  run: "true"\n' > "$FIX/seed/gates.yaml"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
-echo '[{"tag_name":"v2.6.14","draft":true,"prerelease":false},{"tag_name":"v2.7.0","draft":false,"prerelease":false},{"tag_name":"v2.6.13","draft":false,"prerelease":false},{"tag_name":"v2.6.2","draft":false,"prerelease":false}]' > "$FIX/releases.json"
+echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false}]' > "$FIX/releases.json"
 mkdir -p "$FIX/registry/tacplus-dev/tacplus/build" "$FIX/registry/tacplus-dev/base" "$FIX/registry/tacplus-dev/other"
-dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"; dg d > "$FIX/registry/tacplus-dev/base/nonroot"; dg e > "$FIX/registry/tacplus-dev/other/1"
+dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"; dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.1"
+dg d > "$FIX/registry/tacplus-dev/base/nonroot"; dg e > "$FIX/registry/tacplus-dev/other/1"
 main0="$(origin rev-parse main)"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-[[ "$(cat "$d/relock.txt")" == "tacplus.lock: tacplus 2.6.1 → 2.6.13 (the 2.6 line's newest patch)
-tacplus.lock: $B:2.6.1@$(dg a) → $B:2.6.13@$(dg c) (the 2.6 line's newest patch)
-Dockerfile: $B:2.6.1@$(dg a) → $B:2.6.13@$(dg c) (the 2.6 line's newest patch)
-Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → ghcr.io/tacplus-dev/base:nonroot@$(dg d) (its tag's digest now)" ]] ||
+[[ "$(cat "$d/relock.txt")" == "Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → ghcr.io/tacplus-dev/base:nonroot@$(dg d) (its tag's digest now)" ]] ||
   fail "relock.txt: $(cat "$d/relock.txt" 2>&1)"
+! grep -q tacplus "$d/relock-unread.txt" || fail "unread: $(cat "$d/relock-unread.txt")"
 [[ "$(labels alpha 5)" == "approved,bug,looper:landing" ]] || fail "#5 labels $(labels alpha 5)"
-has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- tacplus.lock: tacplus 2.6.1 → 2.6.13"
-has "$(jq -r .title "$FIX/issues/alpha-5.json")" "relock (tacplus.lock: tacplus 2.6.1 → 2.6.13, and 3 more)"
+has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → "
+has "$(body alpha 5)" "tacplus's own pins"
+[[ "$(jq -r .title "$FIX/issues/alpha-5.json")" == "Base images behind their tags: relock (Dockerfile: ghcr.io/tacplus-dev/base:nonroot → ghcr.io/tacplus-dev/base:nonroot)" ]] ||
+  fail "title: $(jq -r .title "$FIX/issues/alpha-5.json")"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
 origin show looper/alpha-5:.looper/land | grep -qx state=queued || fail "no land queued: $(origin show looper/alpha-5:.looper/land 2>&1)"
 [[ "$(origin rev-parse looper/alpha-5~2)" == "$main0" ]] || fail "the branch: $(origin log --oneline looper/alpha-5)"
-[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "Dockerfile tacplus.lock" ]] || fail "the relock: $(origin diff --stat main looper/alpha-5^)"
-[[ "$(origin show looper/alpha-5^:tacplus.lock)" == "# Written by \`tacplus pin\`.
-tacplus: 2.6.13
-build_image: $B:2.6.13@$(dg c)" ]] || fail "tacplus.lock: $(origin show looper/alpha-5^:tacplus.lock)"
+[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "Dockerfile" ]] || fail "the relock: $(origin diff --stat main looper/alpha-5^)"
 f="$(origin show looper/alpha-5^:Dockerfile)"
-has "$f" "FROM $B:2.6.13@$(dg c) AS build"; has "$f" "FROM --platform=\$BUILDPLATFORM ghcr.io/tacplus-dev/base:nonroot@$(dg d)"
+has "$f" "FROM $B:2.6.1@$(dg a) AS build"; has "$f" "FROM --platform=\$BUILDPLATFORM ghcr.io/tacplus-dev/base:nonroot@$(dg d)"
 has "$f" "FROM ghcr.io/tacplus-dev/other:1@$(dg e)"; has "$f" 'FROM ${BASE}'
-has "$(origin log -1 --format=%B looper/alpha-5^)" "Relock: the pinned images to their lines' newest patches and builds and their tags' digests (#5)"
+has "$(origin log -1 --format=%B looper/alpha-5^)" "Relock: the pinned base images to their tags' digests (#5)"
 pp="$(cat "$d/prompt.md")"
-has "$pp" "4. Pins that break the project's rule"; has "$pp" "file nothing for those."
+has "$pp" "4. Pins: a base image behind its tag."; has "$pp" "file nothing for those."; has "$pp" "file no floor move and no relock for them."
+lacks "$pp" "a tacplus floor or base image that is not the latest released"
 has "$pp" "Behind ($d/relock.txt): the looper queues them after you, with your fixes of item 5, as one land (a new \`bug\`)."
-[[ "$(grep -c '^https://api.github.com/repos/tacplus-dev/tacplus/releases' <(cut -d' ' -f2- "$FIX/gitlab"))" == 1 ]] || fail "the releases read more than once: $(grep releases "$FIX/gitlab")"
+! grep -q 'repos/tacplus-dev/tacplus/releases' "$FIX/gitlab" || fail "tacplus's releases read: $(grep releases "$FIX/gitlab")"
 # Queued already: left to it, nothing filed or pushed again.
 tip="$(origin rev-parse looper/alpha-5)"; rm -rf "$d"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
@@ -4443,43 +4594,23 @@ OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited 
 has "$(cat "$(ls -d "$FIX"/project/looper-runs/*-scan)/prompt.md")" "the maintenance land is #5, already at work."
 # The manager lands it.
 manage
-[[ "$(landed tacplus.lock | sed -n 's/^tacplus: //p')" == 2.6.13 ]] || fail "main: $(origin log --oneline main)"
+has "$(landed Dockerfile)" "ghcr.io/tacplus-dev/base:nonroot@$(dg d)"
 lacks "$(origin show main --stat)" ".looper/"
-# Nothing behind: nothing filed.
+# Nothing behind but tacplus's own pins: nothing filed.
 rm -rf "$FIX"/project/looper-runs/*-scan
+jq '.state = "CLOSED"' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 [[ ! -s "$d/relock.txt" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "relock: $(cat "$d/relock.txt")"
 has "$(cat "$d/prompt.md")" "None is behind."
-# A newer patch, #5 still open: the next relock on it, said there.
-sed -i 's/"v2.6.13"/"v2.6.15"/' "$FIX/releases.json"; dg f > "$FIX/registry/tacplus-dev/tacplus/build/2.6.15"; rm -rf "$d"
-OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-[[ ! -e "$FIX/issues/alpha-6.json" ]] || fail "filed again: $(jq -r .title "$FIX/issues/alpha-6.json")"
-[[ "$(origin show looper/alpha-5^:tacplus.lock | sed -n 's/^tacplus: //p')" == 2.6.15 ]] || fail "not relocked: $(origin show looper/alpha-5^:tacplus.lock 2>&1)"
-has "$(cat "$FIX/comments")" "alpha#5 The nightly scan of"
-# The releases unread: nothing moves, the prompt says so.
-manage; rm -f "$FIX/releases.json"; rm -rf "$FIX"/project/looper-runs/*-scan
-jq '.state = "CLOSED"' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
-OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-has "$(cat "$d/relock-unread.txt")" "tacplus.lock: tacplus 2.6.15: its line's releases could not be read"
-[[ ! -e "$FIX/issues/alpha-6.json" ]] || fail "filed on unread releases: $(jq -r .title "$FIX/issues/alpha-6.json")"
-has "$(cat "$d/prompt.md")" "Some could not be read ($d/relock-unread.txt)"
-# A newer patch whose image cannot be read: the lock is not half moved.
-echo '[{"tag_name":"v2.6.16","draft":false}]' > "$FIX/releases.json"; rm -rf "$d"
-OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-has "$(cat "$d/relock-unread.txt")" "tacplus.lock: left as it is: not all of it could be read"
-[[ ! -s "$d/relock.txt" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "relocked half: $(cat "$d/relock.txt")"
+[[ "$(landed tacplus.lock | sed -n 's/^tacplus: //p')" == 2.6.1 ]] || fail "tacplus.lock moved: $(landed tacplus.lock)"
 pass
 
 # The nightly maintenance (looper#226): a CI image pin of the tacplus build
-# image (build.lock's, a FROM at its line's floating or dated tag) moves to its
-# line's newest dated build tag, by digest, never a floating tag: the dated
-# tag at the digest the line's tag names now, the line of a dated pin the
-# tacplus release branch that holds its commit. Every file that names the old
-# ref moves with it (the CI file's image, pin.yaml's job:), but markdown. The
-# scan's model fixes the CI tools' advisories of the security report (a bump of
+# image at a release line (build.lock's, a FROM at its line's floating or
+# dated tag) is never moved here (looper#342: it follows tacplus main, its
+# relock looper#344's), nor any file naming it; a dated one's line is read
+# only to tell it from main's. The scan's model fixes the CI tools' advisories of the security report (a bump of
 # the tool's pin, else a 14-day exception for that binary), and the looper
 # lands both as one land, the maintenance issue naming the advisories (so
 # no other issue is filed for them); the model's changes anywhere else are
@@ -4498,11 +4629,11 @@ printf 'LEGO=v5.6.0\n' > "$FIX/seed/ci/tools.sh"
 printf 'package main\n' > "$FIX/seed/main.go"
 printf 'full:\n  run: "true"\n' > "$FIX/seed/gates.yaml"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
-echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false},{"tag_name":"v2.5.3","draft":false,"prerelease":false}]' > "$FIX/releases.json"
-mkdir -p "$FIX/registry/tacplus-dev/tacplus/build" "$FIX/compare"
+mkdir -p "$FIX/registry/tacplus-dev/tacplus/build"
 r="$FIX/registry/tacplus-dev/tacplus/build"
-dg c > "$r/2.6"; dg c > "$r/20261123-ccccccc"; dg e > "$r/20261122-ccccccc"; dg d > "$r/2.5"; dg d > "$r/20261123-ddddddd"; dg b > "$r/20261101-aaaaaaa"
-echo diverged > "$FIX/compare/aaaaaaa...release_2.5"; echo ahead > "$FIX/compare/aaaaaaa...release_2.6"; echo identical > "$FIX/compare/ccccccc...release_2.6"
+dg c > "$r/2.6"; dg c > "$r/20261123-ccccccc"; dg b > "$r/20261101-aaaaaaa"
+echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false}]' > "$FIX/releases.json"
+mkdir -p "$FIX/compare"; echo ahead > "$FIX/compare/aaaaaaa...release_2.6"
 mkdir -p "$FIX/security"
 echo '[{"tool":"govulncheck","kind":"sca","id":"GO-2026-6278","aliases":["CVE-2026-1"],"severity":"HIGH","fix":true,"where":"bin/lego (github.com/gorilla/websocket@v1.5.3)","new":true,"excepted":null,"blocking":true},
        {"tool":"govulncheck","kind":"sca","id":"GO-2026-6974","aliases":[],"severity":"HIGH","fix":true,"where":"bin/osv-scanner (go.opentelemetry.io/otel/trace@v1.45.0)","new":true,"excepted":null,"blocking":true}]' > "$FIX/security/findings.json"
@@ -4517,22 +4648,18 @@ EOS
 main0="$(origin rev-parse main)"
 OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-[[ "$(cat "$d/relock.txt")" == "build.lock: $B:2.6@$(dg a) → $B:20261123-ccccccc@$(dg c) (the 2.6 line's newest build)
-Dockerfile: $B:20261101-aaaaaaa@$(dg b) → $B:20261123-ccccccc@$(dg c) (the 2.6 line's newest build)
-ci/project.gitlab-ci.yml: $B:2.6@$(dg a) → $B:20261123-ccccccc@$(dg c) (with its pin)
-pin.yaml: $B:2.6@$(dg a) → $B:20261123-ccccccc@$(dg c) (with its pin)" ]] ||
-  fail "relock.txt: $(cat "$d/relock.txt" 2>&1)"
+[[ ! -s "$d/relock.txt" && ! -s "$d/relock-unread.txt" ]] || fail "relock: $(cat "$d/relock.txt" "$d/relock-unread.txt" 2>&1)"
 pp="$(cat "$d/prompt.md")"
 has "$pp" "5. The CI tools' advisories (tacplus-dev/looper#226"
 has "$pp" "expires: $(date -u -d '+14 days' +%F)"
-has "$pp" "the looper queues them after you, with your fixes of item 5, as one land"
+has "$pp" "The looper queues them after you, with item 4's moves, as one land on the maintenance issue"
 [[ "$(labels alpha 5)" == "approved,bug,looper:landing" ]] || fail "#5 labels $(labels alpha 5)"
-has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- pin.yaml: $B:2.6@$(dg a) → $B:20261123-ccccccc@$(dg c)"
+has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- No pin is behind."
+has "$(jq -r .title "$FIX/issues/alpha-5.json")" "CI tools' advisories: the nightly maintenance (GO-2026-6278)"
 has "$(body alpha 5)" "- GO-2026-6278 in bin/lego: lego v5.6.0 → v5.7.0"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
-[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "Dockerfile build.lock ci/project.gitlab-ci.yml ci/tools.sh pin.yaml security-exceptions.yaml" ]] ||
+[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "ci/tools.sh security-exceptions.yaml" ]] ||
   fail "the land: $(origin diff --stat main looper/alpha-5^)"
-has "$(origin show looper/alpha-5^:pin.yaml)" "job: $B:20261123-ccccccc@$(dg c)"
 has "$(origin log -1 --format=%B looper/alpha-5^)" "GO-2026-6974 in bin/osv-scanner"
 origin show looper/alpha-5:.looper/land | grep -qx state=queued || fail "no land queued: $(origin show looper/alpha-5:.looper/land 2>&1)"
 # The advisories are the maintenance issue's: none filed again.
@@ -4544,15 +4671,15 @@ d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 has "$(cat "$d/prompt.md")" "the maintenance land is #5, already at work: change no file for them"
 [[ "$(origin rev-parse looper/alpha-5)" == "$tip" ]] || fail "the queued land was pushed again"
 manage
-has "$(landed pin.yaml)" "20261123-ccccccc"; has "$(landed ci/tools.sh)" "v5.7.0"; lacks "$(landed main.go)" sneaked
-has "$(landed NOTES.md)" "$B:2.6@$(dg a)"
-# Nothing behind, no advisory fixed: nothing filed; a pin at the line's newest build stays.
+has "$(landed pin.yaml)" "job: $B:2.6@$(dg a)"; has "$(landed build.lock)" "build_image: $B:2.6@$(dg a)"
+has "$(landed ci/tools.sh)" "v5.7.0"; lacks "$(landed main.go)" sneaked
+# Nothing behind, no advisory fixed: nothing filed.
 rm -rf "$FIX/security" "$FIX"/project/looper-runs/*-scan; : > "$FIX/scan.sh"
 jq '.state = "CLOSED"' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 [[ ! -s "$d/relock.txt" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "maintenance: $(cat "$d/relock.txt")"
-# A dated pin whose line cannot be told: unread, never moved to another line's.
+# A dated pin no release branch holds is main's (looper#344), never a line's.
 git -C "$FIX/seed" pull -q --rebase origin main; printf 'FROM %s:20261101-fffffff@%s\n' "$B" "$(dg b)" > "$FIX/seed/Dockerfile"
 git -C "$FIX/seed" commit -qam dated && git -C "$FIX/seed" push -q origin main
 rm -rf "$d"
@@ -6760,10 +6887,9 @@ pass
 # next night leaves the open one to itself.
 scenario retired-relock
 : > "$FIX/scan.sh"
-printf '# Written by `tacplus pin`.\ntacplus: 2.6.1\nbuild_image: %s:2.6.1@%s\n' "$B" "$(dg a)" > "$FIX/seed/tacplus.lock"
+printf 'FROM ghcr.io/tacplus-dev/base:nonroot@%s\n' "$(dg b)" > "$FIX/seed/Dockerfile"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
-echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false}]' > "$FIX/releases.json"
-mkdir -p "$FIX/registry/tacplus-dev/tacplus/build"; dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"
+mkdir -p "$FIX/registry/tacplus-dev/base"; dg d > "$FIX/registry/tacplus-dev/base/nonroot"
 main0="$(origin rev-parse main)"
 OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
@@ -6771,11 +6897,11 @@ OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fa
 ! origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "a land's branch: $(origin log --oneline looper/alpha-5)"
 sha="$(origin rev-parse refs/heads/looper/mr-alpha-5)"
 [[ "$(origin rev-parse "$sha^")" == "$main0" ]] || fail "the merge request's branch: $(origin log --oneline "$sha")"
-[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == "tacplus.lock" ]] || fail "the relock: $(origin diff --stat main "$sha")"
+[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == "Dockerfile" ]] || fail "the relock: $(origin diff --stat main "$sha")"
 pr="$(cat "$FIX/pulls/alpha-101.json")"
 [[ "$(jq -r '.head.ref + " " + .head.sha' <<<"$pr")" == "looper/mr-alpha-5 $sha" ]] || fail "the merge request: $pr"
-has "$(jq -r .title <<<"$pr")" "#5: Pinned images behind their lines: relock"
-b="$(jq -r .body <<<"$pr")"; has "$b" "- tacplus.lock: tacplus 2.6.1 → 2.6.13"; has "$b" "<!-- looper-mr issue=5 -->"; has "$b" "\`looper/gates\`"
+has "$(jq -r .title <<<"$pr")" "#5: Base images behind their tags: relock"
+b="$(jq -r .body <<<"$pr")"; has "$b" "- Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → ghcr.io/tacplus-dev/base:nonroot@$(dg d)"; has "$b" "<!-- looper-mr issue=5 -->"; has "$b" "\`looper/gates\`"
 has "$(body alpha 5)" "The looper opens it as this issue's merge request"
 has "$OUT" "maintenance: the merge request #101 of looper/mr-alpha-5 for #5, https://github.com/tacplus-dev/alpha/pull/101"
 rm -rf "$FIX"/project/looper-runs/*-scan

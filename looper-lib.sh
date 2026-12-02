@@ -68,6 +68,11 @@ HUB_COPIES="${LOOPER_HUB_COPIES:-looper|ci/tacplus-dev.gitlab-ci.yml|the .gitlab
 LABEL_BUG="bug"
 LABEL_FEATURE="feature"
 ISSUE_FLOW="tacplus-dev/roadmap decisions/issue-flow-2026-10-27.md"
+# The release cycle (Jody, 2026-12-01; looper#342): components built in parallel,
+# `Blocked-by:` only for "cannot be written without", another component's open
+# problem a `Depends-on:` note, security blocking a change on its own findings
+# until the external release.
+RELEASE_CYCLE="tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md"
 
 # Priority (looper#31): what starts next, never what is stopped. Ready issues
 # are taken priority:high first, then unlabelled, then priority:low, oldest
@@ -771,10 +776,20 @@ blockers() { # repo issue
 # either (looper#87). A line it cannot read at all is `?/unreadable 0`, no
 # issue of any org, so it holds its issue too: never taken for no blocker.
 parse_blockers() { # repo
-  local host ref num slug
+  parse_refs blocked-by "$1"
+}
+# The `Depends-on:` lines of the text on stdin (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 2), read as parse_blockers reads
+# its own: another component's open problem the issue's work notes and goes
+# on from. Informational: nothing holds an issue on them.
+parse_depends() { # repo
+  parse_refs depends-on "$1"
+}
+parse_refs() { # key repo
+  local host ref num slug key="$1"; shift
   case "$LOOPER_FORGE" in github) host=github.com ;; *) host="${LOOPER_FORGE_URL#*://}"; host="${host%/}" ;; esac
-  grep -iE '^[[:space:]]*blocked-by:' \
-    | sed -E 's/^[[:space:]]*[Bb][Ll][Oo][Cc][Kk][Ee][Dd]-[Bb][Yy]:[[:space:]]*//' \
+  grep -iE "^[[:space:]]*$key:" \
+    | sed -E "s/^[[:space:]]*[^:]*:[[:space:]]*//" \
     | while IFS= read -r ref; do
         if [[ "$ref" =~ ^(([A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)+)?)#([0-9]+) ]]; then
           slug="${BASH_REMATCH[1]}"; num="${BASH_REMATCH[4]}"

@@ -733,6 +733,17 @@ J
   done | jq -s '{results: .}' > "\$out"
   exit 1
 fi
+# A dependency another component of the org owns (looper#342): its planted pin.
+mods=(); while read -r m; do mods+=("\$m"); done < <(grep -rls --include=go.mod 'github.com/tacplus-dev/chassis v0.1.0' "\$tree" | LC_ALL=C sort)
+if ((\${#mods[@]})); then
+  for m in "\${mods[@]}"; do cat <<J
+{"source":{"path":"\$m","type":"lockfile"},"packages":[{"package":{"name":"github.com/tacplus-dev/chassis","version":"0.1.0","ecosystem":"Go"},
+ "vulnerabilities":[{"id":"GO-2026-7001","summary":"The chassis' planted flaw","aliases":[],"affected":[{"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"0.1.1"}]}]}]}],
+ "groups":[{"ids":["GO-2026-7001"],"aliases":["GO-2026-7001"],"max_severity":"8.1"}]}]}
+J
+  done | jq -s '{results: .}' > "\$out"
+  exit 1
+fi
 echo '{"results": []}' > "\$out"
 EOF
 cat > "$SB/govulncheck" <<'EOF'
@@ -3043,6 +3054,96 @@ scan BUILD_SHA="${SHA[scanbased]}" BUILD_BASE="$BASE_SHA" -- run 2>"$TMP/err" ||
    '[["main.go:8",true],["main.go:9",true],["main.go:10",false]]' ]] || fail "$(jq -c . "$OUT/security/findings.json")"
 pass
 
+# The security gate's pre-release mode (looper#342; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 7): BUILD_SECURITY_PRE_RELEASE=1,
+# a land's build fails only on what its change adds in its own code, and
+# always on a secret; what is another's (generated code, a base image, a
+# dependency another component owns) or in a file its change did not touch is
+# reported with its owner, never failing. Off, the policy as it was.
+# The stub scanners, whatever is installed: the planted findings, known to them.
+PRE=(PATH="$TMP/bin:$SB:$PATH" BUILD_SECURITY_PRE_RELEASE=1); STUBS=(PATH="$TMP/bin:$SB:$PATH")
+pre_commit() { # name parent [path content]...
+  local name="$1" parent="$2"; shift 2
+  git -C "$work" checkout -q -b "$name" "$parent"
+  while (($#)); do mkdir -p "$(dirname "$work/$1")"; printf '%s\n' "$2" > "$work/$1"; shift 2; done
+  git -C "$work" add -A; git -C "$work" commit -qm "$name"; SHA[$name]="$(git -C "$work" rev-parse HEAD)"
+  git -C "$work" push -q "$SRV/repos/github.com/tacplus-dev/demo.git" "HEAD:refs/heads/$name"
+}
+outside() { jq -r '[.[] | select(.blocking) | "\(.tool) \(.id) \(.outside) \(.owner)"] | unique | join("\n")' "$OUT/security/findings.json"; }
+# A land on a base with the planted pin, its change elsewhere; the base's
+# build published before the advisory was known (no findings).
+pre_commit scanvulnnext "${SHA[scanvuln]}" data.txt changed
+pre_commit scansecretnext "${SHA[scansecret]}" data.txt changed
+pre_commit scanchassis "${SHA[scanclean]}" go.mod 'module example.com/demo
+
+go 1.22
+
+require github.com/tacplus-dev/chassis v0.1.0'
+NAME="security: pre-release off, a land red on an advisory against its base's code fails as before"
+echo '[]' > "$TMP/base-findings.json"
+if scan BUILD_SHA="${SHA[scanvulnnext]}" BUILD_BASE="${SHA[scanvuln]}" "${STUBS[@]}" -- run 2>"$TMP/err"; then fail "passed with the switch off"; fi
+scan_verdict_is "fail: "
+jq -e 'all(.[]; has("owner") and .owner == "demo" and (has("outside") | not))' "$OUT/security/findings.json" >/dev/null || fail "$(outside)"
+! grep -q "^### Not this change's" "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+pass
+
+NAME="security: pre-release, a land red only on a finding in a file its change did not touch passes, reported with its owner"
+scan BUILD_SHA="${SHA[scanvulnnext]}" BUILD_BASE="${SHA[scanvuln]}" "${PRE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+jq -e '[.[] | select(.blocking)] | length >= 2 and all(.outside == "untouched" and .owner == "demo")' "$OUT/security/findings.json" >/dev/null || fail "$(outside)"
+sed -n "/^### Not this change's/,/^\$/p" "$OUT/security/summary.md" > "$TMP/outside.md"
+grep -qF "decisions/release-cycle-2026-12-01.md" "$TMP/outside.md" &&
+  grep -q '^- HIGH osv-scanner GO-2021-0113: golang.org/x/text@0.3.0 (go.mod) (untouched: demo'"'"'s)$' "$TMP/outside.md" || fail "$(cat "$OUT/security/summary.md")"
+pass
+
+NAME="security: pre-release, a land adding a vulnerable pin in its own files fails on it"
+echo '[]' > "$TMP/base-findings.json"
+if scan BUILD_SHA="${SHA[scanvuln]}" BUILD_BASE="$BASE_SHA" "${PRE[@]}" -- run 2>"$TMP/err"; then fail "passed"; fi
+scan_verdict_is "fail: "
+grep -q "security finding(s) the policy fails, not the base's: GO-2021-0113" "$OUT/security/verdict" || fail "$(cat "$OUT/security/verdict")"
+jq -e '[.[] | select(.blocking)] | length >= 2 and all(.outside == null)' "$OUT/security/findings.json" >/dev/null || fail "$(outside)"
+pass
+
+NAME="security: pre-release, a secret fails even in a file its change did not touch"
+if scan BUILD_SHA="${SHA[scansecretnext]}" BUILD_BASE="${SHA[scansecret]}" "${PRE[@]}" -- run 2>"$TMP/err"; then fail "a secret passed"; fi
+scan_verdict_is "fail: "
+blocking | grep -q '^gitleaks [^ ]*aws-access-token[^ ]* deploy/env.txt:1$' || fail "$(blocking)"
+pass
+
+NAME="security: pre-release, a dependency another component owns is reported on its owner, never failing"
+if scan BUILD_SHA="${SHA[scanchassis]}" BUILD_BASE="$BASE_SHA" "${STUBS[@]}" -- run 2>"$TMP/err"; then fail "passed with the switch off"; fi
+scan BUILD_SHA="${SHA[scanchassis]}" BUILD_BASE="$BASE_SHA" "${PRE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+[[ "$(outside)" == "osv-scanner GO-2026-7001 dependency chassis" ]] || fail "$(outside)"
+grep -q '^- HIGH osv-scanner GO-2026-7001: github.com/tacplus-dev/chassis@0.1.0 (go.mod) (dependency: chassis'"'"'s)$' "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+pass
+
+NAME="security: pre-release, a finding in the code the gates generated is tacplus's, never failing"
+mkdir -p "$TMP/out-$((n + 1))/generated/m"; printf '%s\n' "${VULN[1]}" > "$TMP/out-$((n + 1))/generated/m/go.mod"
+if scan BUILD_SHA="${SHA[scanclean]}" BUILD_BASE="$BASE_SHA" "${STUBS[@]}" -- run 2>"$TMP/err"; then fail "passed with the switch off"; fi
+mkdir -p "$TMP/out-$((n + 1))/generated/m"; printf '%s\n' "${VULN[1]}" > "$TMP/out-$((n + 1))/generated/m/go.mod"
+scan BUILD_SHA="${SHA[scanclean]}" BUILD_BASE="$BASE_SHA" "${PRE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+jq -e '[.[] | select(.blocking)] | length >= 1 and all(.outside == "generated" and .owner == "tacplus")' "$OUT/security/findings.json" >/dev/null || fail "$(outside)"
+pass
+
+NAME="security: pre-release, a nightly and a release keep the full policy"
+for kind in nightly release; do
+  e=(BUILD_SCAN_KIND="$kind"); [[ "$kind" == release ]] && e+=(BUILD_TAG=v1.2.3)
+  if scan BUILD_SHA="${SHA[scanvulnnext]}" BUILD_BASE="${SHA[scanvuln]}" "${PRE[@]}" "${e[@]}" PATH="$TMP/bin:$TMP/scanbin-nightly:$SB:$PATH" -- run 2>"$TMP/err"; then fail "$kind passed"; fi
+  scan_verdict_is "fail: "
+  jq -e 'all(.[]; has("outside") | not)' "$OUT/security/findings.json" >/dev/null || fail "$kind: $(outside)"
+done
+rm -f "$TMP/base-findings.json"
+pass
+
+NAME="security: the build pipeline turns the pre-release mode on, in one line, and the plan hands it to the security job"
+[[ "$(civar BUILD_SECURITY_PRE_RELEASE)" == 1 ]] || fail "ci/build.gitlab-ci.yml does not set BUILD_SECURITY_PRE_RELEASE: '$(civar BUILD_SECURITY_PRE_RELEASE)'"
+[[ "$(grep -c 'BUILD_SECURITY_PRE_RELEASE' "$ROOT/ci/build.gitlab-ci.yml")" == 1 ]] || fail "not one line: $(grep -n BUILD_SECURITY_PRE_RELEASE "$ROOT/ci/build.gitlab-ci.yml")"
+build BUILD_SHA="${SHA[pass]}" BUILD_SECURITY_PRE_RELEASE=1 -- plan 2>"$TMP/err" || fail "plan failed"
+sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml" | grep -qxF '    BUILD_SECURITY_PRE_RELEASE: "1"' || fail "$(sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml")"
+build BUILD_SHA="${SHA[pass]}" -- plan 2>"$TMP/err" || fail "plan failed"
+sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml" | grep -qxF '    BUILD_SECURITY_PRE_RELEASE: ""' || fail "$(sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml")"
+pass
+
 # looper#217: a land's base no build published (the manager's HISTORY.md push,
 # the nightly's PROPOSALS.md) compares with its nearest first-parent ancestor
 # that one did, else the last nightly's: never with nothing.
@@ -3513,8 +3614,11 @@ govulncheck GO-2026-6859 stdlib@go1.26.10 (/usr/local/bin/docker, the base image
 # A stripped binary's findings are every vulnerable function of a package it links: counted, and said.
 jq -e '[.[] | select(.id == "GO-2026-6905")] == [{tool: "govulncheck", kind: "sca", id: "GO-2026-6905", aliases: [], severity: "HIGH", fix: false,
   where: "github.com/blakesmith/ar@v0.0.0-20190502131153-809d4375e1fb (/usr/local/bin/sub/plain, read stripped, called: github.com/blakesmith/ar.Next)",
-  title: "the planted GO-2026-6905", excepted: null, test: false, scope: "shipped", blocking: false, new: true, baselined: false, standing: false}]' "$OUT/security/findings.json" >/dev/null ||
+  title: "the planted GO-2026-6905", excepted: null, test: false, scope: "shipped", blocking: false, new: true, baselined: false, standing: false, owner: "looper"}]' "$OUT/security/findings.json" >/dev/null ||
   fail "$(cat "$OUT/security/findings.json")"
+# Whose each one is (looper#342): the base image's binary its repository's, the image's own the repository's.
+[[ "$(jq -r '[.[] | (if (.where | test(", the base image.s: ")) then "base " else "own " end) + .owner] | unique | join(" ")' "$OUT/security/findings.json")" == "base tacplus own looper" ]] ||
+  fail "owners: $(jq -c 'map({where, owner})' "$OUT/security/findings.json")"
 [[ "$(sort "$TMP/image.log")" == "$(printf '%s\n' "$IMG/usr/local/bin/docker" "$IMG/usr/local/bin/gh" "$IMG/usr/local/bin/ours" "$IMG/usr/local/bin/sub/plain")" ]] ||
   fail "govulncheck read: $(cat "$TMP/image.log")"
 s="$OUT/security/summary.md"

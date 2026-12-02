@@ -250,6 +250,13 @@ variables:
   BUILD_RELEASE: "$[[ inputs.release ]]"
   BUILD_CONTEXT: "$[[ inputs.context ]]"
   GIT_STRATEGY: none
+  # The security gate's pre-release mode (looper#342; tacplus-dev/roadmap
+  # decisions/release-cycle-2026-12-01.md, rule 7): until tacplus-dev's first
+  # external release a land's build fails only on a finding its change adds in
+  # its own code, and on any secret; a nightly and a release keep the full
+  # policy. The plan hands it to the security job. The external release turns
+  # it off by one commit: this line removed (looper-scan's default is off).
+  BUILD_SECURITY_PRE_RELEASE: "1"
   # A release's publish (looper#73): the build image it runs in, with rootless
   # BuildKit (tacplus-image-build, tacplus-dev/tacplus#315), by digest: the
   # first published from main with it (tacplus's Images run 46617104304,
