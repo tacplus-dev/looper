@@ -837,6 +837,30 @@ sleep 1.5
 touch "$FIX/release-3"; wait "$b4" || fail "issue 2's newer build exited $?"; wait "$b3" || fail "build 3 exited $?"
 # With no parent to read them, each ended build's line stays (ended-PID).
 [[ -z "$(ls "$FIX/cache/vm/slots" | grep -v '^slot-\|^ended-')" ]] || fail "markers left: $(ls "$FIX/cache/vm/slots")"
+# A check's builds queue by when they were queued (--queued, the time of its
+# main's oldest unchecked merge: looper#348), the oldest first, whatever asked
+# first, and each says in its log how many repositories are ahead of it, again
+# whenever that changes: what the check posts, and the merger's held line names.
+rm -f "$FIX"/release-* "$FIX"/ran-* "$FIX"/red-*
+qb() { # n repo queued
+  env FIX="$FIX" PATH="$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" "${SLOTS[@]}" "$ROOT/looper-vm" build --repo "$2" --queued "$3" \
+    --dir "$FIX/clone" --sha "${sha[$1]}" --log "$FIX/q$1.log"
+}
+now=$(date +%s)
+qb 1 alpha "$now" & b1=$!
+until_true "alpha's build runs alone" test -e "$FIX/ran-1"
+qb 2 beta $(( now - 100 )) & b2=$!
+until_true "beta's build waits" grep -qs "^in the queue: 1 repository ahead of it (alpha)" "$FIX/q2.log"
+qb 3 gamma $(( now - 500 )) & b3=$!
+until_true "gamma's build waits" grep -qs "^in the queue: 1 repository ahead of it (alpha)" "$FIX/q3.log"
+until_true "beta's says gamma went ahead of it" grep -qs "^in the queue: 2 repositories ahead of it (alpha, gamma)" "$FIX/q2.log"
+touch "$FIX/release-1"; wait "$b1" || fail "alpha's build exited $?"
+until_true "gamma's, queued first, has the slot" grep -qs "^took build slot 1 of 1 after" "$FIX/q3.log"
+! grep -qs "^took build slot" "$FIX/q2.log" || fail "beta's build ran ahead of gamma's: $(cat "$FIX/q2.log")"
+until_true "beta's says one is ahead of it" grep -qs "^in the queue: 1 repository ahead of it (gamma)" "$FIX/q2.log"
+touch "$FIX/release-3" "$FIX/release-2"; wait "$b3" || fail "gamma's build exited $?"; wait "$b2" || fail "beta's build exited $?"
+rc=0; env FIX="$FIX" LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" build --repo alpha --queued soon --dir "$FIX/clone" --sha "${sha[1]}" --log "$FIX/qx.log" 2>/dev/null || rc=$?
+(( rc == 2 )) || fail "--queued soon: exited $rc"
 # A limit that is not a number stops the parent at once.
 vm LOOPER_VM_BUILDS=x
 rc=0; wait "$VM" || rc=$?; VM=""
@@ -916,7 +940,7 @@ pass
 # ended idle the machine's ends, exit 0: it sizes itself to 0 (cloud#111).
 cat > "$TMP/bin/looper-check" <<'EOF'
 #!/usr/bin/env bash
-echo "check $* vm=${LOOPER_VM:+set} dir=$LOOPER_CHECK_DIR build=$LOOPER_CHECK_BUILD gh=${GH_CONFIG_DIR:-none}" >> "$FIX/calls"
+echo "check $* vm=${LOOPER_VM:+set} dir=$LOOPER_CHECK_DIR build=$LOOPER_CHECK_BUILD gh=${GH_CONFIG_DIR:-none} builds=${LOOPER_VM_BUILDS:-}" >> "$FIX/calls"
 [[ "$3" == --until-idle ]] || { echo "stub looper-check: not --until-idle: $*" >&2; exit 3; }
 [[ ! -e "$FIX/check-idle" ]] || exit 0
 [[ ! -e "$FIX/check-exit-$2" ]] || { rm -f "$FIX/check-exit-$2"; exit 0; }
@@ -938,6 +962,12 @@ grep -q '^check --repo tacplus ' "$FIX/calls" && fail "tacplus, on its own machi
 has "$(cat "$FIX/calls")" "gh repo list tacplus-dev --no-archived"
 has "$(cat "$FIX/calls")" "token check $FIX/cache/vm/gh"
 has "$(cat "$FIX/calls")" "check --repo looper --until-idle vm=set dir=$FIX/cache/check build=$ROOT/looper-vm build gh=$FIX/cache/vm/gh"
+# Its builds are the machine's whole load (looper#348: one slot of a quarter of
+# its CPUs held the org's checks one behind the other at a third of its CPU):
+# three quarters of its CPUs at once, at least 2, unless LOOPER_VM_BUILDS says.
+want=$(( $(nproc) * 3 / 4 )); (( want >= 2 )) || want=2
+has "$(cat "$FIX/calls")" "check --repo looper --until-idle vm=set dir=$FIX/cache/check build=$ROOT/looper-vm build gh=$FIX/cache/vm/gh builds=$want"
+has "$(cat "$FIX/vm.out")" "cache $FIX/cache, $want local build(s) at once"
 has "$(cat "$FIX/vm.out")" "cloud: its check ended (exit 0): started again in 1s"
 grep -q "nothing to check" "$FIX/vm.out" && fail "the machine ended while looper's check ran"
 (( $(grep -c '^check --repo looper ' "$FIX/calls") == 1 )) || fail "looper's check started twice"

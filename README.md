@@ -2330,6 +2330,21 @@ machine at all is cloud's (its instance groups' update policy).
   again if its newest state is another. And while a head's builds all wait for one of the machine's build slots, main
   is looked at every `LOOPER_CHECK_POLL` seconds: moved on, they are stopped and the newer head is checked instead, not
   the old one first; a build under way goes on. The check's lag per repository is in the nightly recap.
+- **Several repositories at once, the longest wait first, each head on the set its diff calls for** (looper#348: on
+  2026-12-01 the org's machine, one slot, held merge requests 2 to 4 hours behind fifteen repositories' moved mains at
+  a third of its CPU). A check machine's `LOOPER_VM_BUILDS` defaults to three quarters of its CPUs, at least 2 (3 on
+  check-tacplus-dev's 4), each builds line logging the load to size it from; a repository's check stays one child,
+  so never two heads of one repository at once. Each check's builds queue for the slots by the time of its main's
+  oldest unchecked merge (`looper-vm build --queued`), not by when they asked, so the longest wait goes first, and a
+  head cut off by a replaced machine (still `pending`, looper#331) is checked again first on the new one: its build
+  starts over (a running build cannot outlive its machine), its place in the queue does not. A head whose changes
+  since `main-green` map to a lighter gate set than full is checked on that set alone, chosen as a merge request's
+  build is (`repo-looper --gate-set main-green HEAD`, by `main-green`'s `gates.yaml`; `LOOPER_CHECK_GATE_SET`): a
+  ROADMAP.md or STATE.md line builds `docs`, its green `open: green <sha7> on docs (...)`; a change no set names, or to
+  `gates.yaml`, is full, and so is every head while the check is closed or `LOOPER_CHECK_GROUPS` is set. While its
+  builds wait, the check's pending state says how many repositories are ahead of it (`checking <sha7>: waiting for a
+  build slot behind N repositories`, then `: building`), and the gate's held line names it: `the check is N
+  repositories behind`, so the hub tells behind from down.
 - **The check's state**: `main-green`, and `looper/rolling-check` (`LOOPER_ROLLING_CONTEXT`) on main's heads, the
   newest on main's first-parent line the state: success open, pending checking (open), failure closed; its description
   what it is (`open: green <sha7>`, `checking <sha7>`, `bisecting ...`, `reverting <sha7>: allow looper/revert-<sha7>`,
@@ -2355,8 +2370,8 @@ looper-check needed --repo NAME   # the orchestrator's: exit 0 main's head needs
 looper-check --repo NAME [--until-idle]   # the check, back to back, until SIGTERM (or main unmoved)
 looper-check once --repo NAME  # one pass: exit 0 green, unmoved or unpinned, 1 red (handled), 2 no verdict or GitHub unreadable
 looper-check gate --repo NAME --sha SHA [--branch BRANCH] [--dir CLONE]   # the merger's, before each clean merge: exit 0 open, 1 closed (down, red but for its branch, the bound, a reverted change)
-tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again); down and lost (needed's line: main's wait, down past one gate's age with none started, a pending check lost past LOOPER_CHECK_LOST, the gate's held line down, not slow); cut off (SIGTERM under way: the loss posted, still pending, checked again; a red state kept)
-tests/looper-vm.test.sh        # check-machine: a looper-check per repository of the org less --except's, as the check's app, one that ends started again while another checks, SIGTERM; check-idle: every check idle, exit 0
+tests/looper-check.test.sh     # green (and main unmoved builds nothing); its records lost (main at main-green builds nothing, its green posted again over a checking); a head superseded while its build waits for a slot (stopped, the newer head checked); unpinned (not needed); a flake; one culprit (a merge commit: bisected, reverted, proposed, its issue ready again; the next head red before it is built; the revert merged, green, open; its branch refused until it reverts the revert); no single culprit and a revert that conflicts (one fix main issue, red but for its branch); a red no change caused; no verdict; the gate's bound (no main-green, off main's first-parent line, no state by the check's login, 3 unchecked open and 4 closed, one gate's age, checking open, red closed but for its allowed branch); idle (needed before a verdict and not after, --until-idle ending once main is unmoved, a refused verdict posted again); down and lost (needed's line: main's wait, down past one gate's age with none started, a pending check lost past LOOPER_CHECK_LOST, the gate's held line down, not slow); cut off (SIGTERM under way: the loss posted, still pending, checked again; a red state kept); scaled (docs-only merges checked on docs, a code change on full, LOOPER_CHECK_GROUPS as given, queued by the oldest unchecked merge); queue (its place in the queue posted while its build waits, then building, the gate's held line naming it)
+tests/looper-vm.test.sh        # check-machine: a looper-check per repository of the org less --except's, as the check's app, one that ends started again while another checks, SIGTERM; check-idle: every check idle, exit 0; its LOOPER_VM_BUILDS three quarters of its CPUs (looper#348); build-slots: builds queued by --queued, the oldest first, each saying how many repositories are ahead of it
 ```
 
 ## Running it

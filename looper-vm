@@ -15,11 +15,12 @@
 #                             the same parent for an org's shared VM (decision point 12): every
 #                             ORG repository with an open approved issue, less those named (each
 #                             on a VM of its own), its children across all of them
-#   looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] --log FILE
+#   looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] [--queued EPOCH] --log FILE
 #                             a local build: the gates of SHA (gates.yaml's SET, else its full,
 #                             else `just gates`) in the build image the commit pins (build.lock,
 #                             tacplus.lock), a child container through the VM's container socket,
-#                             once one of the VM's LOOPER_VM_BUILDS slots is free (the wait said);
+#                             once one of the VM's LOOPER_VM_BUILDS slots is free (the wait said;
+#                             --queued, a check's: its place in the queue from that time);
 #                             the full log in FILE; exit 0 on a pass, 1 on a failure
 #   looper-vm check --repo NAME | --org ORG [--except NAME,...]
 #                             a rolling check machine's (looper#249; tacplus-dev/cloud#111's
@@ -27,7 +28,8 @@
 #                             each repository (--org: the org's unarchived ones, less
 #                             --except's), each a child started again LOOPER_VM_CHECK_RESTART
 #                             seconds (default 60) after it ends while another still checks,
-#                             its builds this machine's local builds; as the check's app
+#                             its builds this machine's local builds (LOOPER_VM_BUILDS default
+#                             three quarters of its CPUs, at least 2: looper#348); as the check's app
 #                             (looper-token start check); once every check ended idle, exit 0
 #                             (the machine sizes itself to 0); SIGTERM as the parent's
 #   looper-vm merger --org ORG [--except NAME,...] | --repo NAME...
@@ -545,6 +547,14 @@ check_parent() {
   local -A IDLE_R=()   # REPO -> its last check ended idle
   [[ "$restart" =~ ^[0-9]+$ ]] || die "LOOPER_VM_CHECK_RESTART '$restart' is not a number of seconds"
   [[ "$STOP_GRACE" =~ ^[0-9]+$ ]] && (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is not 5 seconds or more"
+  # Its checks' builds are its whole load (looper#348: one slot, a quarter of a
+  # t2a-standard-4, held the org's checks one behind the other at a third of
+  # its CPU): three quarters of its CPUs at once, at least 2, unless
+  # LOOPER_VM_BUILDS says; each builds line logs the load, to size it from.
+  if [[ -z "${LOOPER_VM_BUILDS:-}" ]]; then
+    LOOPER_VM_BUILDS=$(( $(nproc 2>/dev/null || echo 4) * 3 / 4 )); (( LOOPER_VM_BUILDS >= 2 )) || LOOPER_VM_BUILDS=2
+    export LOOPER_VM_BUILDS
+  fi
   SLOTS="$(build_slots)" || exit 2
   trap stop TERM INT
   cache_ready
@@ -674,12 +684,16 @@ merger_machine() {
 # quarter of its CPUs, at least 1): several full gate runs sharing 8 CPUs all
 # crawl. Each running build holds the lock of one slot (slots/slot-N) for its
 # life, its lock going with it however it ends; one that finds none free
-# waits, first come first served, one waiting build an issue (a newer request
+# waits, first come first served (a check's build from when its main's oldest
+# unchecked merge was made, --queued: the longest wait first, looper#348, each
+# saying how many repositories are ahead of it), one waiting build an issue (a newer request
 # of the issue takes the older one's place). Each says what it is in a marker the parent
 # reads (slots/wait-PID while it waits, slots/run-PID while it runs: when it
 # started waiting, then how long it waited, and REPO#N SHA7), and once it ended
 # slots/ended-PID (when it started waiting, how long it waited, how long it
 # ran or -, its exit, REPO#N SHA7) until the parent has logged it (looper#280).
+
+repositories() { if (( $1 == 1 )); then echo "1 repository"; else echo "$1 repositories"; fi; } # n
 
 # The VM's limit: LOOPER_VM_BUILDS, or its CPUs' quarter.
 build_slots() {
@@ -704,10 +718,13 @@ slot_markers() { # kind
 # waited for: the wait said in its log when it starts, every minute, and when
 # it ends, with how long.
 SLOT_T0="" SLOT_AT="" SLOT_WHAT=""
-take_slot() { # what (REPO#N SHA7)
-  local d="$CACHE/vm/slots" n i t0 q0 said="" now first p t what
+take_slot() { # what (REPO#N SHA7) [queued]
+  local d="$CACHE/vm/slots" n i t0 q0 said="" now first p t what queue me ahead="" k
   n="$(build_slots)"; mkdir -p "$d"
   t0=$(date +%s); q0="$t0"; SLOT_T0="$t0" SLOT_WHAT="$1"
+  # A check's build queues from its main's oldest unchecked merge (looper#348).
+  [[ -z "${2:-}" ]] || (( $2 >= q0 )) || q0="$2"
+  me="${1%% *}"; me="${me%%#*}"
   # An ended build's line no parent read (a build with no parent) goes after a day.
   find "$d" -maxdepth 1 -name 'ended-*' -mmin +1440 -delete 2>/dev/null || true
   # One waiting build an issue: a run that asks again (a newer commit, or the
@@ -725,7 +742,8 @@ take_slot() { # what (REPO#N SHA7)
   fi
   echo "$q0 $1" > "$d/.new-$$" && mv -f "$d/.new-$$" "$d/wait-$$"
   while :; do
-    first="$(slot_markers wait | sort -k2,2n -k1,1n | head -n 1 | cut -d' ' -f1)"
+    queue="$(slot_markers wait | sort -k2,2n -k1,1n)"
+    first="$(head -n 1 <<<"$queue" | cut -d' ' -f1)"
     if [[ "$first" == "$$" ]]; then
       for (( i = 1; i <= n; i++ )); do
         exec {SLOT_FD}>>"$d/slot-$i"
@@ -739,6 +757,14 @@ take_slot() { # what (REPO#N SHA7)
     elif (( now - said >= 60 )); then
       echo "still waiting for a build slot: $(( now - t0 ))s so far"; said="$now"
     fi
+    # The other repositories ahead of it, running or queued before it
+    # (looper#348), said again whenever they change: what a check posts.
+    k="$({ slot_markers run | cut -d' ' -f4; sed -n "/^$$ /q;p" <<<"$queue" | cut -d' ' -f3; } |
+          sed 's/#.*//' | awk -v me="$me" 'NF && $0 != me && !seen[$0]++')"
+    if [[ -n "$k" && "$k" != "$ahead" ]]; then
+      echo "in the queue: $(repositories "$(grep -c . <<<"$k")") ahead of it ($(paste -sd, - <<<"$k" | sed 's/,/, /g'))"
+    fi
+    ahead="$k"
     sleep 1
   done
   now=$(date +%s); SLOT_AT="$now"
@@ -788,6 +814,13 @@ build_ended() { # waited ran|- verdict what
   else log "${4% *}: its local build of ${4##* } ended: $3, after ${2}s running (${1}s waiting)"; fi
 }
 
+# The machine's load, to size its slots from (looper#348): "; load L of N
+# CPUs", L the last minute's average; nothing when it cannot be read.
+load_said() {
+  local l; l="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null)" || return 0
+  if [[ "$l" =~ ^[0-9.]+$ ]]; then echo "; load $l of $(nproc 2>/dev/null || echo "?") CPUs"; fi
+}
+
 # The parent's word on the VM's builds, each pass: each build that ended,
 # took its slot or started waiting since the last pass, how many run and wait
 # and the longest wait; the day's line once the day (UTC) turns.
@@ -825,7 +858,7 @@ builds_said() {
     [[ -n "${WAITING[$p]:-}" ]] || log "${what% *}: its local build of ${what##* } waits for a build slot ($(grep -c . <<<"$runs" || true) of $SLOTS run)"
   done <<<"$waits"
   WAITING=(); for p in "${!seen[@]}"; do WAITING[$p]=1; done
-  log "builds: $(grep -c . <<<"$runs" || true) running, $nw waiting$( (( nw == 0 )) || echo " (the longest for ${longest}s)"), of $SLOTS slots"
+  log "builds: $(grep -c . <<<"$runs" || true) running, $nw waiting$( (( nw == 0 )) || echo " (the longest for ${longest}s)"), of $SLOTS slots$(load_said)"
 }
 
 # --- a local build ------------------------------------------------------------
@@ -1005,11 +1038,12 @@ pull() { # image what
 }
 
 build() {
-  local dir="" sha="" gates="" base="" logf="" issue=""
+  local dir="" sha="" gates="" base="" logf="" issue="" queued=""
   while (( $# )); do
     case "$1" in
       --repo) REPO="$2"; shift 2 ;; --issue) issue="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; --sha) sha="$2"; shift 2 ;;
       --gates) gates="$2"; shift 2 ;; --base) base="$2"; shift 2 ;; --log) logf="$2"; shift 2 ;;
+      --queued) queued="$2"; shift 2 ;;
       *) die "build: unknown argument $1" ;;
     esac
   done
@@ -1017,6 +1051,7 @@ build() {
     die "build needs --repo NAME --dir CHECKOUT --sha SHA --log FILE"
   [[ "$gates" =~ ^([A-Za-z0-9_-]+(\+[A-Za-z0-9_-]+)*)?$ ]] || die "build: '$gates' is not a gate set"
   [[ "$issue" =~ ^([0-9]+)?$ ]] || die "build: --issue '$issue' is not an issue's number"
+  [[ "$queued" =~ ^([0-9]+)?$ ]] || die "build: --queued '$queued' is not a time (seconds since the epoch)"
   [[ "$DIND_WAIT" =~ ^[0-9]+$ ]] || die "LOOPER_VM_DIND_WAIT '$DIND_WAIT' is not a number of seconds"
   build_slots >/dev/null
   : > "$logf"
@@ -1038,7 +1073,7 @@ build() {
   cp "$LOOPER_BUILD" "$b/looper-build"; mkdir -p "$b/out"
   id="looper-vm-$REPO-${sha:0:12}-$$"
   echo "local build of $REPO ${sha:0:7}, the gates ${gates:-full}${base:+ on base ${base:0:7}}, in $image (container $id)"
-  take_slot "$REPO${issue:+#$issue} ${sha:0:7}"
+  take_slot "$REPO${issue:+#$issue} ${sha:0:7}" "$queued"
   # The slot's lock is this script's alone: what a build leaves running does not hold it.
   [[ -z "$MIRROR" ]] || mirror_login
   pull "$image" "its build image"; run="$PULLED"

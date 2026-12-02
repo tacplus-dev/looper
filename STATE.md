@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by looper (#307).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -395,7 +395,13 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   of the check, #331), and for a reverted change until it reverts the revert; `needed`'s line says how long main has
   waited, the check down when none started in one gate's age, lost when pending over `LOOPER_CHECK_LOST` (two gates'
   age), and a check cut off by SIGTERM (its machine stopped or replaced by a re-pin) posts the loss on the head, still
-  pending, so the next start checks it again (#331). tacplus's check has not run since 2026-11-29 (check-tacplus not
+  pending, so the next start checks it again (#331); several repositories at once (#348: a check machine's
+  `LOOPER_VM_BUILDS` three quarters of its CPUs, at least 2, its builds line logging the load; never two heads of one
+  repository), each check's builds queued by its main's oldest unchecked merge (`looper-vm build --queued`), so a head
+  cut off by a replaced machine goes first again, a head whose diff since main-green maps to a lighter set (docs) checked
+  on it alone (`repo-looper --gate-set`; full while closed or with `LOOPER_CHECK_GROUPS`), the pending state naming
+  the repositories ahead of it and the gate's held line "the check is N repositories behind" (#348's measure over a
+  day not yet taken; no `gates.yaml` can say "build none": PROPOSALS.md). tacplus's check has not run since 2026-11-29 (check-tacplus not
   started while needed) and each re-pin replaces a running check machine: tacplus-dev/cloud#143
 - **Released / deployed:** `main` runs as the GitLab pipeline gitlab.com/tacplus-dev/looper, its kicker and plan as
   pods of the in-cluster `kick` runner (59685138, `arm64, kick`, tacplus-dev/cluster#39, #222: never behind the
