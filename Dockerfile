@@ -26,7 +26,7 @@
 # (looper#234, #258: a release builds no floating tag), a literal the nightly
 # relock reads and moves to the line's newest build. The line is written here
 # alone: the image's (LOOPER_TACPLUS_LINE) is its base's own TACPLUS_LINE.
-ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261201-b0bbae9@sha256:43dbe999db8090cfbb0eed5a0a5cf5970f6d75c6662fc4647111b10a5e08ada8
+ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261202-7b5a97d@sha256:94122edc10408bb0805862dad60b83c5a0be4255c35389d42c23618a37090118
 ARG CLAUDE_CODE_VERSION=2.1.308
 
 FROM ${BUILD_IMAGE}
@@ -45,10 +45,10 @@ RUN test -n "${TACPLUS_LINE:-}" || { echo "$BUILD_IMAGE names no TACPLUS_LINE: n
 RUN command -v jq >/dev/null || { apt-get update && apt-get install -y --no-install-recommends jq && rm -rf /var/lib/apt/lists/*; }
 # openssl: the nonce of each prompt (repo-looper, looper#40).
 RUN command -v openssl >/dev/null || { apt-get update && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*; }
-# npm, replaced by a fixed release (looper#186): build:2.7 ships npm 11.21.1, whose
+# npm, replaced by a fixed release (looper#186): build:2.8 ships npm 11.21.1, whose
 # bundled ip-address 10.7.2 has GHSA-rxp7-6hxx-x8q5 (fixed in 10.7.4); 11.21.3
 # bundles 10.7.5. Replaced before the claude CLI's install, which it runs; the
-# build checks the bundled ip-address is 10.7.4 or later. Drop it when build:2.7
+# build checks the bundled ip-address is 10.7.4 or later. Drop it when build:2.8
 # itself carries npm 11.21.3 or later.
 ARG NPM_VERSION=11.21.3
 RUN npm install -g "npm@${NPM_VERSION}" && npm cache clean --force && \
@@ -78,7 +78,7 @@ RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
       -ldflags "-w -X main.version=v$GLAB_VERSION" "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
     go clean -cache -modcache; glab --version | grep -q "^glab $GLAB_VERSION "; \
     go version /usr/local/bin/glab | grep -qx "/usr/local/bin/glab: $GO_TOOLCHAIN"
-# gh, replaced (looper#199): build:2.7's gh (2.103.2) has
+# gh, replaced (looper#199): build:2.8's gh (2.103.2) has
 # go.opentelemetry.io/otel/trace v1.44.0 (GO-2026-6974) and
 # github.com/gorilla/websocket v1.5.3 (GO-2026-6278, fixed in an untagged
 # commit). 2.105.0 requires otel v1.47.0 but still websocket v1.5.3: built here
@@ -86,7 +86,7 @@ RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
 # test (only gh codespace uses it), after the record above, so the scan says it
 # is this image's. Its version as the release sets it (.goreleaser.yml), its
 # symbol table kept as Trivy's. Drop the override when a gh release requires
-# the fixed websocket, and the step when build:2.7 itself carries a fixed gh
+# the fixed websocket, and the step when build:2.8 itself carries a fixed gh
 # (tacplus-dev/tacplus#969).
 ARG GH_VERSION=2.105.0 GH_WEBSOCKET_VERSION=1.5.4-0.20240701034025-d67f41855da4
 RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
@@ -102,14 +102,14 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
         { echo "gh: go.opentelemetry.io/$m ${v:-missing}, not v1.47.0 or later" >&2; exit 1; }; done; \
     gh help api >/dev/null; \
     go clean -cache -modcache; rm -rf "$d"
-# buildkitd and buildctl, replaced as gh is (looper#270): build:2.7's (BuildKit
+# buildkitd and buildctl, replaced as gh is (looper#270): build:2.8's (BuildKit
 # 0.34.2, tacplus-dev/tacplus#315) have go.opentelemetry.io/otel v1.46.0 and
 # otel/sdk v1.46.0, and call their GO-2026-6975 (baggage.Parse) and
 # GO-2026-6974 (attrnorm.Truncate), fixed in v1.47.0. Built here from BuildKit's
 # module at the base's version, its source by its module checksum, in its own
 # go.mod (its excludes kept) with BUILDKIT_OTEL_VERSION and the base's go-archive
 # and x/net, the base's tags and version stamp (its tag's commit), after the
-# record above, so the scan says they are this image's. Drop it when build:2.7
+# record above, so the scan says they are this image's. Drop it when build:2.8
 # itself carries otel v1.47.0 or later in both (tacplus-dev/tacplus#1109).
 ARG BUILDKIT_VERSION=0.34.2 BUILDKIT_COMMIT=8c579433824224dc64a158cf8734495b6e2b186a BUILDKIT_OTEL_VERSION=1.47.0 \
     BUILDKIT_GO_ARCHIVE_VERSION=0.3.3 BUILDKIT_X_NET_VERSION=0.62.0
