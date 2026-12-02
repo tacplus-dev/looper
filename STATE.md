@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#365).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -31,6 +31,20 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
   approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
+- **The rolling check stays up** (#365, 2026-12-02): tacplus's check ran again from 2026-12-01 17:03Z
+  (tacplus-dev/cloud#143: the kick says what came of a start, asks `needed` of a running machine, re-pins refresh
+  instead of replacing), but on 2026-12-02 three merges from 08:33Z got no state while check-tacplus-ggds was stopped
+  (TERMINATED at the 13:01Z audit; the kick's lines unread): `needed`'s line now ends `none started` while no merge
+  since main-green has a state of the check (a machine that runs and checks nothing), `needed --alarm` files one issue
+  in looper when the check is down or lost (a comment as main's head moves on, closed once checked; not `approved`),
+  and `looper-vm kick-lines` prints the kick's lines and a check machine's own from Cloud Logging (the diagnose job's
+  KICK section; the manual `looper-vm-diagnose-kick`). The org's check from #348 ran three builds at once on its 4
+  CPUs, each 70 to 108 minutes: a check machine now builds half its CPUs at once (2 there), a repository with a green
+  merge request waiting goes first in its queue (`looper-vm build --first`), and a `checking` left on a head main
+  moved on from is ended `superseded` as the newer head is checked (the gate reads it as none; `needed` counts one
+  lost as none started). Tested with stub gh and gcloud; not live until `ci/` and the machines pin an image with it,
+  the hub adds the section to its `looper-vm-diagnose` (PROPOSALS.md), and tacplus-dev/cloud#153 passes `--alarm`
+  (its kick's restart of a running machine that checks nothing is on cloud's main, ff7ee3d)
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
   the Mac (#24); it starts the pipeline for a ready issue with no report job, that issue read itself first (the search lags: #175, one request more a start; the plan reads each it plans so too), or a
