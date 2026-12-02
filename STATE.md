@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#353).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -416,7 +416,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   or rebased onto main, is open: #350); `needed`'s line says how long main has
   waited, the check down when none started in one gate's age, lost when pending over `LOOPER_CHECK_LOST` (two gates'
   age), and a check cut off by SIGTERM (its machine stopped or replaced by a re-pin) posts the loss on the head, still
-  pending, so the next start checks it again (#331); several repositories at once (#348: a check machine's
+  pending, so the next start checks it again (#331); a red build whose log says `No space left on device` (docker's
+  and git's words too) or is empty is no verdict, the machine's (nothing red, filed or reverted, main-green kept;
+  `--until-idle` exits 3), and a parent sweeps what builds killed outright left (a `builds/` directory over 10 minutes
+  old whose `.lock` none holds, and its containers) at its start and a check machine before each check, pruning unused
+  images and, idle, the dependency caches at `LOOPER_VM_DISK_MAX` (80%), the disk logged at each build's and pass's
+  start and end (#353, tacplus#1169: live once the check machines run an image of it); several repositories at once (#348: a check machine's
   `LOOPER_VM_BUILDS` three quarters of its CPUs, at least 2, its builds line logging the load; never two heads of one
   repository), each check's builds queued by its main's oldest unchecked merge (`looper-vm build --queued`), so a head
   cut off by a replaced machine goes first again, a head whose diff since main-green maps to a lighter set (docs) checked
