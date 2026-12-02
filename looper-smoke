@@ -2,17 +2,25 @@
 # Copyright (c) 2026 Jody Scott
 # SPDX-License-Identifier: Apache-2.0
 #
-# looper-smoke: the image has what a looper needs, and no tacplus binary of its own;
-# and its tacplus generates Go (looper#27): a Go repository at the image's tacplus
-# line, generated through the wrapper, as a looper's gates run it. That needs the
-# host's docker socket and LOOPER_WORK mounted at the same path (the wrapper runs
-# the build image as a sibling container), and the network (the release).
+# looper-smoke: the image has what a looper needs, and its tacplus is its base
+# build image's own launcher (looper#15): the looper adds no tacplus of its own
+# (its wrapper, which ran a release in a sibling container, is gone), so a model
+# runs the release its repository pins, natively, to learn its commands; a
+# build's run, never its, is the verdict. The base image's own smoke
+# (tacplus-smoke) generates every language with it.
+# LOOPER_BASE_BINARIES: the base image's binaries by sha256 (the Dockerfile's
+# /usr/local/share/looper/base-image.sha256).
 set -euo pipefail
-for t in claude gh git jq curl just docker gcloud openssl repo-looper looper-dispatch looper-build looper-scan looper-trace looper-recap tacplus looper-pkill runner-image \
+base="${LOOPER_BASE_BINARIES:-/usr/local/share/looper/base-image.sha256}"
+t="$(command -v tacplus)" || { echo "missing: tacplus (the base build image's launcher)" >&2; exit 1; }
+want="$(awk '$2 ~ /\/bin\/tacplus$/ { print $1; exit }' "$base" 2>/dev/null)"
+[[ -n "$want" ]] || { echo "$base names no tacplus: the base is no tacplus build image" >&2; exit 1; }
+[[ "$(sha256sum "$t" | cut -d' ' -f1)" == "$want" ]] ||
+  { echo "tacplus ($t) is not the base build image's own launcher: the looper image adds no tacplus (looper#15)" >&2; exit 1; }
+for t in claude gh git jq curl just docker gcloud openssl repo-looper looper-dispatch looper-build looper-scan looper-trace looper-recap looper-pkill runner-image \
          osv-scanner govulncheck cargo-deny trivy syft gitleaks gosec spotbugs semgrep bandit cargo-clippy; do
   command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 1; }
 done
-head -c 2 "$(command -v tacplus)" | grep -q '#!' || { echo "tacplus must be the wrapper script, not a binary" >&2; exit 1; }
 [[ -f "$LOOPER_LIB" ]] || { echo "missing: $LOOPER_LIB" >&2; exit 1; }
 claude --version
 gh --version | head -1
@@ -27,16 +35,4 @@ looper-recap --help >/dev/null
 runner-image --help >/dev/null
 [[ -f "$(dirname "$LOOPER_LIB")/runner/startup.sh" && -f "$(dirname "$LOOPER_LIB")/runner/bake.sh" ]] || { echo "missing: runner/ next to $LOOPER_LIB" >&2; exit 1; }
 docker buildx version >/dev/null
-
-line="${LOOPER_TACPLUS_LINE:?the image sets LOOPER_TACPLUS_LINE}"
-docker info >/dev/null 2>&1 || { echo "no docker daemon: run with the host's docker socket and LOOPER_WORK mounted at its own path" >&2; exit 1; }
-mkdir -p "${LOOPER_WORK:-/work}"
-w="$(mktemp -d "${LOOPER_WORK:-/work}/looper-smoke.XXXXXX")"
-trap 'rm -rf "$w"' EXIT
-mkdir -p "$w/proto/smoke"
-printf 'language: go\ntacplus: "%s"\npkg: dev.tacplus.smoke\noutput-dir: model\nsrc: proto\n' "$line" > "$w/tacplus.yaml"
-printf 'tools:\n    go: "1.23"\nlang:\n    go:\n        dependencies:\n            google.golang.org/protobuf: v1.36.11\n' > "$w/proto/dependencies.yaml"
-printf 'syntax = "proto3";\n\npackage ping;\n\nmessage Ping {\n  string text = 1;\n}\n' > "$w/proto/smoke/smoke.proto"
-(cd "$w" && tacplus build --tag latest) > "$w/generate.log" 2>&1 || { tail -20 "$w/generate.log" >&2; echo "tacplus $line: Go generation failed" >&2; exit 1; }
-grep -q '^type Ping struct' "$w/model/types/smoke/ping/smoke.pb.go" || { echo "tacplus $line: no Go for message Ping" >&2; exit 1; }
-echo "looper-smoke: ok (Go generated with tacplus $line)"
+echo "looper-smoke: ok (tacplus is the base build image's, line ${LOOPER_TACPLUS_LINE:-?})"
