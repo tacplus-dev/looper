@@ -423,7 +423,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   on it alone (`repo-looper --gate-set`; full while closed or with `LOOPER_CHECK_GROUPS`), the pending state naming
   the repositories ahead of it and the gate's held line "the check is N repositories behind" (#348's measure over a
   day not yet taken; no `gates.yaml` can say "build none": PROPOSALS.md). tacplus's check has not run since 2026-11-29 (check-tacplus not
-  started while needed) and each re-pin replaces a running check machine: tacplus-dev/cloud#143
+  started while needed) and each re-pin replaces a running check machine: tacplus-dev/cloud#143;
+  the hub's entrypoint on the project machine (`looper-vm hub --org ORG`, #376, cloud#157's `looper-hub.service`):
+  Claude Code's Remote Control, its home and Jody's sign-in in `LOOPER_CACHE/hub` on the persistent disk, never the
+  model's token, started again after it exits; signed out, its log gives the sign-in URL and it takes the code from
+  the secret `hub-sign-in` (README, The hub). Tested against a stub claude and gcloud; not live until cloud#157 makes
+  that secret readable by the machine and pins an image with it
 - **Released / deployed:** `main` runs as the GitLab pipeline gitlab.com/tacplus-dev/looper, its kicker and plan as
   pods of the in-cluster `kick` runner (59685138, `arm64, kick`, tacplus-dev/cluster#39, #222: never behind the
   reports and managers they start), the pinned repositories' reports and the hub's probes as pods of

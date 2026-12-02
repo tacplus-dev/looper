@@ -45,6 +45,31 @@
 #                             Every line it writes, its passes' too, is "[time] merger: ...":
 #                             each pass the repositories it takes (or none), and any exit
 #                             but SIGTERM's with its reason (looper#295)
+#   looper-vm hub --org ORG   the hub (looper#376; tacplus-dev/roadmap
+#                             decisions/project-looper-2026-12-02.md, point 6; tacplus-dev/cloud#157's
+#                             looper-hub.service, on the project machine): Claude Code's Remote
+#                             Control (`claude remote-control --name "ORG hub"`), unattended, in
+#                             LOOPER_CACHE/hub/work, its home LOOPER_CACHE/hub/home and its sign-in
+#                             there, on the machine's persistent disk: Jody signs in once, and a
+#                             restart or a new VM keeps it. Never the model's token (the
+#                             reports'): the sign-in is Jody's claude.ai account's, which Remote
+#                             Control needs. Signed out, it starts `claude auth login` and says
+#                             its URL in its log (Cloud Logging, the container looper-hub's);
+#                             Jody opens it, signs in, and puts the code the page shows
+#                             (`code#state`) in the secret LOOPER_HUB_SIGN_IN_SECRET (default
+#                             hub-sign-in, project LOOPER_VM_SECRET_PROJECT, tacplus-ci):
+#                             `gcloud secrets versions add hub-sign-in --data-file=-`. It reads
+#                             the secret's latest version every LOOPER_HUB_POLL seconds (default
+#                             10) and gives the login a code whose state is its own (an older
+#                             login's is not); the code is worth nothing without the login's
+#                             own verifier, and is never logged. A login not done in
+#                             LOOPER_HUB_SIGN_IN_TIMEOUT seconds (default 3600), or failed,
+#                             starts over with a new URL. Remote Control that exits is started
+#                             again after LOOPER_HUB_RESTART seconds (default 30), signed in
+#                             again first if it must be; SIGTERM stops it, exit 0. A cache it
+#                             cannot write is no local one (a sign-in there would not survive):
+#                             exit 2. LOOPER_HUB_PERMISSION_MODE, Remote Control's
+#                             --permission-mode (empty, its own default).
 #   looper-vm --self-test     its tools, the container socket and the cache, checked
 #
 # The parent never blocks (decision point 2): its loop only schedules and
@@ -222,7 +247,8 @@ cache_ready() {
   if [[ "$(cat "$CACHE/.looper-vm" 2>/dev/null)" != "$STAMP" ]]; then
     if [[ -n "$(ls -A "$CACHE" 2>/dev/null)" ]]; then
       local f; for f in "$CACHE"/* "$CACHE"/.[!.]*; do
-        [[ -e "$f" && "$f" != *.discarded-* && "$f" != "$CACHE/lost+found" ]] || continue   # a new disk's lost+found is the filesystem's
+        # A new disk's lost+found is the filesystem's; hub, the hub's home and Jody's sign-in (looper#376).
+        [[ -e "$f" && "$f" != *.discarded-* && "$f" != "$CACHE/lost+found" && "$f" != "$CACHE/hub" ]] || continue
         discard "$f" "no stamp (\"$STAMP\"): another layout, or half-written"
       done
     fi
@@ -674,6 +700,113 @@ merger_machine() {
       (( rc == 0 )) || log "$r: the merger's pass failed (exit $rc): $(tail -n 2 "$STATE/merger-pass.log" | tr '\n' ' ' | cut -c1-300)"
     done
     sleep "$poll" & z=$!
+    wait "$z" 2>/dev/null || true
+  done
+}
+
+# --- the hub (looper#376) ---------------------------------------------------------
+#
+# tacplus-dev/cloud#157's looper-hub.service runs it beside `looper-vm project`
+# on the project machine, the same disk, socket and settings: Claude Code's
+# Remote Control, unattended, which Jody reaches from claude.ai/code or the
+# Claude app. The machine has no SSH and nothing inbound, so its sign-in is a
+# URL out (its log) and a code in (a secret Jody adds a version to, which the
+# machine's account reads): see the usage.
+
+# Remote Control asks, on a terminal, to trust its directory (and onboards a
+# new home); the hub has none: both answered in its configuration.
+hub_trust() {
+  local f="$CLAUDE_CONFIG_DIR/.claude.json" t
+  mkdir -p "$CLAUDE_CONFIG_DIR"; [[ -s "$f" ]] || echo '{}' > "$f"
+  if t="$(jq --arg w "$HUB/work" '.hasCompletedOnboarding = true | .projects[$w].hasTrustDialogAccepted = true' "$f" 2>/dev/null)"; then
+    printf '%s\n' "$t" > "$f"
+  else
+    log "the hub's configuration $f cannot be read: Remote Control may ask to trust $HUB/work, with no terminal to ask on"
+  fi
+}
+
+# One sign-in: `claude auth login`, its URL said, and the secret's code given
+# to it once that code's state is this login's. 0 signed in; 1 not, said.
+hub_sign_in() {
+  local fifo="$HUB/sign-in.fifo" out="$HUB/sign-in.out" url="" state="" code t0 z rc=0
+  rm -f "$fifo"; mkfifo -m 0600 "$fifo"
+  claude auth login --claudeai < "$fifo" > "$out" 2>&1 & LOGIN=$!
+  exec 8> "$fifo"   # the login's stdin, open until the code is given
+  t0=$(date +%s)
+  while kill -0 "$LOGIN" 2>/dev/null; do
+    if [[ -z "$url" ]]; then
+      url="$(grep -o 'https://[^[:space:]]*/oauth/authorize?[^[:space:]]*' "$out" | head -n 1 || true)"
+      if [[ -n "$url" ]]; then
+        state="$(sed -n 's/.*[?&]state=\([^&]*\).*/\1/p' <<<"$url")"
+        log "the hub is signed out: Jody signs in at $url"
+        log "then gives it the code that page shows: gcloud secrets versions add $SECRET --project=$PROJECT --data-file=- (the code on its stdin)"
+      fi
+    elif [[ -n "$state" ]] && code="$(timeout 60 gcloud secrets versions access latest --secret="$SECRET" --project="$PROJECT" 2>/dev/null)" &&
+         code="${code//[[:space:]]/}" && [[ "$code" == *"#$state" ]]; then
+      printf '%s\n' "$code" >&8
+      break
+    fi
+    if (( $(date +%s) - t0 >= SIGN_IN_TIMEOUT )); then
+      log "the sign-in was not done in ${SIGN_IN_TIMEOUT}s: a new one"
+      # shellcheck disable=SC2046
+      kill -TERM $(tree_of "$LOGIN") 2>/dev/null || true
+      break
+    fi
+    sleep "$HUB_POLL" & z=$!
+    wait "$z" 2>/dev/null || true
+  done
+  exec 8>&-
+  wait "$LOGIN" 2>/dev/null || rc=$?; LOGIN=""
+  if (( rc == 0 )) && claude auth status >/dev/null 2>&1; then
+    log "the hub is signed in: its sign-in is on the cache, $CLAUDE_CONFIG_DIR"
+    rm -f "$fifo" "$out"; return 0
+  fi
+  log "the sign-in failed: $(grep -v 'oauth/authorize' "$out" | sed 's/.*if prompted > //' | tr '\n' ' ' | cut -c1-300)(exit $rc): a new one in ${RESTART}s"
+  rm -f "$fifo"; return 1
+}
+
+hub_stop() {
+  local pids
+  log "SIGTERM: the hub stops, and Remote Control with it"
+  pids="$(tree_of ${LOGIN:+"$LOGIN"} ${RC_PID:+"$RC_PID"})"
+  # shellcheck disable=SC2086
+  [[ -z "$pids" ]] || kill -TERM $pids 2>/dev/null || true
+  exit 0
+}
+
+hub_machine() {
+  local probe mode=() rc z v
+  [[ -n "$ORG" ]] || die "the hub is an org's: looper-vm hub --org ORG"
+  targets
+  HUB_POLL="${LOOPER_HUB_POLL:-10}" RESTART="${LOOPER_HUB_RESTART:-30}" SIGN_IN_TIMEOUT="${LOOPER_HUB_SIGN_IN_TIMEOUT:-3600}"
+  [[ "$HUB_POLL" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "LOOPER_HUB_POLL '$HUB_POLL' is not a number of seconds"
+  for v in RESTART SIGN_IN_TIMEOUT; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "LOOPER_HUB_$v '${!v}' is not a number of seconds"; done
+  SECRET="${LOOPER_HUB_SIGN_IN_SECRET:-hub-sign-in}" PROJECT="${LOOPER_VM_SECRET_PROJECT:-tacplus-ci}"
+  [[ -z "${LOOPER_HUB_PERMISSION_MODE:-}" ]] || mode=(--permission-mode "$LOOPER_HUB_PERMISSION_MODE")
+  LOGIN="" RC_PID=""
+  trap hub_stop TERM INT
+  # Its home is the disk's or none: cache_ready's local cache would sign in
+  # again at every start.
+  if ! mkdir -p "$CACHE" 2>/dev/null || ! probe="$(mktemp "$CACHE/.probe.XXXXXX" 2>/dev/null)"; then
+    die "the hub's home must be on the cache: $CACHE cannot be written (a local one would lose its sign-in)"
+  fi
+  rm -f "$probe"
+  cache_ready
+  HUB="$CACHE/hub"; mkdir -p "$HUB/home" "$HUB/work"; chmod 0700 "$HUB"
+  export HOME="$HUB/home" CLAUDE_CONFIG_DIR="$HUB/home/.claude"
+  # The model's token (the reports') would sign it in as the looper, which
+  # Remote Control refuses: the hub's sign-in is Jody's.
+  unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
+  hub_trust
+  log "the hub of $ORG: Remote Control in $HUB/work, its home and sign-in in $HOME, started again ${RESTART}s after it exits"
+  while :; do
+    if claude auth status >/dev/null 2>&1 || hub_sign_in; then
+      (cd "$HUB/work" && exec claude remote-control --name "$ORG hub" "${mode[@]}") < /dev/null & RC_PID=$!
+      log "Remote Control started (pid $RC_PID): the session \"$ORG hub\", in claude.ai/code or the Claude app"
+      rc=0; wait "$RC_PID" || rc=$?; RC_PID=""
+      log "Remote Control exited $rc: started again in ${RESTART}s"
+    fi
+    sleep "$RESTART" & z=$!
     wait "$z" 2>/dev/null || true
   done
 }
@@ -1145,6 +1278,15 @@ case "${1:-}" in
       esac
     done
     merger_machine ;;
+  hub)
+    shift
+    while (( $# )); do
+      case "$1" in
+        --org) ORG="${2:-}"; shift 2 || die "--org needs a name" ;;
+        *) die "hub: unknown argument $1 (looper-vm hub --org ORG)" ;;
+      esac
+    done
+    hub_machine ;;
   --self-test) self_test ;;
   -h|--help|"") usage ;;
   *)
