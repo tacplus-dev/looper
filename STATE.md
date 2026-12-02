@@ -6,7 +6,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
   `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
 - **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
-  GitLab (a repository on no looper VM, or whose VM did not start, waits for it); `--land` off a looper VM refuses, on one it opens
+  GitLab (a repository on no looper VM, or whose VM did not start, waits for it; a VM is started as its group's stopped
+  VM, `startInstances`, its cache disk kept, when the group has one, else by sizing the group to 1, #339); `--land` off a looper VM refuses, on one it opens
   a merge request (a proposal run's too) and the merger merges it, holding one that changes ROADMAP.md unless
   `repo-looper --roadmap-allowed` allows it; `--manage`, `--verdict` and `--merge` exit 0, retired; the nightly scan commits
   the day's HISTORY.md lines (closed issues', recent releases') and missing planning files on main, frees every

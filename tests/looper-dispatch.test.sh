@@ -183,10 +183,18 @@ case "$m $url" in
   "GET https://gitlab.com/api/v4/projects/"*/pipelines/*)
     if [[ -f "$FIX/pipelines/${url##*/}.json" ]]; then reply 200 "$(cat "$FIX/pipelines/${url##*/}.json")"; else reply 404 '{"message":"404 Not found"}'; fi; exit 0 ;;
 esac
-# Compute (looper#241): a project's looper VM group, $FIX/vm-<repo> its target size (no file: 404).
+# Compute (looper#241): a project's looper VM group, $FIX/vm-<repo> its target size (no file: 404), and
+# $FIX/vm-<repo>-stopped the name of its stopped VM (looper#339: a manual standby group's, targetStoppedSize 1).
 case "$m $url" in
   "GET https://compute.googleapis.com/"*/instanceGroupManagers/looper-vm-*)
-    r="${url##*/looper-vm-}"; if [[ -f "$FIX/vm-$r" ]]; then reply 200 "{\"targetSize\": $(cat "$FIX/vm-$r")}"; else reply 404 '{"error":{"code":404}}'; fi; exit 0 ;;
+    r="${url##*/looper-vm-}"; if [[ -f "$FIX/vm-$r" ]]; then reply 200 "{\"targetSize\": $(cat "$FIX/vm-$r"), \"targetStoppedSize\": $([[ -f "$FIX/vm-$r-stopped" ]] && echo 1 || echo 0)}"; else reply 404 '{"error":{"code":404}}'; fi; exit 0 ;;
+  "POST https://compute.googleapis.com/"*/instanceGroupManagers/looper-vm-*/listManagedInstances)
+    r="${url##*/looper-vm-}"; r="${r%%/*}"; v="$(cat "$FIX/vm-$r-stopped" 2>/dev/null)"
+    if [[ -n "$v" ]]; then reply 200 "{\"managedInstances\": [{\"instance\": \"https://www.googleapis.com/compute/v1/projects/tacplus-ci/zones/us-central1-b/instances/$v\", \"instanceStatus\": \"STOPPED\", \"currentAction\": \"NONE\"}]}"
+    else reply 200 '{}'; fi; exit 0 ;;
+  "POST https://compute.googleapis.com/"*/instanceGroupManagers/looper-vm-*/startInstances)
+    r="${url##*/looper-vm-}"; r="${r%%/*}"; echo "start $r $(jq -r '.instances[]' <<<"$data" | sed 's|.*/||' | paste -sd,)" >> "$FIX/vm-calls"
+    rm -f "$FIX/vm-$r-stopped"; echo 1 > "$FIX/vm-$r"; reply 200 '{"status":"RUNNING"}'; exit 0 ;;
   "POST https://compute.googleapis.com/"*/instanceGroupManagers/looper-vm-*/resize\?size=1)
     r="${url##*/looper-vm-}"; r="${r%%/*}"; echo "resize $r 1" >> "$FIX/vm-calls"; echo 1 > "$FIX/vm-$r"; reply 200 '{"status":"DONE"}'; exit 0 ;;
 esac
@@ -1578,6 +1586,28 @@ pull() { # k head-branch state sha body
 }
 vm_kick() { OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" run 2>&1)" || fail "the kick failed: $OUT"; }
+# A group with a stopped VM (looper#339: a manual standby group, which keeps
+# its VM's cache disk) has that VM started, never a resize, which would make a
+# second VM from the template on an empty disk; the plan does the same. A
+# running group is left alone, its stopped VM or not.
+scenario vm-start-stopped
+echo 0 > "$FIX/vm-alpha"; echo looper-vm-alpha-h5nx > "$FIX/vm-alpha-stopped"
+vm_kick
+[[ "$(cat "$FIX/vm-calls" 2>/dev/null)" == "start alpha looper-vm-alpha-h5nx" ]] || fail "its stopped VM was not the one started: $(cat "$FIX/vm-calls" 2>/dev/null) $OUT"
+grep -qF "alpha's looper VM is up or started" <<<"$OUT" || fail "the log: $OUT"
+grep -q 'listManagedInstances' "$FIX/gitlab" || fail "its instances were not listed: $(cat "$FIX/gitlab")"
+pass
+scenario vm-plan-start-stopped
+echo 0 > "$FIX/vm-alpha"; echo looper-vm-alpha-xbpq > "$FIX/vm-alpha-stopped"
+PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
+[[ "$(cat "$FIX/vm-calls" 2>/dev/null)" == "start alpha looper-vm-alpha-xbpq" ]] || fail "the plan did not start its stopped VM: $(cat "$FIX/vm-calls" 2>/dev/null) $(cat "$FIX/err")"
+grep -q '^looper-alpha-4:' <<<"$PLAN" && fail "a report job was planned for a VM project: $PLAN"
+pass
+scenario vm-running-stopped
+echo 1 > "$FIX/vm-alpha"; echo looper-vm-alpha-fs9j > "$FIX/vm-alpha-stopped"
+vm_kick
+[[ ! -s "$FIX/vm-calls" ]] || fail "a running group was started or resized: $(cat "$FIX/vm-calls")"
+pass
 S="$(printf 'a%.0s' {1..40})"; B="$(printf 'b%.0s' {1..40})"; C="$(printf 'c%.0s' {1..40})"
 scenario vm-mr-status
 echo 1 > "$FIX/vm-alpha"
