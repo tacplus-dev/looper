@@ -672,6 +672,10 @@ build_jobs_repo() { # repo
 # control`, tacplus-dev/cluster#13), with the requests of its kind (requests
 # below: a split batch's verdict and merge a manager's), and no
 # per-repository tag override is read: none of them needs Docker (looper#73).
+# A manager (its manager, and a split batch's verdict and merge) runs on the
+# manager runner instead, LOOPER_MANAGER_RUNNER_TAGS (default `arm64,
+# manager`, ci/tacplus-dev.gitlab-ci.yml's .manager; looper#236,
+# tacplus-dev/cluster#60: a slot of its own, never queued behind reports).
 # A pinned repository's gates are build jobs (looper#71); an unpinned one's
 # report, land and verdict stop at once and say to pin it first (pin_first),
 # and a scan's model has no container runtime. No job is planned on the VM
@@ -683,6 +687,7 @@ build_jobs_repo() { # repo
 # its scan (looper#91), else LOOPER_JOB_TAGS, else the control runner's.
 # Prints "<tags>" and, on the control runner, the job's kind on a second line.
 CONTROL_TAGS="${LOOPER_CONTROL_TAGS:-arm64, control}"
+MANAGER_RUNNER_TAGS="${LOOPER_MANAGER_RUNNER_TAGS:-arm64, manager}"
 trigger() { apps && [[ -n "${BUILD_TRIGGER_TOKEN:-}" ]]; }
 where_it_runs() { # repo repo-looper-args...
   local repo="$1" v kind; shift
@@ -694,6 +699,7 @@ where_it_runs() { # repo repo-looper-args...
   esac
   v="${v}_${repo//[^A-Za-z0-9_]/_}"
   if ! trigger && [[ -n "${!v:-${LOOPER_JOB_TAGS:-}}" ]]; then echo "${!v:-$LOOPER_JOB_TAGS}"; return 0; fi
+  if trigger && [[ "$kind" == manager ]]; then printf '%s\n%s\n' "$MANAGER_RUNNER_TAGS" "$kind"; return 0; fi
   printf '%s\n%s\n' "$CONTROL_TAGS" "$kind"
 }
 # The tags of a job that runs no looper (looper-none, looper-held): the control

@@ -1344,9 +1344,10 @@ pass
 
 # The in-cluster runners (looper#84; tacplus-dev/roadmap decisions/only-vms-are-k8s-nodes-2026-11-04.md): once the
 # project has the trigger and the apps, every job of every repository runs on the control runner, `arm64, control`,
-# each pod with its kind's requests and limits (GitLab's KUBERNETES_* variables, within that runner's ceilings), and
-# no per-repository tag override is read: none of them runs Docker. A pinned repository's gates are build jobs; an
-# unpinned one's report, land and verdict stop at once and say to pin it first (looper#73), and its scan has no
+# each pod with its kind's requests and limits (GitLab's KUBERNETES_* variables, within that runner's ceilings),
+# but its managers (a manager, a split batch's verdict and merge) on the manager runner, `arm64, manager` (looper#236,
+# tacplus-dev/cluster#60: never queued behind reports), and no per-repository tag override is read: none of them
+# runs Docker. A pinned repository's gates are build jobs; an unpinned one's report, land and verdict stop at once and say to pin it first (looper#73), and its scan has no
 # container runtime: nothing of it stays on the VM pools (looper#274). Without the trigger, a job takes its tags
 # (above), else the control runner's. A control job's retry: is as before: it resumes from its checkpoint.
 scenario plan-control
@@ -1362,30 +1363,32 @@ MANAGER_REQ='KUBERNETES_CPU_REQUEST: 250m KUBERNETES_MEMORY_REQUEST: 256Mi KUBER
 control_plan BUILD_TRIGGER_TOKEN=glptt-x
 [[ "$(tags_of alpha-4)" == "[arm64, control]" ]] || fail "alpha's report: $(tags_of alpha-4): $PLAN"
 [[ "$(vars_of looper-alpha-4)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $REPORT_REQ" ]] || fail "alpha's report's requests: $(vars_of looper-alpha-4)"
-[[ "$(tags_of alpha-manager)" == "[arm64, control]" ]] || fail "alpha's manager: $(tags_of alpha-manager)"
+[[ "$(tags_of alpha-manager)" == "[arm64, manager]" ]] || fail "alpha's manager: $(tags_of alpha-manager)"
 [[ "$(vars_of looper-alpha-manager)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $MANAGER_REQ" ]] || fail "alpha's manager's requests: $(vars_of looper-alpha-manager)"
 grep -qx '    - repo-looper --repo alpha --manage' <<<"$(job_of looper-alpha-manager)" || fail "alpha's manager: $(job_of looper-alpha-manager)"
 # tacplus, unpinned: its report on the control runner, its override unread, and its split batch's verdict and merge
-# there too, with a manager's requests (its verdict stops at once: it pins nothing, looper#73).
+# on the manager runner, with a manager's requests (its verdict stops at once: it pins nothing, looper#73).
 [[ "$(tags_of tacplus-5)" == "[arm64, control]" ]] || fail "tacplus's report: $(tags_of tacplus-5)"
 [[ "$(vars_of looper-tacplus-5)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $REPORT_REQ" ]] || fail "tacplus's report's requests: $(vars_of looper-tacplus-5)"
-[[ "$(tags_of tacplus-verdict)" == "[arm64, control]" && "$(tags_of tacplus-manager)" == "[arm64, control]" ]] || fail "tacplus's batch: $(tags_of tacplus-verdict) $(tags_of tacplus-manager)"
+[[ "$(tags_of tacplus-verdict)" == "[arm64, manager]" && "$(tags_of tacplus-manager)" == "[arm64, manager]" ]] || fail "tacplus's batch: $(tags_of tacplus-verdict) $(tags_of tacplus-manager)"
 [[ "$(vars_of looper-tacplus-verdict)" == *"$MANAGER_REQ" && "$(vars_of looper-tacplus-manager)" == *"$MANAGER_REQ" ]] \
   || fail "tacplus's batch's requests: $(vars_of looper-tacplus-verdict) / $(vars_of looper-tacplus-manager)"
 # A control job's retry is a control job's: it resumes from its checkpoint; no job asks for a VM tag it is not given.
 grep -qx '    when: \[runner_system_failure, scheduler_failure, unknown_failure\]' <<<"$(job_of looper-alpha-4)" || fail "alpha's retry: $(job_of looper-alpha-4)"
 ! grep -q stuck_or_timeout <<<"$PLAN" || fail "a control job retried on its own timeout: $PLAN"
 grep -qF 'planned looper-alpha-4 (5h, tags arm64, control, resource_group looper-alpha-4)' "$FIX/err" || fail "the plan's log: $(cat "$FIX/err")"
-# tacplus pinned: its batch is one manager, still on the control runner.
+# tacplus pinned: its batch is one manager, on the manager runner.
 echo "tacplus: x" > "$FIX/contents/tacplus-tacplus.lock"
 control_plan BUILD_TRIGGER_TOKEN=glptt-x
-[[ "$(tags_of tacplus-5)" == "[arm64, control]" && "$(tags_of tacplus-manager)" == "[arm64, control]" ]] || fail "tacplus pinned: $(tags_of tacplus-5) $(tags_of tacplus-manager)"
+[[ "$(tags_of tacplus-5)" == "[arm64, control]" && "$(tags_of tacplus-manager)" == "[arm64, manager]" ]] || fail "tacplus pinned: $(tags_of tacplus-5) $(tags_of tacplus-manager)"
 ! grep -q 'looper-tacplus-verdict:' <<<"$PLAN" || fail "tacplus pinned, still split: $(grep '^looper-' <<<"$PLAN")"
 rm "$FIX/contents/tacplus-tacplus.lock"
-# The control tags and a kind's requests are the instance's to set; with the trigger, LOOPER_JOB_TAGS is not read.
+# The control and manager tags and a kind's requests are the instance's to set; with the trigger, LOOPER_JOB_TAGS is not read.
 control_plan BUILD_TRIGGER_TOKEN=glptt-x LOOPER_CONTROL_TAGS="arm64, ctl" LOOPER_REQUESTS_report="1 2Gi 1500m 4Gi" LOOPER_JOB_TAGS="arm64, other"
-[[ "$(tags_of alpha-4)" == "[arm64, ctl]" && "$(tags_of alpha-manager)" == "[arm64, ctl]" && "$(tags_of tacplus-5)" == "[arm64, ctl]" ]] || fail "LOOPER_CONTROL_TAGS: $(tags_of alpha-4) $(tags_of tacplus-5)"
+[[ "$(tags_of alpha-4)" == "[arm64, ctl]" && "$(tags_of alpha-manager)" == "[arm64, manager]" && "$(tags_of tacplus-5)" == "[arm64, ctl]" ]] || fail "LOOPER_CONTROL_TAGS: $(tags_of alpha-4) $(tags_of tacplus-5)"
 [[ "$(vars_of looper-alpha-4)" == *'KUBERNETES_CPU_REQUEST: 1 KUBERNETES_MEMORY_REQUEST: 2Gi KUBERNETES_CPU_LIMIT: 1500m KUBERNETES_MEMORY_LIMIT: 4Gi' ]] || fail "LOOPER_REQUESTS_report: $(vars_of looper-alpha-4)"
+control_plan BUILD_TRIGGER_TOKEN=glptt-x LOOPER_MANAGER_RUNNER_TAGS="arm64, mgr"
+[[ "$(tags_of alpha-4)" == "[arm64, control]" && "$(tags_of alpha-manager)" == "[arm64, mgr]" ]] || fail "LOOPER_MANAGER_RUNNER_TAGS: $(tags_of alpha-4) $(tags_of alpha-manager)"
 # Without the trigger a pinned repository's jobs have no build jobs (looper#71): its tags, else the control runner's.
 control_plan
 [[ "$(tags_of alpha-4)" == "[arm64, control]" && "$(tags_of alpha-manager)" == "[arm64, control]" ]] || fail "without the trigger: $(tags_of alpha-4) $(tags_of alpha-manager)"
@@ -1423,6 +1426,25 @@ holds() { local t; for t in ${2//,/ }; do [[ " ${1//,/ } " == *" $t "* ]] || ret
 while read -r t; do
   ! holds "$t" "$kick" && ! holds "$kick" "$t" || fail "the kick jobs' tags [$kick] and a planned job's [$t] share a runner"
 done < <(sort -u "$FIX/plan-tags")
+# A build-jobs repository's manager carries `manager`, the tags of ci/tacplus-dev.gitlab-ci.yml's .manager, with
+# its requests (looper#236, tacplus-dev/cluster#60); a report, a scan and looper-none never carry it, so a manager
+# never waits behind a report for a slot.
+manager="$(sed -n '/^\.manager:$/,/^[^ ]/s/^  tags: \[\(.*\)\]$/\1/p' "$ROOT/ci/tacplus-dev.gitlab-ci.yml")"
+[[ "$manager" == "arm64, manager" ]] || fail "ci/tacplus-dev.gitlab-ci.yml's .manager tags: [$manager]"
+mreq="$(awk '$0 == ".manager:" {f=1; next} /^[^ ]/ {f=0} f && /^    KUBERNETES_/ {sub(/^    /, ""); print}' "$ROOT/ci/tacplus-dev.gitlab-ci.yml" | paste -sd' ')"
+only_managers() { # every planned job whose tags hold `manager` is a manager (or a split batch's verdict)
+  local j; for j in $(grep -oE '^looper-[a-z0-9-]+' <<<"$PLAN"); do
+    [[ " $(tags_of "${j#looper-}" | tr -d '[],') " != *" manager "* || "$j" == *-manager || "$j" == *-verdict ]] || fail "$j carries manager: $(tags_of "${j#looper-}")"
+  done; }
+jobs; issue alpha 7 OPEN "Go." approved; issue alpha 6 OPEN "Land it." looper:landing
+control_plan BUILD_TRIGGER_TOKEN=glptt-x
+[[ "$(tags_of alpha-manager)" == "[$manager]" ]] || fail "alpha's manager not on .manager's tags: $(tags_of alpha-manager): $PLAN"
+[[ "$(vars_of looper-alpha-manager)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $mreq" ]] || fail "alpha's manager's requests not .manager's [$mreq]: $(vars_of looper-alpha-manager)"
+[[ "$(tags_of alpha-7)" == "[arm64, control]" ]] || fail "alpha's report: $(tags_of alpha-7): $PLAN"
+only_managers
+control_plan BUILD_TRIGGER_TOKEN=glptt-x CI_PIPELINE_SOURCE=schedule
+[[ "$(tags_of scan-alpha)" == "[arm64, control]" ]] || fail "alpha's scan: $(tags_of scan-alpha)"
+only_managers
 pass
 
 # No looper job on the VM pools (looper#274; tacplus-dev/cloud#113 retires them): with tacplus-dev's looper-plan
@@ -1443,7 +1465,8 @@ printf '%s\n' roadmap fleetbox tacplus looper > "$FIX/repos"
 org_plan() { PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN -u LOOPER_JOB_TAGS "${CLEAN[@]}" "${plan_vars[@]}" "${APPS[@]}" BUILD_TRIGGER_TOKEN=glptt-x "$@" \
   LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
   ! grep -n autoscale <<<"$PLAN" || fail "a job on a VM pool ($*): $PLAN"
-  [[ "$(sed -n 's/^  tags: //p' <<<"$PLAN" | sort -u)" == "[arm64, control]" ]] || fail "off the control runner ($*): $(grep '^  tags:' <<<"$PLAN" | sort -u)"; }
+  [[ "$(sed -n 's/^  tags: //p' <<<"$PLAN" | sort -u | grep -vx '\[arm64, manager\]')" == "[arm64, control]" ]] \
+    || fail "off the control and manager runners ($*): $(grep '^  tags:' <<<"$PLAN" | sort -u)"; }
 org_plan
 for j in roadmap-3 roadmap-verdict roadmap-manager fleetbox-5 fleetbox-manager tacplus-7 tacplus-manager looper-manager; do
   grep -qx "looper-$j:" <<<"$PLAN" || fail "looper-$j not planned: $(grep '^looper-' <<<"$PLAN")"
