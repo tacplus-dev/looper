@@ -112,10 +112,11 @@ if [[ "$cmd" == "attestation verify" ]]; then
   jq -n --arg d "$d" '[{verificationResult: {statement: {subject: [{name: "ghcr.io/tacplus-dev/looper", digest: {sha256: $d}}]}}}]'
   exit 0
 fi
-repo=""; n=""; q="."; label=""; rm=""; add=""; body=""; has_body=""; vis=""
+repo=""; n=""; q="."; label=""; rm=""; add=""; body=""; has_body=""; vis=""; head=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo) repo="${2##*/}"; shift 2 ;;
+    --head) head="$2"; shift 2 ;;
     --visibility) vis="$2"; shift 2 ;;
     --jq) q="$2"; shift 2 ;;
     --label) label="$2"; shift 2 ;;
@@ -146,6 +147,10 @@ case "$cmd" in
                    jq -s --arg l "$label" --arg vis "$vis" --arg priv "$(cat "$FIX/private" 2>/dev/null || true)" \
                      'map(select(.state == "OPEN" and any(.labels[]; .name == $l)) | . + {repository: {name: .repo}})
                       | map(select($vis != "public" or (.repo | IN($priv | split("\n")[]) | not)))' "${seen[@]}" | jq -r "$q" ;;
+  # The org's open pull requests from a branch (looper#344): $FIX/pulls/<repo>-<k>.json's.
+  "search prs") shopt -s nullglob; files=("$FIX"/pulls/*.json); shopt -u nullglob
+    for f in "${files[@]+"${files[@]}"}"; do r="${f##*/}"; jq --arg r "${r%-*}" '. + {repository: {name: $r}, url: .html_url}' "$f"; done |
+      jq -s --arg h "$head" 'map(select(.state == "open" and .head.ref == $h))' | jq -r "$q" ;;
   # A repository's open issues with the label (approved when none asked); one with no issue yet lists none.
   "issue list") shopt -s nullglob; files=("$FIX/issues/$repo"-*.json); shopt -u nullglob
     jq -s --arg l "${label:-approved}" 'map(select(.state == "OPEN" and any(.labels[]; .name == $l)))' "${files[@]+"${files[@]}"}" < /dev/null | jq -r "$q" ;;
@@ -1630,6 +1635,21 @@ vm_kick BUILD_TRIGGER_TOKEN=glptt-b
 vm_kick LOOPER_BUILD_START=0
 [[ ! -s "$FIX/mr-builds" ]] || fail "built with no trigger: $(cat "$FIX/mr-builds")"
 grep -qF "holds no BUILD_TRIGGER_TOKEN to start its build" <<<"$OUT" || fail "the log: $OUT"
+pass
+# The relock of tacplus main pins (looper#344): its pull request from
+# looper/relock-main has no issue, and gets its build status all the same, as
+# any merge request's; one of a repository on no VM, or closed, none.
+scenario vm-relock-main-status
+echo 1 > "$FIX/vm-alpha"
+mkdir -p "$FIX/contents"; printf 'full:\n  run: just gates\n' > "$FIX/contents/alpha-gates.yaml"
+printf 'tacplus.lock\nDockerfile\n' > "$FIX/changed"; echo "$B" > "$FIX/merge-base"
+pull 101 looper/relock-main open "$S" "The nightly relock. <!-- looper-relock-main old=$B new=$C -->"
+pull 102 looper/relock-main closed "$C" ""
+pull 103 looper/relock-main open "$C" ""; mv "$FIX/pulls/alpha-103.json" "$FIX/pulls/beta-103.json"
+vm_kick BUILD_TRIGGER_TOKEN=glptt-b
+[[ "$(cat "$FIX/mr-builds" 2>/dev/null)" == "inputs%5Brepo%5D=alpha inputs%5Bsha%5D=$S inputs%5Bgates%5D=full inputs%5Bbase%5D=$B inputs%5Bcontext%5D=looper/gates" ]] ||
+  fail "the relock's build: $(cat "$FIX/mr-builds" 2>/dev/null) $OUT"
+grep -qF "alpha#relock-main: started the build status of its merge request https://github.com/tacplus-dev/alpha/pull/101: aaaaaaa, the gates full on base bbbbbbb" <<<"$OUT" || fail "the log: $OUT"
 pass
 # Without a VM no pass reads merge requests.
 scenario no-vm-no-mr

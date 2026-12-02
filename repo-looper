@@ -6699,11 +6699,22 @@ IT
 # came back. A release Dockerfile's FROM at a floating tag (looper#234: not a
 # CI image's, under ci/, nor a test's), a builder stage's and a global ARG's
 # default too, is pinned at its tag's digest with them. A maintenance issue with its branch already on origin (queued,
-# or a report's work) is left to it, its model told.
+# or a report's work) is left to it, its model told. A pin following tacplus
+# main (looper#344, `tacplus: main`) is relock_main's and relock_main_mr's: no
+# line's rule moves it, and its moves are a merge request with no issue.
 TACPLUS_IMAGE="${TACPLUS_IMAGE_REPO:-ghcr.io/tacplus-dev/tacplus/build}"
 TACPLUS_RELEASES="${TACPLUS_RELEASES_URL:-https://api.github.com/repos/tacplus-dev/tacplus/releases?per_page=100}"
 TACPLUS_COMPARE="${TACPLUS_COMPARE_URL:-https://api.github.com/repos/tacplus-dev/tacplus/compare}"
+TACPLUS_API="${TACPLUS_COMPARE%/compare}"
+TACPLUS_WEB="https://github.com/tacplus-dev/tacplus"
 RELOCK_MARK='<!-- looper-relock -->'
+# The relock of tacplus main pins (looper#344) is a merge request with no
+# issue, from this branch; its body carries RELOCK_MAIN_MARK and its range.
+RELOCK_MAIN_BRANCH="looper/relock-main"
+RELOCK_MAIN_MARK="looper-relock-main"
+# Which moves a relock makes: all of them (empty), tacplus main's alone
+# (main), or every other (other).
+RELOCK_PART=""
 # What the run read, its record: "<MAJOR.MINOR> <X.Y.Z>" a line's newest patch,
 # "line <commit> <MAJOR.MINOR>" a dated build's line, "dated <MAJOR.MINOR>
 # <tag>@<digest>" a line's newest build; the releases beside it (.json).
@@ -6784,20 +6795,74 @@ tacplus_dated() { # MAJOR.MINOR
   done < <(image_tags "$TACPLUS_IMAGE" | grep -E '^[0-9]{8}-[0-9a-f]{7,40}$' | sort -r)
   return 1
 }
+# tacplus main's newest green build (looper#344; tacplus-dev/tacplus#1154,
+# docs/USER.md "Following main"), "<commit> <image>": main-green's head on
+# tacplus-dev/tacplus, and the build_image: of tacplus's own build.lock at it,
+# the image main's gates ran that commit in; read once a run ("main <commit>
+# <image>" in the record).
+tacplus_main() {
+  local v c img
+  v="$(awk '$1 == "main" { print $2 " " $3; exit }' "${RELOCK_RELEASES:-/dev/null}" 2>/dev/null)"
+  [[ -z "$v" ]] || { echo "$v"; return 0; }
+  c="$(github_read "$TACPLUS_API/commits/main-green" -f | jq -r '.sha // empty' 2>/dev/null)" && [[ "$c" =~ ^[0-9a-f]{40}$ ]] || return 1
+  img="$(github_read "$TACPLUS_API/contents/build.lock?ref=$c" -f -H 'Accept: application/vnd.github.raw' |
+         sed -n -E 's/^build_image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' | head -n 1)"
+  [[ "$img" == "$TACPLUS_IMAGE":* && "${img#"$TACPLUS_IMAGE":}" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*@sha256:[0-9a-f]{64}$ ]] || return 1
+  [[ -z "$RELOCK_RELEASES" ]] || echo "main $c $img" >> "$RELOCK_RELEASES"
+  echo "$c $img"
+}
+# Whether tacplus main's newest green build is ahead of a commit: prints it
+# ("<commit> <image>") when it is; nothing and 1 when it is that commit or
+# behind it (a pin moves forward only); why and 1 when it cannot be told
+# (main-green unread, its compare unread, or diverged: only a force-push of it
+# makes that).
+main_ahead() { # commit
+  local m out code st
+  m="$(tacplus_main)" || { echo "main-green's newest build could not be read ($TACPLUS_API/commits/main-green and its build.lock)"; return 1; }
+  [[ "${m%% *}" != "$1"* ]] || return 1
+  out="$(github_read "$TACPLUS_COMPARE/$1...${m%% *}" -w '\n%{http_code}')" || { echo "its compare with main-green could not be read"; return 1; }
+  code="${out##*$'\n'}"
+  [[ "$code" == 200 ]] || { echo "its compare with main-green ${m:0:12} answered HTTP $code"; return 1; }
+  st="$(jq -r '.status // empty' <<<"${out%$'\n'*}" 2>/dev/null)"
+  case "$st" in
+    ahead) echo "$m" ;;
+    identical|behind) return 1 ;;
+    *) echo "main-green ${m:0:12} is ${st:-unread} of it, not ahead"; return 1 ;;
+  esac
+}
+# A pin file following tacplus main (looper#344, `tacplus: main`) moves whole:
+# its commit: and build_image: together to main's newest green build, forward
+# only, its record line naming the range.
+relock_main() { # dir file moves unread
+  local f="$2" old img m new nimg r
+  old="$(sed -n -E 's/^commit:[[:space:]]*"?([0-9a-f]{40})"?[[:space:]]*$/\1/p' "$1/$f" | head -n 1)"
+  img="$(sed -n -E 's/^build_image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$1/$f" | head -n 1)"
+  [[ -n "$old" && -n "$img" ]] || { echo "$f: tacplus main: no commit: and build_image: to move" >> "$4"; return 0; }
+  m="$(main_ahead "$old")" || { [[ -z "$m" ]] || echo "$f: tacplus main ${old:0:12}: $m: left as it is" >> "$4"; return 0; }
+  read -r new nimg <<<"$m"; r="tacplus main ${old:0:12} → ${new:0:12}"
+  sed -i -E "s/^(commit:[[:space:]]*\"?)$old(\"?[[:space:]]*)$/\1$new\2/" "$1/$f"
+  echo "$f: $r ($TACPLUS_WEB/compare/$old...$new)" >> "$3"
+  [[ "$nimg" == "$img" ]] || { replace_in "$1/$f" "$img" "$nimg"; echo "$f: $img → $nimg ($r)" >> "$3"; }
+}
 # A ref by digest where it should be, printed "<ref> <why>": its tag the
 # tacplus line's newest patch for the tacplus build image at a patch tag, its
 # line's newest dated build for one at the line's tag or a dated one (or a
-# patch tag, given dated: a CI image's pin), else at its tag's digest now.
-# Nothing (and 1) when it cannot be read, 3 when a dated build's line cannot
-# be told; 2 for no ref by digest.
+# patch tag, given dated: a CI image's pin), main's newest green build for a
+# dated one no release branch holds (looper#344: built from main), else at
+# its tag's digest now. Nothing (and 1) when it cannot be read, why (and 4)
+# when main's cannot; 2 for no ref by digest.
 relock_ref() { # name:tag@sha256:... [dated]
-  local name tag otag d line="" nt rc
+  local name tag otag d line="" nt rc c m
   [[ "$1" =~ ^([A-Za-z0-9][A-Za-z0-9._/:-]*):([A-Za-z0-9_][A-Za-z0-9._-]*)@sha256:[0-9a-f]{64}$ ]] || return 2
   name="${BASH_REMATCH[1]}" tag="${BASH_REMATCH[2]}" otag="${BASH_REMATCH[2]}"
   if [[ "$name" == "$TACPLUS_IMAGE" ]]; then
     if [[ "$tag" =~ ^[0-9]{8}-([0-9a-f]{7,40})$ ]]; then
-      rc=0; line="$(tacplus_line_of "${BASH_REMATCH[1]}")" || rc=$?
-      (( rc == 0 )) || { (( rc == 2 )) && return 3; return 1; }
+      c="${BASH_REMATCH[1]}"; rc=0; line="$(tacplus_line_of "$c")" || rc=$?
+      (( rc == 0 )) || (( rc == 2 )) || return 1
+      if (( rc == 2 )); then
+        m="$(main_ahead "$c")" || { [[ -z "$m" ]] || { echo "tacplus main: $m"; return 4; }; echo "$1 -"; return 0; }
+        echo "${m#* } tacplus main ${c:0:12} → ${m:0:12}, $TACPLUS_WEB/compare/$c...${m%% *}"; return 0
+      fi
     elif [[ "$tag" =~ ^[0-9]+\.[0-9]+$ ]]; then line="$tag"
     elif [[ -n "${2:-}" && "$tag" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then line="${BASH_REMATCH[1]}"; fi
     if [[ -n "$line" ]]; then
@@ -6895,18 +6960,25 @@ relock() { # dir record unread
   for f in "${PIN_FILES[@]}"; do
     [[ -f "$dir/$f" ]] || continue
     : > "$moves"; : > "$unread"
-    v="$(sed -n -E 's/^tacplus:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?[[:space:]]*$/\1/p' "$dir/$f" | head -n 1)"
-    if [[ -n "$v" ]]; then
-      if ! nv="$(tacplus_follow "$v")"; then echo "$f: tacplus $v: its line's releases could not be read ($TACPLUS_RELEASES)" >> "$unread"
-      elif [[ "$nv" != "$v" ]]; then
-        sed -i -E "s/^(tacplus:[[:space:]]*\"?)${v//./\\.}(\"?[[:space:]]*)$/\1$nv\2/" "$dir/$f"
-        echo "$f: tacplus $v → $nv (the ${v%.*} line's newest patch)" >> "$moves"
+    # A tacplus main pin (looper#344): its own move alone, never a line's.
+    if grep -qE '^tacplus:[[:space:]]*"?main"?[[:space:]]*$' "$dir/$f"; then
+      [[ "$RELOCK_PART" != other ]] || continue
+      relock_main "$dir" "$f" "$moves" "$unread"
+    else
+      [[ "$RELOCK_PART" != main ]] || continue
+      v="$(sed -n -E 's/^tacplus:[[:space:]]*"?([0-9]+\.[0-9]+\.[0-9]+)"?[[:space:]]*$/\1/p' "$dir/$f" | head -n 1)"
+      if [[ -n "$v" ]]; then
+        if ! nv="$(tacplus_follow "$v")"; then echo "$f: tacplus $v: its line's releases could not be read ($TACPLUS_RELEASES)" >> "$unread"
+        elif [[ "$nv" != "$v" ]]; then
+          sed -i -E "s/^(tacplus:[[:space:]]*\"?)${v//./\\.}(\"?[[:space:]]*)$/\1$nv\2/" "$dir/$f"
+          echo "$f: tacplus $v → $nv (the ${v%.*} line's newest patch)" >> "$moves"
+        fi
       fi
+      # build.lock pins a CI image (looper#226): its line's newest build, a patch tag too.
+      while read -r ref; do
+        relock_one "$dir" "$f" "$ref" "$moves" "$unread" "$([[ "$f" == tacplus.lock ]] || echo dated)"
+      done < <(sed -n -E 's/^build_image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$dir/$f")
     fi
-    # build.lock pins a CI image (looper#226): its line's newest build, a patch tag too.
-    while read -r ref; do
-      relock_one "$dir" "$f" "$ref" "$moves" "$unread" "$([[ "$f" == tacplus.lock ]] || echo dated)"
-    done < <(sed -n -E 's/^build_image:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$dir/$f")
     if [[ -s "$unread" ]]; then
       git -C "$dir" checkout -q -- "$f"; cat "$unread" >> "$3"
       [[ ! -s "$moves" ]] || echo "$f: left as it is: not all of it could be read" >> "$3"
@@ -6916,7 +6988,7 @@ relock() { # dir record unread
   while IFS= read -r f; do
     # A release Dockerfile's FROM at a floating tag (looper#234), a builder
     # stage's too: pinned at its tag's digest, where it is written.
-    if release_dockerfile "$f"; then
+    if [[ "$RELOCK_PART" != main ]] && release_dockerfile "$f"; then
       while IFS=$'\t' read -r fl pl raw ref an; do
         [[ -n "$ref" && "$ref" != *@* ]] || continue
         if [[ "$ref" == *'$'* ]]; then echo "$f:$fl: FROM $ref: an ARG with no default names it: not pinned" >> "$3"
@@ -6930,13 +7002,14 @@ relock() { # dir record unread
     done <<<"$(dockerfile_froms "$dir/$f" | awk -F '\t' '$3 == $4 && $4 ~ /@sha256:[0-9a-f]+$/ && !seen[$4]++ { print $4 }')"
   done < <(git -C "$dir" ls-files -- 'Dockerfile' '*/Dockerfile' 'Dockerfile.*' '*/Dockerfile.*' '*.Dockerfile' 'Containerfile' '*/Containerfile')
   # A moved ref moves wherever else it is named (looper#226), but in markdown.
-  moves="$(sed -n -E 's/^[^ ]+: ([^ ]+@sha256:[0-9a-f]{64}) → ([^ ]+@sha256:[0-9a-f]{64}) \(.*$/\1 \2/p' "$2" | awk '!seen[$0]++')"
-  while read -r from to; do
+  # One of tacplus main's says so (looper#344): its merge request's.
+  moves="$(sed -n -E 's/^[^ ]+: ([^ ]+@sha256:[0-9a-f]{64}) → ([^ ]+@sha256:[0-9a-f]{64}) \((tacplus main)?.*$/\1 \2 \3/p' "$2" | awk '!seen[$1 FS $2]++')"
+  while read -r from to why; do
     [[ -n "$from" ]] || continue
     while IFS= read -r -d '' f; do
       [[ "$f" != *.md ]] || continue
       replace_in "$dir/$f" "$from" "$to"
-      echo "$f: $from → $to (with its pin)" >> "$2"
+      echo "$f: $from → $to (with its pin${why:+, $why})" >> "$2"
     done < <(git -C "$dir" grep -lzIF -e "$from" -- . 2>/dev/null)
   done <<<"$moves"
   return 0
@@ -6954,13 +7027,17 @@ pin_one() { # dir file line ref record unread [arg]
 }
 relock_one() { # dir file ref record unread [dated]
   local out new why rc=0
+  # tacplus main's moves (looper#344) are a dated tacplus build image's alone.
+  [[ "$RELOCK_PART" != main || "$3" == "$TACPLUS_IMAGE":[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-* ]] || return 0
   out="$(relock_ref "$3" "${6:-}")" || rc=$?
+  new="${out%% *}" why="${out#* }"
+  if [[ "$RELOCK_PART" == main ]]; then [[ "$rc" == 4 || "$why" == "tacplus main "* ]] || return 0
+  elif [[ "$RELOCK_PART" == other ]]; then [[ "$rc" != 4 && "$why" != "tacplus main "* ]] || return 0; fi
   case "$rc" in
     2) return 0 ;;
-    3) echo "$2: $3: its line could not be told: no tacplus release branch holds its commit" >> "$5"; return 0 ;;
+    4) echo "$2: $3: $out: left as it is" >> "$5"; return 0 ;;
     1) echo "$2: $3: its tag's digest could not be read" >> "$5"; return 0 ;;
   esac
-  new="${out%% *}" why="${out#* }"
   [[ "$new" != "$3" ]] || return 0
   replace_in "$1/$2" "$3" "$new"
   echo "$2: $3 → $new ($why)" >> "$4"
@@ -7048,18 +7125,16 @@ maint_tools() { # tools.md [patch]
 # (looper#83, looper#227): the looper commits and pushes here after it.
 MAINT_WT="" MAINT_MAIN="" MAINT_N="" MAINT_HELD=""
 maint_prepare() { # run-dir
-  local run="$1" b url
-  : > "$run/relock.txt"; : > "$run/relock-unread.txt"
+  local run="$1" b
+  : > "$run/relock.txt"; : > "$run/relock-unread.txt"; : > "$run/relock-main.txt"
   [[ "$LOOPER_FORGE" == github ]] || return 0
   MAINT_WT="$(scratch_dir)"; rm -rf "$MAINT_WT"
-  MAINT_MAIN="$(git -C "$CHECKOUT" rev-parse origin/main)"; url="$(git -C "$CHECKOUT" remote get-url origin)"
-  if ! { git clone -q --no-local --no-checkout "$CHECKOUT" "$MAINT_WT" 2>/dev/null &&
-         git -C "$MAINT_WT" fetch -q "$CHECKOUT" "+refs/remotes/origin/main:refs/remotes/origin/main" &&
-         git -C "$MAINT_WT" checkout -q --detach "$MAINT_MAIN" && git -C "$MAINT_WT" remote set-url origin "$url"; }; then
-    rm -rf "$MAINT_WT"; MAINT_WT=""; return 0
-  fi
+  MAINT_MAIN="$(git -C "$CHECKOUT" rev-parse origin/main)"
+  maint_clone "$MAINT_WT" || { rm -rf "$MAINT_WT"; MAINT_WT=""; return 0; }
   RELOCK_RELEASES="$run/relock-releases.txt"; : > "$RELOCK_RELEASES"
-  relock "$MAINT_WT" "$run/relock.txt" "$run/relock-unread.txt"
+  # With the managers retired, tacplus main's moves are a merge request of their own (looper#344).
+  RELOCK_PART="$(managers_on || echo other)" relock "$MAINT_WT" "$run/relock.txt" "$run/relock-unread.txt"
+  managers_on || relock_main_mr "$run"
   [[ ! -s "$run/relock-unread.txt" ]] || log "relock: unread: $(paste -sd';' "$run/relock-unread.txt")"
   [[ ! -s "$run/relock.txt" ]] || log "relock: $(wc -l < "$run/relock.txt") pin(s) behind: $(paste -sd';' "$run/relock.txt")"
   if ! MAINT_N="$(relock_issue)"; then log "maintenance: the open issues of $REPO could not be read; nothing filed or queued"; MAINT_N=""; rm -rf "$MAINT_WT"; MAINT_WT=""; return 0; fi
@@ -7072,6 +7147,56 @@ maint_prepare() { # run-dir
   elif forge_issue_view "$REPO" "$MAINT_N" labels '.labels[].name' 2>/dev/null | grep -qx "$LABEL_IN_PROGRESS"; then
     log "maintenance: #$MAINT_N is $LABEL_IN_PROGRESS: left to its report"; MAINT_HELD=1
   fi
+}
+# A clone of the job's checkout at MAINT_MAIN, origin its remote.
+maint_clone() { # dir
+  git clone -q --no-local --no-checkout "$CHECKOUT" "$1" 2>/dev/null &&
+    git -C "$1" fetch -q "$CHECKOUT" "+refs/remotes/origin/main:refs/remotes/origin/main" &&
+    git -C "$1" checkout -q --detach "$MAINT_MAIN" && git -C "$1" remote set-url origin "$(git -C "$CHECKOUT" remote get-url origin)"
+}
+# The relock of tacplus main pins (looper#344; tacplus-dev/roadmap
+# decisions/release-cycle-2026-12-01.md, rule 5: until the first external
+# release a consumer pins a tacplus main build and is relocked
+# automatically): main's moves, in a clone of their own, one mechanical
+# commit on main, pushed to RELOCK_MAIN_BRANCH (the manager's token, as
+# maint_mr's) and its pull request opened, or the open one updated: no issue.
+# The kicker builds its looper/gates status and the merger merges it green;
+# red, the merger closes it and reports its range on tacplus-dev/tacplus. A
+# range whose last one was closed unmerged is not made again: the next
+# main-green is. Its moves are relock-main.txt; what could not be read joins
+# relock-unread.txt.
+relock_main_mr() { # run-dir
+  local run="$1" wt old new last st merged r k url
+  wt="$(scratch_dir)"; rm -rf "$wt"
+  maint_clone "$wt" || { rm -rf "$wt"; return 0; }
+  RELOCK_PART=main relock "$wt" "$run/relock-main.txt" "$run/relock-main-unread.txt"
+  cat "$run/relock-main-unread.txt" >> "$run/relock-unread.txt"
+  read -r old new <<<"$(grep -oE "${TACPLUS_WEB//./\\.}/compare/[0-9a-f]+\.\.\.[0-9a-f]{40}" "$run/relock-main.txt" | head -n 1 | sed -E 's|.*/compare/([0-9a-f]+)\.\.\.([0-9a-f]+)$|\1 \2|')"
+  if [[ -z "$new" || -z "$(git -C "$wt" status --porcelain)" ]]; then rm -rf "$wt"; return 0; fi
+  log "relock: tacplus main ${old:0:12} → ${new:0:12}: $(paste -sd';' "$run/relock-main.txt")"
+  if ! last="$(gh api "repos/$LOOPER_ORG/$REPO/pulls?head=$LOOPER_ORG:$RELOCK_MAIN_BRANCH&state=all&per_page=10" --jq 'sort_by(.number) | last // {} | "\(.state) \(.merged_at) \(.number) \(.body // "")"')"; then
+    log "relock: the merge requests of $RELOCK_MAIN_BRANCH could not be read: the next night"; rm -rf "$wt"; return 0
+  fi
+  if [[ "$last" == *"<!-- $RELOCK_MAIN_MARK old=$old new=$new -->"* ]]; then
+    read -r st merged k _ <<<"$last"
+    if [[ "$st" == open ]]; then log "relock: tacplus main ${old:0:12}...${new:0:12} is open already (#$k): left to it"; rm -rf "$wt"; return 0; fi
+    # Closed red by the merger (its mark): not again until main-green moves; closed for a conflict, made again.
+    if [[ "$st $merged" == "closed null" ]] && forge_issue_comments "$REPO" "$k" 2>/dev/null | grep -qF '<!-- looper-merger: relock red '; then
+      log "relock: tacplus main ${old:0:12}...${new:0:12} came back red already (#$k): left until main-green moves"; rm -rf "$wt"; return 0
+    fi
+  fi
+  if ! ( cd "$wt" && git add -A &&
+         git commit -q -m "Relock to tacplus main ${new:0:12}" -m "$(cat "$run/relock-main.txt")" \
+           -m "The nightly relock of tacplus main pins (looper#344): one mechanical commit, no issue, on the gates like any merge request." &&
+         { [[ -z "$MANAGER_GH" ]] || export GH_CONFIG_DIR="$MANAGER_GH"; } &&
+         git push -q -f origin "HEAD:refs/heads/$RELOCK_MAIN_BRANCH" ); then
+    log "relock: could not push $RELOCK_MAIN_BRANCH: the next night"; rm -rf "$wt"; return 0
+  fi
+  if r="$(forge_mr_open "$REPO" "$RELOCK_MAIN_BRANCH" "Relock to tacplus main ${new:0:12}" \
+            "The nightly scan of $(date -u +%F) relocks $REPO's tacplus main pins to main's newest green build: main-green's head and the build image tacplus's own gates ran it in, forward only (looper#344; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 5), on main $(git -C "$wt" rev-parse --short HEAD^):"$'\n\n'"$(sed 's/^/- /' "$run/relock-main.txt")"$'\n\n'"The tacplus range: $TACPLUS_WEB/compare/$old...$new."$'\n\n'"No issue: the build status a merge trusts is \`$MR_CONTEXT\` on this commit, the kicker's build, and the merger merges it once green. Red, the merger closes it ($REPO stays on its pin) and reports the range as a \`$LABEL_BUG\` on tacplus-dev/tacplus. A newer main-green replaces it."$'\n\n'"<!-- $RELOCK_MAIN_MARK old=$old new=$new -->")"; then
+    read -r k url <<<"$r"; log "relock: the merge request #$k of $RELOCK_MAIN_BRANCH, $url"
+  else log "relock: $RELOCK_MAIN_BRANCH is pushed, but GitHub did not open its merge request: the next night"; fi
+  rm -rf "$wt"
 }
 # The scan's item 4, printed for the prompt.
 relock_item() { # run-dir
@@ -7088,6 +7213,7 @@ IT
   if [[ ! -s "$run/relock.txt" ]]; then echo "   None is behind."
   elif [[ -n "$MAINT_HELD" ]]; then echo "   Behind ($run/relock.txt): the maintenance land is #$MAINT_N, already at work."
   else echo "   Behind ($run/relock.txt): the looper queues them after you, with your fixes of item 5, as one land (${MAINT_N:+#$MAINT_N}${MAINT_N:-a new \`$LABEL_BUG\`})."; fi
+  [[ ! -s "$run/relock-main.txt" ]] || echo "   Pins following tacplus main ($run/relock-main.txt): the looper opened their relock as a merge request of its own, with no issue (looper#344): file nothing for them."
   [[ ! -s "$run/relock-unread.txt" ]] || echo "   Some could not be read ($run/relock-unread.txt): check those yourself, and file one that lags as above."
 }
 # The scan's item 5 (looper#226), printed for the prompt.

@@ -30,7 +30,8 @@ case "$1 $2" in
   "issue comment") [[ ! -e "$FIX/refuse-comment-$3" ]] || { echo "GraphQL: Resource not accessible by integration (addComment)" >&2; exit 1; }
                    echo "comment $3 $(head -1 <<<"$7")" >> "$FIX/calls"; [[ "$7" != *"<!-- looper-merger"* ]] || echo "mark $3 $(tail -1 <<<"$7")" >> "$FIX/calls"; exit 0 ;;
   "issue edit") echo "edit $3 ${*:6}" >> "$FIX/calls"; exit 0 ;;
-  "issue create") echo "create ${*:3}" >> "$FIX/calls"; echo "https://github.com/tacplus-dev/alpha/issues/900"; exit 0 ;;
+  "issue create") [[ ! -e "$FIX/refuse-create" ]] || { echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; }
+                  echo "create ${*:3}" >> "$FIX/calls"; echo "https://github.com/tacplus-dev/${4#*/}/issues/900"; exit 0 ;;
 esac
 [[ "$1" == api ]] || { echo "stub gh: $*" >&2; exit 1; }
 shift; method=GET; jq=""; path=""; fields=()
@@ -512,6 +513,94 @@ has "$FIX/out" "release lines: 1 open pull requests"
 hasnt "$FIX/out" "release lines:"
 [[ "$(merger LOOPER_MERGER_RELEASE_EVERY=0)" == 0 ]] || fail "exit"
 has "$FIX/out" "release lines: 1 open pull requests"
+pass
+
+# --- the relock of tacplus main pins (looper#344): a merge request with no issue --
+# From looper/relock-main, its body carrying its tacplus range. Green, merged as
+# any, no issue told; red, closed (the repository stays on its pin), its range
+# reported on tacplus-dev/tacplus as one bug a range (a later repository red on
+# it comments there), said on the merge request once per head; conflicting or
+# its build an error, closed for the next night's scan to make again.
+O="$(printf '1%.0s' {1..40})"; N="$(printf '2%.0s' {1..40})"
+relock_mr() { # n [mergeable [state]]
+  mr "$1" 0 "${2:-true}" "${3:-success}"
+  jq -c --argjson n "$1" --arg b "The nightly relock.
+<!-- looper-relock-main old=$O new=$N -->" 'map(if .number == $n then .head.ref = "looper/relock-main" | .body = $b else . end)' "$FIX/api/pulls" > "$FIX/p" && mv "$FIX/p" "$FIX/api/pulls"
+  [[ "${3:-success}" == success ]] || { jq -c '.[0] += {description: "the gates full exited 1 (gates.log): FAIL test_widget; make: *** [gates] Error 1", target_url: "https://gitlab.com/tacplus-dev/build/-/pipelines/77"}' \
+    "$FIX/api/commits_h$1_statuses" > "$FIX/s" && mv "$FIX/s" "$FIX/api/commits_h$1_statuses"; }
+  echo '[]' > "$FIX/api/repos_tacplus-dev_tacplus_issues"
+}
+fixture relock-green
+relock_mr 7
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "merge pulls_7_merge sha=h7"
+hasnt "$FIX/calls" "comment "; hasnt "$FIX/calls" "edit "; hasnt "$FIX/calls" "create "
+pass
+
+fixture relock-red
+relock_mr 7 true failure
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "merge "
+has "$FIX/calls" "create --repo tacplus-dev/tacplus --title tacplus main 111111111111...222222222222 breaks a consumer's gates (the relock, alpha) --body"
+has "$FIX/calls" "The range: https://github.com/tacplus-dev/tacplus/compare/$O...$N"
+has "$FIX/calls" "- tacplus-dev/alpha is red on the relock to tacplus main \`222222222222\`: [#7](https://github.com/tacplus-dev/alpha/pull/7) at h7, \`looper/gates\` the gates full exited 1 (gates.log): FAIL test_widget; make: *** [gates] Error 1 (https://gitlab.com/tacplus-dev/build/-/pipelines/77)."
+has "$FIX/calls" "<!-- looper-relock-red $O...$N --> --label bug"
+has "$FIX/calls" "comment 7 The relock to tacplus main \`222222222222\` broke alpha's gates (\`looper/gates\` the gates full exited 1 (gates.log): FAIL test_widget"
+has "$FIX/calls" "reported as tacplus-dev/tacplus#900"
+has "$FIX/calls" "mark 7 <!-- looper-merger: relock red h7 -->"
+has "$FIX/calls" "PATCH issues_7 state=closed"
+has "$FIX/out" "#7: the relock to tacplus main 222222222222 is red at h7: closed, its range reported on tacplus-dev/tacplus#900"
+# Reported already at this head (its close refused then): closed alone, nothing reported again.
+: > "$FIX/calls"; echo '[{"body": "The relock broke it.\n<!-- looper-merger: relock red h7 -->"}]' > "$FIX/api/issues_7_comments"
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "create "; hasnt "$FIX/calls" "comment "
+has "$FIX/calls" "PATCH issues_7 state=closed"
+pass
+
+# Another repository red on the same range: a comment on its open bug, none filed.
+fixture relock-red-again
+relock_mr 8 true failure
+jq -n --arg b "A consumer is red.
+<!-- looper-relock-red $O...$N -->" '[{number: 54, body: "another range <!-- looper-relock-red 9...8 -->"}, {number: 55, body: $b}]' > "$FIX/api/repos_tacplus-dev_tacplus_issues"
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "create "
+has "$FIX/calls" "comment 55 tacplus-dev/alpha is red on the relock to tacplus main \`222222222222\`: [#8]"
+has "$FIX/calls" "reported as tacplus-dev/tacplus#55"
+has "$FIX/calls" "PATCH issues_8 state=closed"
+pass
+
+# The bug refused (the merger's App not on tacplus): said, the merge request left open for the next pass.
+fixture relock-red-refused
+relock_mr 8 true failure; touch "$FIX/refuse-create"
+[[ "$(merger)" == 0 ]] || fail "exit"
+hasnt "$FIX/calls" "PATCH "; hasnt "$FIX/calls" "comment "
+has "$FIX/out" "#8: red; no bug could be filed on tacplus-dev/tacplus (HTTP 403: Resource not accessible by integration): the next pass"
+pass
+
+# tacplus unreadable: nothing closed nor said, the next pass.
+fixture relock-red-unread
+relock_mr 8 true failure; rm "$FIX/api/repos_tacplus-dev_tacplus_issues"
+[[ "$(merger)" == 0 ]] || fail "exit"
+[[ ! -s "$FIX/calls" ]] || fail "acted with tacplus unread"
+has "$FIX/out" "#8: red; tacplus-dev/tacplus's open bugs could not be read: the next pass"
+pass
+
+fixture relock-conflict
+relock_mr 9 false; relock_mr 10 true error
+[[ "$(merger)" == 0 ]] || fail "exit"
+has "$FIX/calls" "comment 9 The merger closed this relock of tacplus main: it conflicts with main at h9"
+has "$FIX/calls" "mark 9 <!-- looper-merger: relock closed h9 -->"
+has "$FIX/calls" "PATCH issues_9 state=closed"
+has "$FIX/calls" "comment 10 The merger closed this relock of tacplus main: its build errored at h10"
+hasnt "$FIX/calls" "create "; hasnt "$FIX/calls" "edit "; hasnt "$FIX/calls" "merge "
+pass
+
+fixture relock-dry-run
+relock_mr 7 true failure; relock_mr 9 false
+[[ "$(merger -- --dry-run)" == 0 ]] || fail "exit"
+[[ ! -s "$FIX/calls" ]] || fail "a dry run wrote"
+has "$FIX/out" "#7: would close: the relock to tacplus main 222222222222 is red, its range reported on tacplus-dev/tacplus"
+has "$FIX/out" "#9: would close: it conflicts with main at h9 (a relock of tacplus main)"
 pass
 
 # --- ROADMAP.md is Jody's: merged only as repo-looper --roadmap-allowed says (looper#273)

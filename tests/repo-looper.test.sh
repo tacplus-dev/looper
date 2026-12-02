@@ -293,6 +293,15 @@ case "$url" in
       reply 401 'WWW-Authenticate: Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:tacplus-dev/tacplus/build:pull"'; exit 0
     fi
     reply 200 "$(ls "$k" | jq -Rsc '{tags: (split("\n") | map(select(. != "")))}')"; exit 0 ;;
+  # tacplus main's newest green build (looper#344): main-green's head, $FIX/main-green, and
+  # tacplus's build.lock at a commit, $FIX/tacplus-lock/<commit>; else HTTP 404.
+  https://api.github.com/repos/tacplus-dev/tacplus/commits/main-green)
+    if [[ -f "$FIX/main-green" ]]; then reply 200 "{\"sha\":\"$(cat "$FIX/main-green")\"}"; else reply 404 '{"message":"Not Found"}'; fi
+    exit 0 ;;
+  https://api.github.com/repos/tacplus-dev/tacplus/contents/build.lock\?ref=*)
+    k="$FIX/tacplus-lock/${url##*ref=}"
+    if [[ -f "$k" ]]; then reply 200 "$(cat "$k")"; else reply 404 '{"message":"Not Found"}'; fi
+    exit 0 ;;
   # Whether a tacplus line's branch holds a commit (looper#226): $FIX/compare/<base>...<head>
   # (its / a _) holds the comparison's status, else HTTP 404.
   https://api.github.com/repos/tacplus-dev/tacplus/compare/*)
@@ -4549,7 +4558,8 @@ git -C "$FIX/seed" commit -qam dated && git -C "$FIX/seed" push -q origin main
 rm -rf "$d"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-has "$(cat "$d/relock-unread.txt")" "Dockerfile: $B:20261101-fffffff@$(dg b): its line could not be told: no tacplus release branch holds its commit"
+# One no release branch holds is main's (looper#344): main-green unread, it is unread too.
+has "$(cat "$d/relock-unread.txt")" "Dockerfile: $B:20261101-fffffff@$(dg b): tacplus main: main-green's newest build could not be read"
 [[ ! -s "$d/relock.txt" ]] || fail "moved: $(cat "$d/relock.txt")"
 pass
 
@@ -6773,6 +6783,95 @@ OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fa
 has "$OUT" "maintenance: #5's merge request is open: left to it (looper#273)"
 [[ "$(origin rev-parse refs/heads/looper/mr-alpha-5)" == "$sha" ]] || fail "pushed again"
 [[ ! -e "$FIX/pulls/alpha-102.json" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "opened or filed again"
+pass
+
+# A pin following tacplus main (looper#344; tacplus-dev/tacplus#1154): the
+# nightly scan moves its commit: and build_image: together to main-green's
+# head and the build image of tacplus's build.lock there, forward only, and a
+# dated tacplus build image no release branch holds (a FROM) with them, every
+# other file naming the old image too; one commit on main, pushed to
+# looper/relock-main, its pull request opened with the range: no issue filed.
+# The same range again is left to its open one, or to its red close; a newer
+# main-green relocks again. Behind, the same, or diverged: left as it is.
+scenario retired-relock-main
+: > "$FIX/scan.sh"
+O="$(printf '1%.0s' {1..40})"; N="$(printf '2%.0s' {1..40})"; M="$(printf '3%.0s' {1..40})"
+printf '# Written by `tacplus pin`.\ntacplus: main\ncommit: %s\nbuild_image: %s:20261130-1111111@%s\n' "$O" "$B" "$(dg a)" > "$FIX/seed/tacplus.lock"
+printf 'FROM %s:20261130-1111111@%s AS build\nFROM ghcr.io/tacplus-dev/base:nonroot@%s\n' "$B" "$(dg a)" "$(dg b)" > "$FIX/seed/Dockerfile"
+printf 'default:\n  image: %s:20261130-1111111@%s\n' "$B" "$(dg a)" > "$FIX/seed/.gitlab-ci.yml"
+printf 'The image was %s:20261130-1111111@%s.\n' "$B" "$(dg a)" > "$FIX/seed/NOTES.md"
+git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "pinned to main" && git -C "$FIX/seed" push -q origin main
+echo '[{"tag_name":"v2.6.13","draft":false,"prerelease":false}]' > "$FIX/releases.json"
+mkdir -p "$FIX/registry/tacplus-dev/tacplus/build" "$FIX/registry/tacplus-dev/base" "$FIX/compare" "$FIX/tacplus-lock"
+dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"; dg b > "$FIX/registry/tacplus-dev/base/nonroot"
+echo "$N" > "$FIX/main-green"; printf '# The CI image.\nbuild_image: %s:20261201-2222222@%s\n' "$B" "$(dg e)" > "$FIX/tacplus-lock/$N"
+echo ahead > "$FIX/compare/$O...$N"; echo ahead > "$FIX/compare/1111111...$N"
+main0="$(origin rev-parse main)"
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
+[[ "$(cat "$d/relock-main.txt")" == "tacplus.lock: tacplus main 111111111111 → 222222222222 (https://github.com/tacplus-dev/tacplus/compare/$O...$N)
+tacplus.lock: $B:20261130-1111111@$(dg a) → $B:20261201-2222222@$(dg e) (tacplus main 111111111111 → 222222222222)
+Dockerfile: $B:20261130-1111111@$(dg a) → $B:20261201-2222222@$(dg e) (tacplus main 1111111 → 222222222222, https://github.com/tacplus-dev/tacplus/compare/1111111...$N)
+.gitlab-ci.yml: $B:20261130-1111111@$(dg a) → $B:20261201-2222222@$(dg e) (with its pin, tacplus main)" ]] ||
+  fail "relock-main.txt: $(cat "$d/relock-main.txt" 2>&1) $OUT"
+[[ ! -s "$d/relock.txt" && ! -s "$d/relock-unread.txt" ]] || fail "a release move or unread: $(cat "$d/relock.txt" "$d/relock-unread.txt")"
+# No issue: none filed, none labelled.
+[[ ! -e "$FIX/issues/alpha-5.json" ]] || fail "an issue filed: $(jq -r .title "$FIX/issues/alpha-5.json")"
+[[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
+sha="$(origin rev-parse refs/heads/looper/relock-main)"
+[[ "$(origin rev-parse "$sha^")" == "$main0" ]] || fail "the relock's branch: $(origin log --oneline "$sha")"
+[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == ".gitlab-ci.yml Dockerfile tacplus.lock" ]] || fail "the relock: $(origin diff --stat main "$sha")"
+[[ "$(origin show "$sha:tacplus.lock")" == "# Written by \`tacplus pin\`.
+tacplus: main
+commit: $N
+build_image: $B:20261201-2222222@$(dg e)" ]] || fail "tacplus.lock: $(origin show "$sha:tacplus.lock")"
+has "$(origin show "$sha:Dockerfile")" "FROM ghcr.io/tacplus-dev/base:nonroot@$(dg b)"
+m="$(origin log -1 --format=%B "$sha")"
+has "$m" "Relock to tacplus main 222222222222"; has "$m" "tacplus.lock: tacplus main 111111111111 → 222222222222 (https://github.com/tacplus-dev/tacplus/compare/$O...$N)"
+pr="$(cat "$FIX/pulls/alpha-101.json")"
+[[ "$(jq -r '.head.ref + " " + .head.sha' <<<"$pr")" == "looper/relock-main $sha" ]] || fail "the merge request: $pr"
+[[ "$(jq -r .title <<<"$pr")" == "Relock to tacplus main 222222222222" ]] || fail "its title: $(jq -r .title <<<"$pr")"
+b="$(jq -r .body <<<"$pr")"; has "$b" "<!-- looper-relock-main old=$O new=$N -->"; has "$b" "The tacplus range: https://github.com/tacplus-dev/tacplus/compare/$O...$N."
+has "$b" "- tacplus.lock: tacplus main 111111111111 → 222222222222"; lacks "$b" "looper-mr issue="
+has "$(cat "$d/prompt.md")" "Pins following tacplus main ($d/relock-main.txt): the looper opened their relock as a merge request of its own"
+# The same range the next night: left to the open one.
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$OUT" "relock: tacplus main 111111111111...222222222222 is open already (#101): left to it"
+[[ "$(origin rev-parse refs/heads/looper/relock-main)" == "$sha" ]] || fail "pushed again"
+# Closed red (the merger's mark on it): not made again on that range.
+jq '.state = "closed"' "$FIX/pulls/alpha-101.json" > "$FIX/x" && mv "$FIX/x" "$FIX/pulls/alpha-101.json"
+jq -n '{number: 101, title: "Relock", state: "CLOSED", labels: [], body: "", comments: [{body: "The relock broke it.\n<!-- looper-merger: relock red h -->"}]}' > "$FIX/issues/alpha-101.json"
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$OUT" "relock: tacplus main 111111111111...222222222222 came back red already (#101): left until main-green moves"
+[[ "$(origin rev-parse refs/heads/looper/relock-main)" == "$sha" && ! -e "$FIX/pulls/alpha-102.json" ]] || fail "made again on a red range"
+# Closed for a conflict (no red mark): made again on main.
+jq '.comments = [{body: "<!-- looper-merger: relock closed h -->"}]' "$FIX/issues/alpha-101.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-101.json"
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$(jq -r .body "$FIX/pulls/alpha-102.json")" "<!-- looper-relock-main old=$O new=$N -->"
+jq '.state = "closed"' "$FIX/pulls/alpha-102.json" > "$FIX/x" && mv "$FIX/x" "$FIX/pulls/alpha-102.json"
+# main-green moves: relocked again, a new pull request.
+echo "$M" > "$FIX/main-green"; cp "$FIX/tacplus-lock/$N" "$FIX/tacplus-lock/$M"; echo ahead > "$FIX/compare/$O...$M"; echo ahead > "$FIX/compare/1111111...$M"
+rm -rf "$FIX"/project/looper-runs/*-scan
+OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+has "$(origin show refs/heads/looper/relock-main:tacplus.lock)" "commit: $M"
+has "$(jq -r .body "$FIX/pulls/alpha-103.json")" "<!-- looper-relock-main old=$O new=$M -->"
+# Forward only: main-green behind the pin, or the same, moves nothing; diverged is unread.
+for st in behind identical diverged; do
+  echo "$st" > "$FIX/compare/$O...$M"; echo "$st" > "$FIX/compare/1111111...$M"
+  [[ "$st" != identical ]] || echo "$O" > "$FIX/main-green"
+  rm -rf "$FIX"/project/looper-runs/*-scan
+  OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+  d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
+  [[ ! -s "$d/relock-main.txt" && ! -s "$d/relock.txt" ]] || fail "$st moved: $(cat "$d/relock-main.txt" "$d/relock.txt")"
+  [[ ! -e "$FIX/pulls/alpha-104.json" ]] || fail "$st: a pull request opened"
+  echo "$M" > "$FIX/main-green"
+done
+has "$(cat "$d/relock-unread.txt")" "tacplus.lock: tacplus main 111111111111: main-green 333333333333 is diverged of it, not ahead: left as it is"
+has "$(cat "$d/relock-unread.txt")" "Dockerfile: $B:20261130-1111111@$(dg a): tacplus main: main-green 333333333333 is diverged of it, not ahead: left as it is"
+[[ ! -e "$FIX/issues/alpha-5.json" ]] || fail "an issue filed: $(jq -r .title "$FIX/issues/alpha-5.json")"
 pass
 
 # A proposal on a looper VM (looper#273): its --land opens a merge request,
