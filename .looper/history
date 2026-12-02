@@ -1,0 +1,1 @@
+- 2026-12-02 looper issue tacplus branch releases still red at publish: ci/ pins the looper image of 15d4fba, before #302's fix (#315)
