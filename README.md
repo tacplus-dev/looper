@@ -1440,8 +1440,7 @@ change a repository:
   GitLab's job token (and the clone URL that holds it) are dropped, so the repository's code holds only the
   read-only token;
 - **publish** has no registry secret: its GitLab `id_token` (`GCP_ID_TOKEN`) is exchanged through Workload Identity
-  Federation (`GCP_WIF_PROVIDER`, a project variable, and `GCP_PUBLISH_SA` if the hub's binding goes through a
-  service account) for a short-lived token holding `artifactregistry.writer` on that repository. GCP trusts only
+  Federation (`GCP_WIF_PROVIDER` and `GCP_PUBLISH_SA`, project variables, tacplus-dev/cloud#148) for a short-lived token holding `artifactregistry.writer` on that repository. GCP trusts only
   this project's protected tags; a branch release's publish, its protected main, as the release account, on the
   release registry alone (Release builds by branch, below).
 
@@ -1495,9 +1494,12 @@ ref). `ci/build.gitlab-ci.yml` carries the three values from cloud's ci stack ou
 job, the provider as its `id_token`'s literal audience, by those names (a project variable takes precedence over a
 job's of the same name, so a job's `GCP_WIF_PROVIDER` would lose to the tags' provider); a release with any of them
 unset is refused in its plan (red, nothing built or published), never published to the tags' registry. A tag's
-release (`vX.Y.Z`) goes through `GCP_WIF_PROVIDER` to the build project's `BUILD_REGISTRY`, which has no default (the
-project that held it is being deleted, tacplus-dev/cloud#15): a tag's release with none is refused in its plan and its
-publish, and where tags publish (the path `tacplus.lock`s' `build_image` pins) is tacplus-dev/tacplus#223's to move.
+release (`vX.Y.Z`) goes through `GCP_WIF_PROVIDER` to the build project's `BUILD_REGISTRY`, as `GCP_PUBLISH_SA`: since
+tacplus-dev/tacplus#223 (closed 2026-12-02, its option B: `base` and `build` stay on ghcr.io, so no `tacplus.lock` pin
+moves) and tacplus-dev/cloud#148, the same release registry, `<repo>:X.Y.Z` beside the branches'
+`<repo>:<branch>-<commit>`, the same `release-publish` account, through the provider `tacplus-dev-build-tags`, which
+admits only this project's protected tags in its protected environment `registry`. Cloud's gitlab stack sets the three
+variables. `BUILD_REGISTRY` still has no default here: a tag's release with none is refused in its plan and its publish.
 
 A branch release of a commit with **no root `Dockerfile`** (looper#302: tacplus, the compiler, publishes its images
 through its own workflow and has none) publishes **no image**: its publish job passes, saying `publish: <repo> has no
@@ -1599,7 +1601,8 @@ custom executor runs each job in a fresh macOS VM cloned from the job's `image:`
 **One-time setup of tacplus-dev/build** (done 2026-10-29 unless marked): the reader app's variables (looper#12);
 pipeline variables forbidden; job tokens cannot push to the project; group runners off, so only the build runner
 takes its jobs; release tags `*/v*` protected (Maintainers create them); `.gitlab-ci.yml` from `ci/build.gitlab-ci.yml`.
-Left to the hub: the build runner above, and `GCP_WIF_PROVIDER` with its binding (tacplus-dev/tacplus#223).
+Left to the hub: the build runner above. `BUILD_REGISTRY`, `GCP_WIF_PROVIDER` and `GCP_PUBLISH_SA` are tacplus-dev/cloud's
+(its gitlab stack, cloud#148), once its `apply:ci` and `apply:gitlab` run.
 
 ### Formal verification
 
