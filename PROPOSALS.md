@@ -4,6 +4,16 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **A change to `ci/build.gitlab-ci.yml` files its copy's bump in cloud** (2026-12-02, #363; tacplus-dev/cloud#151):
+  tacplus-dev/build runs cloud's copy of the file at `build_ci_commit` (cloud's `stacks/gitlab/main.tf`,
+  `ci/build-ci.sh`). Nothing here notices when that copy falls behind `ci/`. #293's retired-line skip was in `ci/`'s
+  image from #334 (`3056112`, 2026-12-01), but the copy stayed at `3515cbe`. The branch release went on building
+  operator's retired `release/0.1`, red three more times (operator#72), until #363 traced it to the copy. Next: a
+  land that changes `ci/build.gitlab-ci.yml` opens (or updates) the cloud issue to move `build_ci_commit` to its
+  commit, as `looper:hub-copy` does for `ci/tacplus-dev.gitlab-ci.yml` (`HUB_COPIES`). Or the recap compares the
+  copy's `default.image` with `ci/`'s, as it already compares `:main`'s digest with the pin. Why: every fix that
+  lives in the build's image or its CI file is dead until the copy moves, and the issue it fixes is closed as done
+  meanwhile.
 - **`--land` refuses a fix to text that main-green does not have yet** (2026-12-01, #319; looper#250): #336 removes
   #334's duplicated PROPOSALS lines, which are on main (3056112) but not on main-green (d80c9ff, its rolling check
   pending since 15:29Z). `--land` rebased the fix onto main-green, where the lines are absent, and turned it into an
