@@ -53,6 +53,19 @@
 # A merged one gets "The merger merged" on its issue, and its looper:landing
 # and looper:merge-request removed, so the issue's next run reports and closes it.
 #
+# The relock of tacplus main pins (looper#344), from the branch
+# looper/relock-main: a merge request with no issue, one mechanical commit the
+# nightly scan made, its body carrying its tacplus range
+# (`<!-- looper-relock-main old=OLD new=NEW -->`). Green and clean, it merges
+# as any. Red (failure), nothing of it lands, the repository stays on its pin:
+# the merger reports the range on tacplus-dev/tacplus (LOOPER_MERGER_TACPLUS,
+# default tacplus), a `bug` carrying `<!-- looper-relock-red OLD...NEW -->`,
+# one open a range (a later repository red on it adds a comment there), naming
+# the repository, the gate and its log's end (the status's description and
+# link); says it on the merge request, the consumer's record of what broke it,
+# once per head; and closes it. Conflicting, or its build an error, it is
+# closed with why: the next night's scan makes it again on main.
+#
 # A pull request into a release line, release/X.Y (looper#317: nothing merged
 # them, and tacplus#390 held 25 issues three weeks), from a branch of the same
 # repository, oldest first, is one of:
@@ -121,7 +134,7 @@
 # pass, a reader's for --dry-run), LOOPER_ORG, LOOPER_MERGER_TRUSTED,
 # LOOPER_MERGER_CONTEXT, LOOPER_MERGER_GATE, LOOPER_MERGER_GATE_TIMEOUT
 # (seconds, default 300), LOOPER_MERGER_SHADOW, LOOPER_MERGER_SHADOW_TIMEOUT,
-# LOOPER_MERGER_DIR, LOOPER_MERGER_RELEASE_EVERY, LOOPER_MERGER_ROADMAP; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
+# LOOPER_MERGER_DIR, LOOPER_MERGER_RELEASE_EVERY, LOOPER_MERGER_ROADMAP, LOOPER_MERGER_TACPLUS; the gate's own (LOOPER_CHECK_LOGIN, the check's login,
 # whose statuses alone it reads; LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -136,6 +149,8 @@ SHADOW_TIMEOUT="${LOOPER_MERGER_SHADOW_TIMEOUT:-600}"
 DIR="${LOOPER_MERGER_DIR:-$HOME/looper-merger}"
 RELEASE_EVERY="${LOOPER_MERGER_RELEASE_EVERY:-1800}"
 read -ra ROADMAP <<<"${LOOPER_MERGER_ROADMAP:-$HERE/repo-looper}"
+RELOCK_MAIN="looper/relock-main"   # repo-looper's RELOCK_MAIN_BRANCH (looper#344)
+TACPLUS="${LOOPER_MERGER_TACPLUS:-tacplus}"
 
 usage() { sed -n '/^#   looper-merger pass/,/^#$/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
@@ -144,6 +159,66 @@ status_of() { # sha context
   gh api "repos/$R/commits/$1/statuses?per_page=100" | jq -r --arg ctx "$2" --arg trusted "$LOOPER_MERGER_TRUSTED" '
     ($trusted | split(",") | map(select(. != ""))) as $t
     | first(.[] | select(.context == $ctx and ((.creator.login // "") as $l | $t | index($l)))) | .state // empty'
+}
+
+# The newest status CONTEXT of SHA set by a trusted login, as JSON ({state, description, target_url}), or nothing.
+status_json() { # sha context
+  gh api "repos/$R/commits/$1/statuses?per_page=100" | jq -c --arg ctx "$2" --arg trusted "$LOOPER_MERGER_TRUSTED" '
+    ($trusted | split(",") | map(select(. != ""))) as $t
+    | first(.[] | select(.context == $ctx and ((.creator.login // "") as $l | $t | index($l)))) | {state, description, target_url} // empty'
+}
+
+# Closes a merge request with its reason, its mark once per head: 1 when it could not.
+close_mr() { # pr text mark
+  if ! gh api "repos/$R/issues/$1/comments?per_page=100" --jq '.[].body' | grep -qF -- "$3"; then
+    forge_issue_comment "$REPO" "$1" "$2
+$3" >/dev/null || { log "#$1: could not comment its closing: the next pass"; return 1; }
+  fi
+  # The issues endpoint: the merger's token holds issues write, not pull requests (README, The merger).
+  gh api -X PATCH "repos/$R/issues/$1" -f state=closed >/dev/null || { log "#$1: GitHub refused to close it: the next pass"; return 1; }
+}
+
+# A relock of tacplus main red (looper#344): its range reported on tacplus,
+# one bug open a range, said on the merge request, which is closed.
+relock_red() { # pr head body
+  local pr="$1" head="$2" old new st desc url mark t what err
+  read -r old new <<<"$(sed -n -E 's/.*<!-- looper-relock-main old=([0-9a-f]+) new=([0-9a-f]+) -->.*/\1 \2/p' <<<"$3" | head -n 1)"
+  [[ -n "$new" ]] || { log "#$pr: a relock red at ${head:0:7} naming no tacplus range: waits"; return 0; }
+  st="$(status_json "$head" "$CONTEXT")" || die "$R: could not read #$pr's statuses"
+  desc="$(jq -r '.description // ""' <<<"$st")"; url="$(jq -r '.target_url // ""' <<<"$st")"
+  mark="<!-- looper-merger: relock red $head -->"
+  if [[ -n "$DRY" ]]; then log "#$pr: would close: the relock to tacplus main ${new:0:12} is red, its range reported on $LOOPER_ORG/$TACPLUS"; return 0; fi
+  # Reported already at this head (its close refused): closed only.
+  if ! gh api "repos/$R/issues/$pr/comments?per_page=100" --jq '.[].body' | grep -qF -- "$mark"; then
+    t="$(gh api "repos/$LOOPER_ORG/$TACPLUS/issues?state=open&labels=$LABEL_BUG&per_page=100" \
+           --jq "[.[] | select(.body // \"\" | contains(\"<!-- looper-relock-red $old...$new -->\")) | .number] | min // empty")" ||
+      { log "#$pr: red; $LOOPER_ORG/$TACPLUS's open bugs could not be read: the next pass"; return 0; }
+    what="$R is red on the relock to tacplus main \`${new:0:12}\`: [#$pr](https://github.com/$R/pull/$pr) at ${head:0:7}, \`$CONTEXT\` ${desc:-failed}${url:+ ($url)}. It stays on its pin, tacplus main \`${old:0:12}\`."
+    if [[ -n "$t" ]]; then
+      err="$(forge_issue_comment "$TACPLUS" "$t" "$what" 2>&1 >/dev/null)" || { log "#$pr: red; $LOOPER_ORG/$TACPLUS#$t could not be told: $(tr '\n' ' ' <<<"$err" | sed 's/ *$//'): the next pass"; return 0; }
+    else
+      t="$(forge_issue_create "$TACPLUS" "tacplus main ${old:0:12}...${new:0:12} breaks a consumer's gates (the relock, $REPO)" "A consumer pinned to tacplus main is red on its nightly relock to main's newest green build (tacplus-dev/looper#344; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, rule 5): a change in this range broke its gates.
+
+The range: https://github.com/$LOOPER_ORG/$TACPLUS/compare/$old...$new
+
+- $what
+
+Each consumer red on the same range is a comment below. The relock moves both the commit and the build image main's gates ran it in (tacplus#1154): the break is in one of them. Fix it on main; the next main-green relocks them again.
+
+<!-- looper-relock-red $old...$new -->" "$LABEL_BUG" 2>"$DIR/relock-red.err")" ||
+        { log "#$pr: red; no bug could be filed on $LOOPER_ORG/$TACPLUS ($(tr '\n' ' ' < "$DIR/relock-red.err" | sed 's/ *$//')): the next pass"; return 0; }
+    fi
+  fi
+  close_mr "$pr" "The relock to tacplus main \`${new:0:12}\` broke $REPO's gates (\`$CONTEXT\` ${desc:-failed}${url:+, $url}): the tacplus range [compare/${old:0:12}...${new:0:12}](https://github.com/$LOOPER_ORG/$TACPLUS/compare/$old...$new)${t:+, reported as $LOOPER_ORG/$TACPLUS#$t}. The merger closed this: $REPO stays on its pin, and the nightly scan relocks it again once main-green moves (looper#344)." "$mark" || return 0
+  log "#$pr: the relock to tacplus main ${new:0:12} is red at ${head:0:7}: closed, its range reported${t:+ on $LOOPER_ORG/$TACPLUS#$t}"
+}
+
+# A relock of tacplus main that cannot merge as it is (a conflict, its build an
+# error): closed with why; the next night's scan makes it again on main.
+relock_close() { # pr head why
+  if [[ -n "$DRY" ]]; then log "#$1: would close: $3 (a relock of tacplus main)"; return 0; fi
+  close_mr "$1" "The merger closed this relock of tacplus main: $3, and the merger resolves nothing. The next night's scan makes it again on main (looper#344)." "<!-- looper-merger: relock closed $2 -->" &&
+    log "#$1: closed: $3 (a relock of tacplus main)"
 }
 
 # The rolling check's gate for a clean merge request: GATE_SAYS its line;
@@ -241,11 +316,18 @@ main_pass() { # prs
     iss="$(issue_of "$ref" "$body")"
     [[ "$(jq -r .fork <<<"$pr")" == false ]] || { log "#$n: from a fork: never merged"; continue; }
     st="$(status_of "$head" "$CONTEXT")" || die "$R: could not read #$n's statuses"
+    if [[ "$ref" == "$RELOCK_MAIN" ]]; then
+      case "$st" in
+        failure) relock_red "$n" "$head" "$body"; continue ;;
+        error) relock_close "$n" "$head" "its build errored at ${head:0:7}"; continue ;;
+      esac
+    fi
     [[ "$st" == success ]] || { log "#$n: not green at ${head:0:7} ($CONTEXT ${st:-none}): waits"; continue; }
     mergeable="$(gh api "repos/$R/pulls/$n" --jq '.mergeable')" || die "$R: could not read #$n"
     case "$mergeable" in
       true) ;;
-      false) send_back "$n" "$head" "$iss"; continue ;;
+      false) if [[ "$ref" == "$RELOCK_MAIN" ]]; then relock_close "$n" "$head" "it conflicts with main at ${head:0:7}"
+             else send_back "$n" "$head" "$iss"; fi; continue ;;
       *) log "#$n: GitHub has not computed its mergeability yet: the next pass"; continue ;;
     esac
     roadmap_ok "$n" "$head" "$iss" "$(jq -r '.baseSha // empty' <<<"$pr")" || continue

@@ -4,17 +4,6 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
-- **Tacplus main pins relocked with no issue, a red relock reported on tacplus** (2026-12-01, #344; parent
-  tacplus-dev/tacplus#1154, whose approval it does not inherit; overlaps #342 item 2): a pin file whose `tacplus:` is
-  `main` moves `commit:` and `build_image:` together to main-green's head and the `build_image:` of tacplus's
-  build.lock at it, forward only (the compare API's `ahead`), its record line naming `compare/<old>...<new>`; no
-  release rule moves its image alone, and a main-built dated tag is main's, not unread. Its moves go as one commit
-  on an issue-less pull request, `looper/relock-main`, which the kicker builds and the merger merges. Red, the merger
-  closes it (the pin stays) and files one `bug` on tacplus per range (later repositories comment), naming the
-  repository, the gate and its log's end (the status's description) and the range. Why: rule 5 of
-  `decisions/release-cycle-2026-12-01.md`; today the relock splits a main pin's image from its commit, reports a
-  main build as unread, and files a ceremony issue per repository. Needs Jody: the bug's key, the merger writing to
-  tacplus, building on main-green.
 - **`--land` refuses a fix to text that main-green does not have yet** (2026-12-01, #319; looper#250): #336 removes
   #334's duplicated PROPOSALS lines, which are on main (3056112) but not on main-green (d80c9ff, its rolling check
   pending since 15:29Z). `--land` rebased the fix onto main-green, where the lines are absent, and turned it into an
@@ -1334,6 +1323,13 @@ the looper then marks it `promoted` or `declined` here with the date.
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
 
 ## Promoted / declined
+- **Tacplus main pins relocked with no issue, a red relock reported on tacplus** (2026-12-01, #344; parent
+  tacplus-dev/tacplus#1154): promoted 2026-12-01 (ROADMAP.md 2d41470, part of tacplus#1154's approved scope; hub,
+  2026-12-01), built by #344: a `tacplus: main` pin moves commit and image together to main-green's build, forward
+  only, as an issue-less pull request from `looper/relock-main`, which the kicker builds and the merger merges, or,
+  red, closes and reports on tacplus as one `bug` a range. Left: the merger's App (`tacplus-merger`) must be installed
+  on tacplus-dev/tacplus with issues write for the red report (the design's question 3); until then its report is
+  logged as refused and retried each pass, and the pull request stays open, red.
 - **A VM's builds fetch crates through the crates.io proxy** (2026-11-30, #310; tacplus-dev/cloud#136): promoted
   2026-12-01 (ROADMAP.md, Jody decided the proxy on 2026-11-30) and built in #310: `looper-vm build` probes
   `LOOPER_CRATES_MIRROR`'s `config.json` and, on a registry's answer, writes crates-io's replacement into

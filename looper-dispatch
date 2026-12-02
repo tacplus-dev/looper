@@ -253,6 +253,7 @@ BUILD_CREATOR="${LOOPER_BUILD_CREATOR:-tacplus-reader[bot]}"
 MR_CONTEXT="${LOOPER_MR_CONTEXT:-looper/gates}"
 BUILD_START="${LOOPER_BUILD_START:-3600}"
 MR_STARTED="${LOOPER_MR_STARTED:-$HOME/.cache/looper-mr-builds}"
+RELOCK_MAIN_BRANCH="looper/relock-main"   # repo-looper's (looper#344)
 merge_requests() {
   local repo n st k url
   [[ -n "$VM_REPOS" && "$LOOPER_FORGE" == github ]] || return 0
@@ -262,6 +263,13 @@ merge_requests() {
       read -r st k url _ <<<"$(forge_mr_state "$repo" "$(forge_mr_branch "$repo" "$n")" 2>/dev/null)" || continue
       if [[ "$st" == open ]]; then mr_status "$repo" "$n" "$k" "$url"; fi
     done
+  done
+  # The relock of tacplus main pins (looper#344): a merge request with no
+  # issue, from RELOCK_MAIN_BRANCH, a VM repository's built as any.
+  gh search prs --owner "$LOOPER_ORG" --state open --head "$RELOCK_MAIN_BRANCH" --limit 200 --json repository,number,url \
+       --jq '.[] | "\(.repository.name) \(.number) \(.url)"' | while read -r repo k url; do
+    [[ -n "$k" ]] && vm_repo "$repo" || continue
+    mr_status "$repo" relock-main "$k" "$url"
   done
 }
 mr_status() { # repo issue pr url
