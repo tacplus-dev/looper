@@ -41,10 +41,11 @@ token:
   run: tests/looper-token.test.sh && tests/looper-ruleset.test.sh
   minutes: 1
   paths: [/looper-token, /looper-ruleset, tests/looper-token.test.sh, tests/looper-ruleset.test.sh]
+# The image's tacplus, its base build image's own (looper#15), and the smoke that checks it.
 tacplus:
   run: tests/tacplus.test.sh
-  minutes: 2
-  paths: [/tacplus, tests/tacplus.test.sh]
+  minutes: 1
+  paths: [/looper-smoke, tests/tacplus.test.sh]
 runner:
   run: tests/runner-image.test.sh
   minutes: 2

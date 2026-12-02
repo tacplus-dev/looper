@@ -71,28 +71,26 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   The platform roadmap's own nightly scan is instead the suggestion pass for the whole platform: up to 5 evidenced
   suggestions a night in tacplus-dev/roadmap `suggestions/`, for Jody's daily review. See [Suggestions](#suggestions).
 - **The image** is the tacplus build image (the complete build environment) plus the claude CLI and
-  these scripts. It has **no tacplus binary**: `tacplus` is a wrapper that runs the released tacplus the
-  repository's `tacplus.lock` pins, else the newest patch of its floor (`tacplus:` in tacplus.yaml or
-  fleet.yaml), in `ghcr.io/tacplus-dev/tacplus/build:<MAJOR.MINOR>`, the build image of that line (which
-  has Go and every SDK), always at its latest patch, as a sibling container on the worker's docker socket
-  (looper#27; the `tacplus/tacplus` compiler image, which had no Go, is retired, tacplus#193). The binary
-  is checked against its release's `checksums.txt` and cached under the work directory. The work
-  directory is under the runner's `/builds` bind mount, the same path on the worker and in every
-  container, so sibling containers see the same files. `looper-smoke` (run on every image build with
-  the host's docker socket) generates a Go repository through it. A land does not wait for the image
+  these scripts. Its `tacplus` is the build image's own launcher (looper#15; `tacplus-dev/roadmap:
+  decisions/deterministic-builds-2026-10-27.md`): in a repository it runs exactly the release `tacplus.lock` pins,
+  natively, when that pin is of the image's line, and refuses otherwise; outside one, its line's newest patch. A
+  model runs it to learn its commands and to try things; **its runs are never the verdict**, a build's is
+  ([The flow](#the-flow-branch-build-land)). The looper adds no tacplus of its own: its wrapper, which ran a release in
+  a sibling container on the worker's docker socket (looper#27), is gone, since no model has a container runtime
+  (looper#73). `looper-smoke` (run on every image build) checks that the image's `tacplus` is its base's, by the
+  base's binaries' sha256 the Dockerfile records; the base's own smoke generates every language with it. A land does not wait for the image
   build (GitHub Actions' `image` workflow, after the push to main): when a run on main fails, `image-failed`
   opens a `bug` issue here, or comments on the one open, with the run, the commit and the failed step's log
   (looper#58; `tests/image-failed.test.sh`).
 - **GitHub credentials in containers** (looper#11): since tacplus 2.4 a repository's `depends` resolve
-  through the private `tacplus-dev/registry`, so tacplus clones from GitHub in its container. The wrapper
-  gives it, through its environment alone (`DOCKER_GITHUB_CREDS` in `looper-lib.sh`), a git credential
+  through the private `tacplus-dev/registry`, so tacplus clones from GitHub in a build's container. Each
+  `docker run` of something that clones from GitHub gives it, through its environment alone (`DOCKER_GITHUB_CREDS` in `looper-lib.sh`), a git credential
   helper for `https://github.com` and no other host, which answers from `$GH_TOKEN` (else
   `$GITHUB_TOKEN`) when git asks, and drops any other helper for github.com so none stores it. The token
-  is only inherited by the container: it is on no command line, in no file and in no image. Any other
-  `docker run` of something that clones from GitHub passes the same `"${DOCKER_GITHUB_CREDS[@]}"`.
+  is only inherited by the container: it is on no command line, in no file and in no image.
 
 ```sh
-tests/tacplus.test.sh                      # which tacplus: the pin, else the floor's newest patch (looked up at most every ten minutes), in build:<line>, never tacplus/tacplus; a checksum mismatch refused; its credentials against a stub git server: github.com gets the token, any other host none, nothing on disk or command line holds it; a failure prints the server's log with every credential's secret redacted
+tests/tacplus.test.sh                      # the image's tacplus is its base's (looper#15): no wrapper in the repository or the Dockerfile's COPY; looper-smoke refuses a tacplus that is not the base image's own, none, or a base that names none
 ```
 
 ## Issues
@@ -2209,6 +2207,34 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
 - **Idle exit.** With no report running and no ready issue for `LOOPER_VM_IDLE_MINUTES` (15), it exits 0 and the VM
   shuts down (scale to zero); a list that fails counts as none.
 
+### The flow: branch, build, land
+
+**An issue reaches main only on a passing build of exactly the commit that merges** (looper#15;
+`tacplus-dev/roadmap:decisions/deterministic-builds-2026-10-27.md`: the looper image is not the build image, and a
+looper's own runs are never the verdict). The looper image carries the agent, git, gh and the build image's own
+`tacplus` launcher, to learn its commands with; the build is the pinned build image, with no agent.
+
+1. **Work on the issue's branch** `looper/NAME-N`: commit there; checkpoints push it.
+2. **Start a build** of the committed head: `repo-looper --issue N --build`, a local build on the looper VM
+   ([above](#the-looper-vm)), its verdict and its log the report's to read. Red: read the log, fix, build again.
+   It is feedback only.
+3. **`--land`**: the report's commits on `main-green`, built again on the gate set their diff calls for (or the
+   same tree's green `--build` taken as is); red opens nothing (exit 4), so a failing build is iterated on and never
+   landed; green pushes exactly that commit to `looper/mr-NAME-N` and opens its merge request with its evidence
+   ([below](#the-merge-request)). The run ends there.
+4. **The verdict is a build off the VM**: the kicker builds the merge request's head in the build project, which sets
+   the commit status `looper/gates`, the only status the merger reads; no report can set it.
+5. **The merger merges** a merge request only on that green status, at exactly its green head
+   ([The merger](#the-merger)); a conflict or a red one goes back to the issue, whose next run fixes it and lands again.
+6. **The issue's next run closes it**, its comment linking the build it was merged on: the prompt names that build
+   (the `looper/gates` status's link on the merged head), or says none was found, and then no gate is claimed to
+   have passed. Releases are cut from main's builds.
+
+```sh
+tests/repo-looper.test.sh   # vm-mr-red: a red build opens nothing and lands nothing; vm-mr-green: only a green build's exact commit is pushed and proposed, and once merged its next run's prompt names the looper/gates build of its head, the reader app's alone, for the closing comment to link; vm-mr-merged-no-build: none found, it says so, and that no gate is claimed
+tests/looper-merger.test.sh # a merge request merged only on a trusted green looper/gates of its head, at that head
+```
+
 ### The merge request
 
 **On a looper VM a report's `--land` opens a merge request instead of queueing a land** (looper#250;
@@ -3289,8 +3315,8 @@ from GitLab straight into the variables; no agent handles them. `G=https://gitla
    tacplus-dev's ([Infrastructure](#infrastructure)): docker-autoscaler on GCE, arm64 (the image is arm64), a fresh
    VM for every job (`capacity_per_instance = 1`, `max_use_count = 1`), the image family `runner-arm64-docker` and
    its readiness gate ([A fresh VM is ready before its job](#a-fresh-vm-is-ready-before-its-job)), the workers'
-   `/builds` bind-mounted at the same path and the docker socket given to the jobs (the `tacplus` wrapper's sibling
-   containers), and a Google account of its own that may pull the tacplus build images and nothing else. Never
+   `/builds` bind-mounted at the same path and the docker socket given to the jobs (the sibling
+   containers of their builds), and a Google account of its own that may pull the tacplus build images and nothing else. Never
    tacplus-dev's runner: SeaBeam's jobs never share a VM with tacplus-dev's.
 7. **Checked**, before the schedules are on: a web pipeline on `main` runs `looper-plan`, whose log lists SeaBeam's
    ready issues or none; then one SeaBeam issue, labelled `approved`, is worked end to end (taken, worked,
