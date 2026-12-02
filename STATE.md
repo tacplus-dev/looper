@@ -4,7 +4,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
-  `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
+  `build:2.8` environment (#1, #26, #102, #270, #359); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
 - **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
   GitLab (a repository on no looper VM, or whose VM did not start, waits for it; a VM is started as its group's stopped
   VM, `startInstances`, its cache disk kept, when the group has one, else by sizing the group to 1, #339); `--land` off a looper VM refuses, on one it opens
@@ -522,14 +522,14 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   no release line yet; the image's Syft carries GO-2026-6905 (github.com/blakesmith/ar, no fixed version: a crafted
   `.deb` panics it and fails the security run closed), accepted in `security-exceptions.yaml` until 2026-12-13 (#142):
   from 2026-12-14 looper's builds fail on it until it is renewed or fixed, and the nightly scan files it again then or
-  once a fixed version is published; it replaces `build:2.7`'s npm (11.21.1, ip-address 10.7.2's
-  GHSA-rxp7-6hxx-x8q5) with 11.21.3 (#186) until `build:2.7` itself carries 11.21.3 or later; it builds Trivy and
+  once a fixed version is published; it replaces `build:2.8`'s npm (11.21.1, ip-address 10.7.2's
+  GHSA-rxp7-6hxx-x8q5) with 11.21.3 (#186) until `build:2.8` itself carries 11.21.3 or later; it builds Trivy and
   OSV-Scanner with otel v1.47.0 (GO-2026-6974) and gosec with gorilla/websocket's untagged fix (GO-2026-6278), versions
-  upstream did not test, smoke-scanned (#199), until a release of each requires them; it replaces `build:2.7`'s gh
+  upstream did not test, smoke-scanned (#199), until a release of each requires them; it replaces `build:2.8`'s gh
   (2.103.2: otel/trace v1.44.0, GO-2026-6974; gorilla/websocket v1.5.3, GO-2026-6278) with gh 2.105.0 built here on the same
-  websocket fix (#199) until `build:2.7` carries a fixed gh (tacplus-dev/tacplus#969); it replaces `build:2.7`'s buildkitd and
+  websocket fix (#199) until `build:2.8` carries a fixed gh (tacplus-dev/tacplus#969); it replaces `build:2.8`'s buildkitd and
   buildctl (BuildKit 0.34.2: otel and otel/sdk v1.46.0, GO-2026-6974/6975, reachable; main 8fa049b's image build failed on
-  them) with the same release built here with otel v1.47.0 (#270) until `build:2.7` carries the fix (tacplus-dev/tacplus#1109)
+  them) with the same release built here with otel v1.47.0 (#270) until `build:2.8` carries the fix (tacplus-dev/tacplus#1109); 2.8.0's image has neither fix (#359)
 - **Blocked on:** a tag's release (`<repo>/vX.Y.Z`) waits on cloud's `apply:ci` (the tags provider) and `apply:gitlab`
   (build's three variables) of its main 5fe0668, which no open issue tracks, and a Maintainer's first protected tag in
   tacplus-dev/build
