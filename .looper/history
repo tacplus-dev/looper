@@ -1,0 +1,1 @@
+- 2026-12-02 looper issue looper-scan's CodeQL runs out of memory on the nightly for Java and Rust repositories (eventbus, stratum, mailbox, llmproxy) (#189)
