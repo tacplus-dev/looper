@@ -121,7 +121,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-01 by lo
   `security-exceptions.yaml` and `ci/` changes alone landed with the moves as one land on the relock issue, which names them; a release
   Dockerfile's `FROM` at a floating tag (not a CI image's under `ci/`, nor a test's), a builder stage's and a global `ARG`'s default too,
   pinned at its tag's digest in the same land, and moved nightly from then on, a ref built of `ARG`s unread (#234; looper's own
-  `Dockerfile` is one: PROPOSALS.md);
+  `Dockerfile` is one: PROPOSALS.md); a pin following tacplus main (#344, `tacplus: main`, tacplus-dev/tacplus#1154): its
+  `commit:` and `build_image:` moved together to main-green's head and the image of tacplus's build.lock there, forward only
+  (behind and identical left, diverged unread), a main-built dated tacplus image with them, as one commit on
+  `looper/relock-main` and its pull request with the range, no issue (managers retired); the kicker builds it, the merger merges
+  it green, or, red, closes it and files one `bug` a range on tacplus-dev/tacplus (a later repository comments), which needs the
+  merger's App installed there with issues write (unverified);
   dated pins need cloud#102 and onscreen#6 (their pin tests refuse a dated tag) and cluster#54 to land green there; the build
   pipeline (#17): `looper-build` and `ci/build.gitlab-ci.yml`, the `.gitlab-ci.yml` of gitlab.com/tacplus-dev/build
   (started with inputs `repo`, `sha`, `tag`, and `gates` and `base`: the commit's `gates.yaml` sets and their base,
