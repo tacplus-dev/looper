@@ -2342,6 +2342,34 @@ tests/looper-token.test.sh                   # merger: the merger's key and app 
 tests/looper-ruleset.test.sh                 # apply-merger: the merger's App a bypass actor once it is not the manager's
 ```
 
+## The hub
+
+**`looper-vm hub --org ORG`: Claude Code's Remote Control, unattended, on the project machine** (looper#376;
+`tacplus-dev/roadmap:decisions/project-looper-2026-12-02.md`, point 6). tacplus-dev/cloud#157's `looper-hub.service`
+runs it beside `looper-vm project`, the same image, disk and settings; Jody reaches it from claude.ai/code or the Claude
+app as the session `ORG hub`. Its home and its sign-in are `LOOPER_CACHE/hub` (mode 0700, on the machine's persistent
+disk, never discarded as another layout): Jody signs in once, and a restart or a replaced VM keeps it. A cache it cannot
+write exits 2, never a local one. The sign-in is Jody's claude.ai account's, never the model's token (unset for it),
+and nothing in the cloud pipeline stores it. Remote Control that exits is started again after `LOOPER_HUB_RESTART`
+seconds (30); SIGTERM stops it, exit 0, and systemd starts the unit again.
+
+**Signing in on a machine with no SSH and nothing inbound**: a URL out, a code in.
+
+1. Signed out, the hub starts `claude auth login` and logs `the hub is signed out: Jody signs in at <URL>` (Cloud
+   Logging, the container `looper-hub`'s log).
+2. Jody opens the URL, signs in, and copies the code the page shows (`code#state`).
+3. Jody adds it as a version of the secret `hub-sign-in` (`LOOPER_HUB_SIGN_IN_SECRET`, in `LOOPER_VM_SECRET_PROJECT`,
+   tacplus-ci; the secret and the machine's read of it are tacplus-dev/cloud#157's):
+   `gcloud secrets versions add hub-sign-in --project=tacplus-ci --data-file=-`, the code on its stdin.
+4. The hub reads the secret's latest version every `LOOPER_HUB_POLL` seconds (10) and gives the login only a code whose
+   state is that login's own (an older login's is not); the code is worth nothing without the login's verifier and is
+   never logged. A login not done in `LOOPER_HUB_SIGN_IN_TIMEOUT` seconds (3600), or failed, starts over with a new URL.
+
+```sh
+looper-vm hub --org tacplus-dev   # the hub: Remote Control, signed in from the cache or through its log's URL, until SIGTERM
+tests/looper-vm.test.sh           # hub-*: signed out, its URL logged and a stale code not given; the code given, Remote Control started in LOOPER_CACHE/hub with its home there and no model token; started again after it exits; a new hub on the same cache signed in still; a failed login tried again; SIGTERM stops it and its children; a cache it cannot write, exit 2
+```
+
 ## The rolling check of main
 
 **`looper-check`: a build of main's head, the full gates, whenever main moved since the last one, back to back**

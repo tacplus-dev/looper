@@ -13,7 +13,8 @@
 # the "container" with the environment it was given. repo-looper's own side
 # (its list's orphans, a report's checkpoint on SIGTERM, its resume with no
 # disk, the shared git store) is tests/repo-looper.test.sh's. A rolling check
-# machine (looper#249) runs a stub looper-check per repository.
+# machine (looper#249) runs a stub looper-check per repository. The hub
+# (looper#376) runs a stub claude, its sign-in's code from a stub gcloud.
 # Run: tests/looper-vm.test.sh
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
@@ -420,6 +421,8 @@ pass
 # that cannot be written is left for a local one. The parent goes on at once.
 fixture cache-bad
 mkdir -p "$FIX/cache/junk" "$FIX/cache/git/alpha.git"; echo stale > "$FIX/cache/junk/x"
+# The hub's home (looper#376) is never discarded: it holds Jody's sign-in.
+mkdir -p "$FIX/cache/hub/home"; echo signed > "$FIX/cache/hub/home/sign-in"
 vm LOOPER_VM_IDLE_MINUTES=0
 rc=0; wait "$VM" || rc=$?; VM=""
 (( rc == 0 )) || fail "exited $rc"
@@ -427,6 +430,7 @@ out="$(cat "$FIX/vm.out")"
 has "$out" "the cache $FIX/cache/junk is discarded: no stamp"
 [[ "$(cat "$FIX/cache/.looper-vm")" == "looper-vm cache 1" ]] || fail "no stamp"
 [[ ! -e "$FIX/cache/junk" ]] || fail "junk kept"
+[[ "$(cat "$FIX/cache/hub/home/sign-in")" == signed ]] || fail "the hub's sign-in was discarded"
 for d in git work builds vm deps/go/mod deps/cargo/registry deps/npm; do [[ -d "$FIX/cache/$d" ]] || fail "no $d"; done
 # Stamped now: a store git cannot read is discarded, the rest kept.
 mkdir -p "$FIX/cache/git/alpha.git/objects"; echo kept > "$FIX/cache/work/kept"
@@ -986,4 +990,105 @@ wait "$VM" || rc=$?; VM=""
 (( rc == 0 )) || fail "the idle machine exited $rc: $(cat "$FIX/vm.out")"
 has "$(cat "$FIX/vm.out")" "nothing to check in tacplus-dev"
 (( $(grep -c '^check --repo looper ' "$FIX/calls") == 1 )) || fail "an idle check started again"
+pass
+
+# --- the hub (looper#376, tacplus-dev/cloud#157) -----------------------------------
+# `looper-vm hub --org ORG`: Claude Code's Remote Control, its home and its
+# sign-in on the cache (LOOPER_CACHE/hub), never the model's token. Signed out,
+# it starts `claude auth login`, says its URL in its log, and gives the login
+# the code Jody puts in the secret hub-sign-in (`code#state`) once its state is
+# this login's: a stale one is not given. Remote Control that exits is started
+# again after LOOPER_HUB_RESTART seconds; SIGTERM stops it, exit 0; a new hub
+# on the same cache is still signed in.
+# The stub claude: `auth status` succeeds once $CLAUDE_CONFIG_DIR/.credentials.json
+# exists; `auth login` prints a URL whose state is $FIX/state's, reads a code
+# and signs in on `c0de#<state>`; `remote-control` records its start and runs
+# until $FIX/rc-end, which it removes. The stub gcloud reads $FIX/sign-in.
+cat > "$TMP/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+case "$1 ${2:-}" in
+  "auth status") [[ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]] ;;
+  "auth login")
+    s="$(cat "$FIX/state")"; echo "login $$" >> "$FIX/calls"
+    echo "If the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&response_type=code&state=$s"
+    printf 'Paste code here if prompted > '
+    read -r c || { echo "no code"; exit 1; }
+    [[ "$c" == "c0de#$s" ]] || { echo "Login failed: Request failed with status code 400"; exit 1; }
+    mkdir -p "$CLAUDE_CONFIG_DIR"; echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"; echo "Login successful." ;;
+  remote-control*)
+    echo "rc $* cwd=$PWD home=$HOME config=$CLAUDE_CONFIG_DIR model=${CLAUDE_CODE_OAUTH_TOKEN:-none}${ANTHROPIC_API_KEY:-}" >> "$FIX/calls"
+    until [[ -e "$FIX/rc-end" ]]; do sleep 0.1; done; rm -f "$FIX/rc-end" ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$TMP/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+echo "gcloud $*" >> "$FIX/calls"
+[[ "$*" == "secrets versions access latest --secret=hub-sign-in --project=tacplus-ci" && -f "$FIX/sign-in" ]] || { echo "NOT_FOUND" >&2; exit 1; }
+cat "$FIX/sign-in"
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/gcloud"
+hub() { # [VAR=value...]
+  env FIX="$FIX" PATH="$TMP/bin:$PATH" CLAUDE_CODE_OAUTH_TOKEN=test-token LOOPER_CACHE="$FIX/cache" LOOPER_HUB_POLL=0.2 LOOPER_HUB_RESTART=1 \
+    "$@" "$ROOT/looper-vm" hub --org tacplus-dev > "$FIX/vm.out" 2>&1 & VM=$!
+}
+rcs() { grep -c '^rc ' "$FIX/calls" || true; }
+fixture hub
+echo st-1 > "$FIX/state"; echo "c0de#st-0" > "$FIX/sign-in"   # a stale code, another login's
+hub
+until_true "the sign-in's URL said" grep -q 'https://claude.com/cai/oauth/authorize?.*state=st-1' "$FIX/vm.out"
+has "$(cat "$FIX/vm.out")" "gcloud secrets versions add hub-sign-in --project=tacplus-ci --data-file=-"
+until_true "the secret read" grep -q '^gcloud secrets versions access' "$FIX/calls"
+sleep 1; (( $(rcs) == 0 )) || fail "Remote Control started signed out"
+[[ ! -f "$FIX/cache/hub/home/.claude/.credentials.json" ]] || fail "a stale code was given to the login"
+echo "c0de#st-1" > "$FIX/sign-in"
+until_true "Remote Control started once signed in" eval '(( $(rcs) == 1 ))'
+[[ -f "$FIX/cache/hub/home/.claude/.credentials.json" ]] || fail "the sign-in is not on the cache"
+has "$(cat "$FIX/calls")" "rc remote-control --name tacplus-dev hub cwd=$FIX/cache/hub/work home=$FIX/cache/hub/home config=$FIX/cache/hub/home/.claude model=none"
+grep -q 'c0de' "$FIX/vm.out" && fail "the code was logged"
+jq -e --arg w "$FIX/cache/hub/work" '.projects[$w].hasTrustDialogAccepted == true' "$FIX/cache/hub/home/.claude/.claude.json" >/dev/null ||
+  fail "the hub's work directory is not trusted: $(cat "$FIX/cache/hub/home/.claude/.claude.json")"
+[[ "$(stat -c %a "$FIX/cache/hub")" == 700 ]] || fail "the hub's directory is $(stat -c %a "$FIX/cache/hub"), not 700"
+# Remote Control exits: started again, still signed in.
+touch "$FIX/rc-end"
+until_true "Remote Control started again" eval '(( $(rcs) == 2 ))'
+has "$(cat "$FIX/vm.out")" "Remote Control exited 0: started again in 1s"
+(( $(grep -c '^login ' "$FIX/calls") == 1 )) || fail "signed in again: $(cat "$FIX/calls")"
+t0=$(date +%s); kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 0 && $(date +%s) - t0 < 10 )) || fail "SIGTERM: exit $rc after $(( $(date +%s) - t0 ))s"
+sleep 0.5; ! pgrep -f "$TMP/bin/claude" >/dev/null || fail "Remote Control outlived the hub's SIGTERM"
+# A new hub (a restart, the VM replaced) on the same cache: signed in still.
+: > "$FIX/calls"; rm -f "$FIX/rc-end"
+hub
+until_true "Remote Control started by a new hub" eval '(( $(rcs) == 1 ))'
+grep -q '^login ' "$FIX/calls" && fail "a new hub signed in again"
+kill -TERM "$VM"; wait "$VM" || true; VM=""
+pass
+
+# A login that fails (a wrong code) is tried again, with a new URL.
+fixture hub-login-fails
+echo st-1 > "$FIX/state"; echo "nope#st-1" > "$FIX/sign-in"
+hub
+until_true "the login failed and was tried again" eval '(( $(grep -c "^login " "$FIX/calls") >= 2 ))'
+has "$(cat "$FIX/vm.out")" "the sign-in failed: Login failed"
+(( $(rcs) == 0 )) || fail "Remote Control started signed out"
+kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 0 )) || fail "SIGTERM while signing in: exit $rc"
+sleep 0.5; ! pgrep -f "$TMP/bin/claude" >/dev/null || fail "the login outlived the hub's SIGTERM"
+pass
+
+# Its home is the cache's or none: a cache it cannot write is no local one (a
+# sign-in there would not survive), exit 2, and systemd starts it again.
+fixture hub-cache-unwritable
+hub LOOPER_CACHE=/dev/null/cache LOOPER_VM_LOCAL_CACHE="$FIX/local"
+rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 2 )) || fail "exited $rc"
+has "$(cat "$FIX/vm.out")" "the hub's home must be on the cache: /dev/null/cache cannot be written"
+[[ ! -e "$FIX/local" ]] || fail "a local cache was made"
+pass
+
+fixture hub-no-org
+ARGS=(hub); vm; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 2 )) || fail "exited $rc"
+has "$(cat "$FIX/vm.out")" "hub --org ORG"
 pass
