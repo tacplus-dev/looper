@@ -45,6 +45,19 @@
 #                             Every line it writes, its passes' too, is "[time] merger: ...":
 #                             each pass the repositories it takes (or none), and any exit
 #                             but SIGTERM's with its reason (looper#295)
+#   looper-vm project --org ORG
+#                             the project looper (looper#373; tacplus-dev/roadmap
+#                             decisions/project-looper-2026-12-02.md): one long-lived parent
+#                             model for the whole org, its instructions the goal file
+#                             (LOOPER_PROJECT_GOAL, default project/GOAL.md beside this script),
+#                             its state LOOPER_CACHE/project/state.md, the only committer, to each
+#                             main, as tacplus-merger; until SIGTERM (exit 0, its state committed)
+#   looper-vm project land --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...] [--gates SET]
+#                             the parent's commit: each HEAD built, all green pushed to their mains
+#                             (exit 0), else nothing pushed (exit 1); a child is refused
+#   looper-vm project child --name NAME --prompt FILE
+#                             the parent's child: a model in its own workspace, which never pushes
+#   looper-vm project report  the parent's one line for the hub's report
 #   looper-vm hub --org ORG   the hub (looper#376; tacplus-dev/roadmap
 #                             decisions/project-looper-2026-12-02.md, point 6; tacplus-dev/cloud#157's
 #                             looper-hub.service, on the project machine): Claude Code's Remote
@@ -185,6 +198,16 @@
 # A build's crates: LOOPER_CRATES_MIRROR (the proxy's registry URL,
 # sparse+https://….run.app/index/; unset, crates.io), LOOPER_CRATES_PROBE
 # (seconds its probe is given, default 10).
+# The project looper's: LOOPER_PROJECT_GOAL, LOOPER_PROJECT_MODEL (default
+# LOOPER_MODEL_HIGH's claude-fable-5-1), LOOPER_PROJECT_CHILD_MODEL (default
+# LOOPER_MODEL_DEFAULT's claude-opus-5-5), LOOPER_PROJECT_SESSION and
+# LOOPER_PROJECT_CHILD_SECONDS (a session's and a child's limit, default
+# 14400), LOOPER_PROJECT_RESTART, LOOPER_PROJECT_CHECKPOINT,
+# LOOPER_PROJECT_STATE_BRANCH, LOOPER_PROJECT_REMOTE (default
+# https://github.com/ORG/%s.git), LOOPER_PROJECT_BUILD (default this script's
+# build), LOOPER_PROJECT_WAIT (a land's client, seconds, default 21600),
+# LOOPER_VM_STOP_GRACE (default 60 here); the pushes' app LOOPER_MERGER_KEY and
+# LOOPER_MERGER_APP_ID (default tacplus-merger, 5971187).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -704,6 +727,310 @@ merger_machine() {
   done
 }
 
+# --- the project looper (looper#373) ----------------------------------------------
+#
+# tacplus-dev/roadmap decisions/project-looper-2026-12-02.md: one parent model
+# for the whole org, told the goal and the rulebook (project/GOAL.md), never a
+# procedure, the only committer, straight to each repository's main, as
+# tacplus-merger (Jody, 2026-12-02: "Reuse for now"). This process is its
+# supervisor, root on the project machine (tacplus-dev/cloud#157), and holds
+# what the models do not:
+#   - the merger's token (gh-main, readable by root alone): a commit reaches
+#     main only through `looper-vm project land`, whose request this process
+#     serves: the commits built (`looper-vm build`, each repository's gates,
+#     green all of them) and only then pushed, fast-forward, never forced;
+#   - the container socket: the models build only through a land;
+#   - the parent's restart: a session of the parent model runs at most
+#     LOOPER_PROJECT_SESSION seconds (default 4h), and once it ends, for any
+#     reason, a fresh one starts LOOPER_PROJECT_RESTART seconds after (default
+#     60; doubled after each session shorter than 5 minutes, at most an hour),
+#     its prompt the goal file and the state file. The state file is the
+#     parent's checkpoint, kept on the persistent disk (project/state.md under
+#     the cache) and committed by this process to the looper repository's
+#     branch LOOPER_PROJECT_STATE_BRANCH (default looper/project-state) every
+#     LOOPER_PROJECT_CHECKPOINT seconds (default 3600), after each session and
+#     on SIGTERM; a disk with none starts from that branch's.
+# The parent model runs as looper-project and its children (`looper-vm project
+# child`, started by this process on its request) as looper-project-child
+# (when it runs as root with setpriv and useradd): a child cannot write the
+# parent's requests, holds the report app's token only (no bypass of main's
+# ruleset), and its git refuses every push (core.hooksPath's pre-push): a child
+# proposes, a branch or a patch in its workspace, which the parent reads.
+PROJECT_STATE_BRANCH="${LOOPER_PROJECT_STATE_BRANCH:-looper/project-state}"
+P="" P_SESSION="" P_SESSION_AT=0 P_NEXT=0 P_DELAY="" P_CHECKPOINTED=0
+declare -A P_JOB=()   # request id -> its worker's pid
+AS_PARENT=() AS_CHILD=()
+
+# A repository's URL on the forge, for the land's push and the state's
+# (LOOPER_PROJECT_REMOTE, a printf format of the name; tests give file://).
+project_remote() { # repo
+  # shellcheck disable=SC2059
+  printf "${LOOPER_PROJECT_REMOTE:-https://github.com/$ORG/%s.git}" "$1"
+}
+# git with the merger's token, bounded, and no hook of a checkout's run.
+project_git() { # seconds git-argument...
+  timeout -k 5 "$1" env GH_CONFIG_DIR="$P/gh-main" git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c core.hooksPath=/dev/null "${@:2}"
+}
+
+# The models' users (looper#68's way): ids from LOOPER_MODEL_ID_BASE's range,
+# never the container socket's gid.
+project_user() { # name home
+  local id base="${LOOPER_MODEL_ID_BASE:-61000}" sock="" s="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+  [[ ! -S "${s#unix://}" ]] || sock="$(stat -c %g "${s#unix://}")"
+  if ! id -u "$1" >/dev/null 2>&1; then
+    for (( id = base + 2990; id < base + 3000; id++ )); do
+      [[ "$id" != "$sock" ]] && ! getent passwd "$id" >/dev/null && ! getent group "$id" >/dev/null && break
+    done
+    groupadd -g "$id" "$1" && useradd -u "$id" -g "$1" -N -M -s /bin/bash -d "$2" "$1" || die "could not make the user $1"
+  fi
+  [[ -z "$sock" || " $(id -G "$1") " != *" $sock "* ]] || die "the user $1 is in the container socket's group ($sock): no model runs as it"
+  mkdir -p "$2/tmp"; chown -R "$1:$1" "$2"; chmod 0750 "$2"
+}
+
+# The project's directories, its users and its tokens.
+project_ready() {
+  mkdir -p "$P"/{spool,lands,children,work,homes/parent,homes/child,hooks,gh,gh-main,sessions}
+  chmod 0755 "$P" "$P/children" "$P/gh"; chmod 0700 "$P/gh-main"
+  printf '#!/bin/sh\necho "this git pushes nothing: only the project looper'"'"'s parent commits, through looper-vm project land (looper#373)" >&2\nexit 1\n' > "$P/hooks/pre-push"
+  chmod 0755 "$P/hooks" "$P/hooks/pre-push"
+  [[ -f "$P/state.md" ]] || : > "$P/state.md"
+  if [[ "${LOOPER_MODEL_USERS:-1}" != 0 && "$(id -u)" == 0 ]] && command -v setpriv useradd groupadd >/dev/null; then
+    project_user looper-project "$P/homes/parent"; project_user looper-project-child "$P/homes/child"
+    chown -R looper-project:looper-project "$P/work" "$P/spool" "$P/state.md"; chmod 0700 "$P/spool"
+    AS_PARENT=(setpriv --reuid "$(id -u looper-project)" --regid "$(id -g looper-project)" --init-groups)
+    AS_CHILD=(setpriv --reuid "$(id -u looper-project-child)" --regid "$(id -g looper-project-child)" --init-groups)
+    # Its own git in the models' checkouts.
+    export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'safe.directory=*'"
+  fi
+  # The merger's token for the pushes (root's alone), the report app's for the models' gh.
+  LOOPER_VM="$SELF" "$TOKEN_CMD" start merger "$P/gh-main" $$ >/dev/null 2>>"$P/project.log" ||
+    die "no merger token (looper-token start merger): $(tail -n 3 "$P/project.log" | tr '\n' ' ' | cut -c1-300)"
+  LOOPER_VM="$SELF" "$TOKEN_CMD" start report "$P/gh" $$ >/dev/null 2>>"$P/project.log" ||
+    die "no report token for the models (looper-token start report): $(tail -n 3 "$P/project.log" | tr '\n' ' ' | cut -c1-300)"
+  chmod 0755 "$P/gh"
+}
+
+# The state's commit: state.md on LOOPER_PROJECT_STATE_BRANCH of the looper
+# repository, on top of that branch (never forced). At start (restore), a disk
+# with no state takes the branch's.
+project_state() { # checkpoint|restore why
+  local d="$P/state-repo" url; url="$(project_remote looper)"
+  [[ -d "$d/.git" ]] || git init -q "$d"
+  if project_git 20 -C "$d" fetch -q "$url" "+refs/heads/$PROJECT_STATE_BRANCH:refs/remotes/state" 2>/dev/null; then
+    git -C "$d" reset -q --soft refs/remotes/state
+  fi
+  if [[ "$1" == restore ]]; then
+    if [[ ! -s "$P/state.md" ]] && git -C "$d" cat-file -e refs/remotes/state:state.md 2>/dev/null; then
+      git -C "$d" show refs/remotes/state:state.md > "$P/state.md"
+      log "the state restored from $PROJECT_STATE_BRANCH $(git -C "$d" rev-parse --short refs/remotes/state): the disk had none"
+    fi
+    return 0
+  fi
+  cp "$P/state.md" "$d/state.md"; git -C "$d" add state.md
+  if git -C "$d" diff --cached --quiet 2>/dev/null && git -C "$d" rev-parse -q --verify HEAD >/dev/null; then return 0; fi
+  git -C "$d" -c user.name="tacplus-merger[bot]" -c user.email="tacplus-merger[bot]@users.noreply.github.com" \
+    commit -q -m "project state: $2" -m "$(grep -m1 '^Report:' "$P/state.md" || true)" &&
+    project_git 20 -C "$d" push -q "$url" "HEAD:refs/heads/$PROJECT_STATE_BRANCH" 2>>"$P/project.log" &&
+    log "the state committed ($2): $PROJECT_STATE_BRANCH $(git -C "$d" rev-parse --short HEAD)" ||
+    log "the state could not be committed ($2): it is on the disk, the next checkpoint tries again"
+}
+
+# The parent model's prompt: the goal file, this session's facts, the state.
+project_prompt() {
+  cat "$GOAL"
+  cat <<EOF
+
+# This session (looper-vm project, looper#373)
+
+- The org: $ORG. Your workspace: $P/work (clone there, with \`git clone --reference-if-able $CACHE/git/NAME.git\`
+  when the shared store has it). gh is the report app's (read, issues, pull requests; it cannot write any main).
+- To commit (you alone): \`$SELF project land --repo NAME --dir $P/work/NAME [--repo NAME2 --dir DIR2 ...] [--gates SET]\`
+  builds each checkout's HEAD (the gates of the repository's gates.yaml, its full set unless --gates) and, every
+  one green, pushes them to their mains. HEAD must be on main's head (fetch and rebase first). It takes a build's
+  length: run it in the background (\`nohup ... > LOG 2>&1 &\`) and read LOG. Your git pushes nothing else.
+- To start a child: write its prompt to a file under $P/work, then \`$SELF project child --name NAME --prompt FILE\`:
+  it runs as its own user in $P/children/NAME, proposes (a branch or a patch there) and never pushes;
+  $P/children/NAME.end appears when it ends. As many as you want.
+- Your state file, your checkpoint: $P/state.md. Keep it current after every step: what is done, what you
+  decided and why, what is next; its first line \`Report: <progress>; <why not>; <what next>; <what you need>\`
+  (\`$SELF project report\` prints it for the hub). This session ends after ${PROJECT_SESSION}s or on SIGTERM
+  without warning; the next one starts from this file, which is committed for you.
+
+# Your state file, as the last session left it
+
+EOF
+  if [[ -s "$P/state.md" ]]; then cat "$P/state.md"; else echo "(none: this is the first session)"; fi
+}
+
+# A model run: the env and user given, its log, its time.
+project_claude() { # model seconds log cwd prompt-file env-and-user...
+  local model="$1" secs="$2" logf="$3" cwd="$4" prompt="$5"; shift 5
+  ( cd "$cwd" && exec env -u GH_TOKEN -u GITHUB_TOKEN -u LOOPER_TOKEN GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$P/hooks" \
+      GH_CONFIG_DIR="$P/gh" GH_NO_UPDATE_NOTIFIER=1 LOOPER_CACHE="$CACHE" "$@" timeout -k 30 "$secs" claude --print --verbose --output-format stream-json \
+      --model "$model" --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob,Task,Agent,TodoWrite,WebFetch,WebSearch" \
+      < "$prompt" >> "$logf" 2>&1 )
+}
+
+project_session() {
+  local t; t="$(date -u +%Y%m%dT%H%M%SZ)"
+  project_prompt > "$P/sessions/$t.prompt"; chmod 0644 "$P/sessions/$t.prompt"
+  project_claude "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" \
+    HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}" &
+  P_SESSION=$! P_SESSION_AT=$(date +%s)
+  log "the parent's session started (pid $P_SESSION, $MODEL, at most ${PROJECT_SESSION}s, log $P/sessions/$t.log)"
+}
+
+# A request's answer, for its client: "exit N" and its words.
+project_answer() { printf 'exit %s\n%s\n' "$2" "$3" > "$P/spool/$1.answer.new" && mv -f "$P/spool/$1.answer.new" "$P/spool/$1.answer"; } # id rc words
+
+# A land: each commit, in a scratch repository of root's borrowing the
+# parent's objects (no hook or configuration of the checkout runs as root),
+# on main's head, built; all green, each pushed to its main.
+project_land_run() { # id request
+  local id="$1" req="$2" n i r d sha url main rc=0 out="" s
+  local -a R=() S=() B=() pids=()
+  n="$(jq '.repos | length' <<<"$req")"
+  for (( i = 0; i < n; i++ )); do
+    r="$(jq -r ".repos[$i].repo" <<<"$req")" d="$(jq -r ".repos[$i].objects" <<<"$req")" sha="$(jq -r ".repos[$i].sha" <<<"$req")"
+    s="$(mktemp -d "$P/lands/$id-$r-XXXXXX")"; git init -q --bare "$s"; echo "$d" > "$s/objects/info/alternates"
+    git -C "$s" cat-file -e "$sha^{commit}" 2>/dev/null || { project_answer "$id" 1 "$r: no commit $sha in its checkout"; return; }
+    url="$(project_remote "$r")"
+    project_git 300 -C "$s" fetch -q "$url" "+refs/heads/main:refs/heads/main" 2>/dev/null && main="$(git -C "$s" rev-parse refs/heads/main)" ||
+      { project_answer "$id" 1 "$r: its main could not be read from $url"; return; }
+    git -C "$s" merge-base --is-ancestor "$main" "$sha" ||
+      { project_answer "$id" 1 "$r: ${sha:0:7} is not on main's head ${main:0:7}: fetch, rebase and land again"; return; }
+    [[ "$main" != "$sha" ]] || { project_answer "$id" 1 "$r: ${sha:0:7} is main's head already: nothing to land"; return; }
+    R+=("$r") S+=("$sha") B+=("$s")
+    $PROJECT_BUILD --repo "$r" --dir "$s" --sha "$sha" --base "$main" ${GATES_OF[$id]:+--gates "${GATES_OF[$id]}"} --log "$P/lands/$id-$r.log" > /dev/null 2>&1 &
+    pids+=($!)
+  done
+  for (( i = 0; i < ${#R[@]}; i++ )); do
+    if wait "${pids[$i]}"; then out+="${R[$i]}: ${S[$i]:0:7} green ($P/lands/$id-${R[$i]}.log)"$'\n'
+    else rc=1; out+="${R[$i]}: ${S[$i]:0:7} red: $(grep '^verdict:' "$P/lands/$id-${R[$i]}.log" | tail -n 1) ($P/lands/$id-${R[$i]}.log)"$'\n'; fi
+  done
+  if (( rc )); then project_answer "$id" 1 "${out}nothing pushed: every repository's build must be green"; rm -rf "${B[@]}"; return; fi
+  for (( i = 0; i < ${#R[@]}; i++ )); do
+    if project_git 300 -C "${B[$i]}" push -q "$(project_remote "${R[$i]}")" "${S[$i]}:refs/heads/main" 2>> "$P/lands/$id-${R[$i]}.log"; then
+      out+="${R[$i]}: ${S[$i]:0:7} pushed to main"$'\n'; log "land $id: ${R[$i]} ${S[$i]:0:7} pushed to main"
+    else
+      rc=1; out+="${R[$i]}: ${S[$i]:0:7} NOT pushed (main moved, or the push was refused: $(tail -n 1 "$P/lands/$id-${R[$i]}.log"))"$'\n'
+      log "land $id: ${R[$i]} ${S[$i]:0:7} not pushed"
+    fi
+  done
+  rm -rf "${B[@]}"
+  project_answer "$id" "$rc" "${out%$'\n'}"
+}
+
+# A child: its workspace its user's, its model run, its end said in NAME.end.
+project_child_run() { # id name prompt
+  local w="$P/children/$2" rc=0
+  rm -f "$P/children/$2.end"; mkdir -p "$w"
+  [[ ${#AS_CHILD[@]} -eq 0 ]] || chown looper-project-child:looper-project-child "$w"
+  project_answer "$1" 0 "child $2 started: its workspace $w, its log $P/children/$2.log; $P/children/$2.end once it ends"
+  project_claude "$CHILD_MODEL" "$CHILD_SECONDS" "$P/children/$2.log" "$w" "$3" \
+    HOME="$P/homes/child" TMPDIR="$P/homes/child/tmp" LOOPER_PROJECT_ROLE=child "${AS_CHILD[@]}" || rc=$?
+  echo "exit $rc at $(date -u +%FT%TZ)" > "$P/children/$2.end"
+}
+
+declare -A GATES_OF=()
+# The requests the parent wrote, each taken once, checked and started.
+project_requests() {
+  local f id req kind r d sha name prompt i n bad
+  for f in "$P/spool"/*.req; do
+    [[ -f "$f" ]] || continue
+    id="$(basename "$f" .req)"; req="$(cat "$f")"; rm -f "$f"
+    [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    kind="$(jq -r '.kind // empty' <<<"$req" 2>/dev/null)" || kind=""
+    case "$kind" in
+      land)
+        bad=""; n="$(jq '.repos | length' <<<"$req")"
+        for (( i = 0; i < n; i++ )); do
+          r="$(jq -r ".repos[$i].repo" <<<"$req")" d="$(jq -r ".repos[$i].objects" <<<"$req")" sha="$(jq -r ".repos[$i].sha" <<<"$req")"
+          [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || bad="not a repository and a commit: $r $sha"
+          d="$(realpath -e "$d" 2>/dev/null)" && [[ "$d" == "$P/work/"* ]] || bad="$r: its checkout is not under $P/work"
+        done
+        GATES_OF[$id]="$(jq -r '.gates // empty' <<<"$req")"
+        [[ "${GATES_OF[$id]}" =~ ^([A-Za-z0-9_-]+(\+[A-Za-z0-9_-]+)*)?$ ]] || bad="'${GATES_OF[$id]}' is not a gate set"
+        (( n )) || bad="no repository"
+        if [[ -n "$bad" ]]; then project_answer "$id" 2 "refused: $bad"; continue; fi
+        log "land $id: $(jq -r '[.repos[] | "\(.repo) \(.sha[0:7])"] | join(", ")' <<<"$req"), the gates ${GATES_OF[$id]:-full}"
+        project_land_run "$id" "$req" & P_JOB[$id]=$! ;;
+      child)
+        name="$(jq -r '.name' <<<"$req")" prompt="$(jq -r '.prompt' <<<"$req")"
+        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { project_answer "$id" 2 "refused: '$name' is not a child's name"; continue; }
+        prompt="$(realpath -e "$prompt" 2>/dev/null)" && [[ "$prompt" == "$P/work/"* && -f "$prompt" ]] ||
+          { project_answer "$id" 2 "refused: its prompt is no file under $P/work"; continue; }
+        if [[ -e "$P/children/$name.running" ]] && kill -0 "$(cat "$P/children/$name.running")" 2>/dev/null; then
+          project_answer "$id" 2 "refused: a child $name runs"; continue
+        fi
+        log "child $name: started"
+        project_child_run "$id" "$name" "$prompt" & P_JOB[$id]=$!; echo "$!" > "$P/children/$name.running" ;;
+      *) project_answer "$id" 2 "refused: no request kind '$kind' (land, child)" ;;
+    esac
+  done
+}
+
+project_stop() {
+  [[ -z "$STOPPING" ]] || return 0
+  STOPPING=$(date +%s)
+  local pids w
+  log "SIGTERM: stopping the parent's session and ${#P_JOB[@]} land(s) and child(ren); the state is committed, and this exits within ${STOP_GRACE}s"
+  pids="$(tree_of ${P_SESSION:+"$P_SESSION"} "${P_JOB[@]}")"
+  # shellcheck disable=SC2086
+  [[ -z "$pids" ]] || kill -TERM $pids 2>/dev/null || true
+  while (( $(date +%s) < STOPPING + STOP_GRACE / 2 )); do
+    w=0; for p in ${P_SESSION:+"$P_SESSION"} "${P_JOB[@]}"; do ! kill -0 "$p" 2>/dev/null || w=1; done
+    (( w )) || break; sleep 0.2
+  done
+  pids="$(tree_of ${P_SESSION:+"$P_SESSION"} "${P_JOB[@]}")"
+  # shellcheck disable=SC2086
+  [[ -z "$pids" ]] || { log "killing what still runs"; kill -KILL $pids 2>/dev/null || true; }
+  project_state checkpoint "SIGTERM"
+  log "stopped in $(( $(date +%s) - STOPPING ))s"
+  exit 0
+}
+
+project_parent() {
+  [[ -n "$ORG" && "$ORG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "project --org ORG is required"
+  [[ -f "$GOAL" ]] || die "no goal file $GOAL (LOOPER_PROJECT_GOAL)"
+  STOP_GRACE="${LOOPER_VM_STOP_GRACE:-60}"
+  local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now z
+  for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
+  (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
+  SLOTS="$(build_slots)" || exit 2
+  trap project_stop TERM INT
+  cache_ready
+  STATE="$CACHE/vm"; P="$CACHE/project"; mkdir -p "$STATE" "$P"
+  vm_credentials
+  export LOOPER_KMS_KEYRING="${LOOPER_KMS_KEYRING:-projects/tacplus-ci/locations/us-central1/keyRings/looper}"
+  # Who pushes to main (Jody, 2026-12-02): tacplus-merger, already every main's bypass actor.
+  export LOOPER_ORG="$ORG" LOOPER_MERGER_KEY="${LOOPER_MERGER_KEY:-tacplus-merger}" LOOPER_MERGER_APP_ID="${LOOPER_MERGER_APP_ID:-5971187}"
+  project_ready
+  project_state restore start
+  P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
+  log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
+  while :; do
+    now=$(date +%s)
+    if [[ -n "$P_SESSION" ]] && ! kill -0 "$P_SESSION" 2>/dev/null; then
+      rc=0; wait "$P_SESSION" 2>/dev/null || rc=$?
+      if (( now - P_SESSION_AT < 300 )); then P_DELAY=$(( P_DELAY * 2 )); (( P_DELAY <= 3600 )) || P_DELAY=3600; else P_DELAY="$restart"; fi
+      log "the parent's session ended (exit $rc, after $(( now - P_SESSION_AT ))s): a fresh one in ${P_DELAY}s"
+      P_SESSION=""; P_NEXT=$(( now + P_DELAY ))
+      project_state checkpoint "a session ended"; P_CHECKPOINTED=$now
+    fi
+    [[ -n "$P_SESSION" ]] || (( now < P_NEXT )) || project_session
+    for v in "${!P_JOB[@]}"; do
+      kill -0 "${P_JOB[$v]}" 2>/dev/null && continue
+      wait "${P_JOB[$v]}" 2>/dev/null || true; unset "P_JOB[$v]" "GATES_OF[$v]"
+    done
+    project_requests
+    if (( now - P_CHECKPOINTED >= every )); then project_state checkpoint "hourly"; P_CHECKPOINTED=$now; fi
+    builds_said
+    sleep "$POLL" & z=$!
+    wait "$z" 2>/dev/null || true
+  done
+}
+
 # --- the hub (looper#376) ---------------------------------------------------------
 #
 # tacplus-dev/cloud#157's looper-hub.service runs it beside `looper-vm project`
@@ -809,6 +1136,81 @@ hub_machine() {
     sleep "$RESTART" & z=$!
     wait "$z" 2>/dev/null || true
   done
+}
+
+# The parent's request, and its answer (the client's side: a model's command).
+project_ask() { # kind json-of-the-rest
+  local spool="${LOOPER_PROJECT_SPOOL:-}" id t0 wait="${LOOPER_PROJECT_WAIT:-21600}"
+  [[ "${LOOPER_PROJECT_ROLE:-}" != child ]] || die "a child does not $1: it proposes (a branch or a patch in its workspace) and the parent commits (looper#373)"
+  [[ -n "$spool" && -d "$spool" && -w "$spool" ]] || die "no project looper's spool (LOOPER_PROJECT_SPOOL): only its parent asks for a $1"
+  id="$(date -u +%Y%m%dT%H%M%SZ)-$$"; t0=$(date +%s)
+  jq -n --arg kind "$1" --argjson rest "$2" '{kind: $kind} + $rest' > "$spool/.$id.new" && mv -f "$spool/.$id.new" "$spool/$id.req"
+  until [[ -f "$spool/$id.answer" ]]; do
+    (( $(date +%s) - t0 < wait )) || die "no answer to $1 $id within ${wait}s"
+    sleep 2
+  done
+  tail -n +2 "$spool/$id.answer"
+  local rc; rc="$(head -n 1 "$spool/$id.answer" | sed -n 's/^exit \([0-9]*\)$/\1/p')"; rm -f "$spool/$id.answer"
+  return "${rc:-2}"
+}
+
+project_land() {
+  local repos='[]' r="" d gates="" sha objects
+  while (( $# )); do
+    case "$1" in
+      --repo) r="${2:-}"; shift 2 || die "--repo needs a name" ;;
+      --dir) d="${2:-}"; shift 2 || die "--dir needs a checkout"
+             [[ -n "$r" ]] || die "--dir goes after its --repo"
+             sha="$(git -C "$d" rev-parse --verify 'HEAD^{commit}')" || die "$d: no commit at HEAD"
+             objects="$(cd "$d" && cd "$(git rev-parse --git-common-dir)/objects" && pwd)" || die "$d is no git checkout"
+             repos="$(jq -c --arg r "$r" --arg d "$objects" --arg s "$sha" '. + [{repo: $r, objects: $d, sha: $s}]' <<<"$repos")"; r="" ;;
+      --gates) gates="${2:-}"; shift 2 || die "--gates needs a set" ;;
+      *) die "project land: unknown argument $1" ;;
+    esac
+  done
+  [[ -z "$r" && "$repos" != '[]' ]] || die "project land --repo NAME --dir CHECKOUT [...] [--gates SET]"
+  project_ask land "$(jq -nc --argjson repos "$repos" --arg g "$gates" '{repos: $repos, gates: $g}')"
+}
+
+project_child() {
+  local name="" prompt=""
+  while (( $# )); do
+    case "$1" in
+      --name) name="${2:-}"; shift 2 || die "--name needs a name" ;;
+      --prompt) prompt="${2:-}"; shift 2 || die "--prompt needs a file" ;;
+      *) die "project child: unknown argument $1" ;;
+    esac
+  done
+  [[ -n "$name" && -f "$prompt" ]] || die "project child --name NAME --prompt FILE"
+  project_ask child "$(jq -nc --arg n "$name" --arg p "$(realpath "$prompt")" '{name: $n, prompt: $p}')"
+}
+
+# The one line for the hub's report: the state's Report line, and its age.
+project_report() {
+  local s="$CACHE/project/state.md" l
+  l="$(grep -m1 '^Report:' "$s" 2>/dev/null)" || { echo "Report: none yet (no state at $s)"; return 1; }
+  echo "$l (the state of $(date -u -r "$s" +%FT%TZ))"
+}
+
+project() {
+  GOAL="${LOOPER_PROJECT_GOAL:-$HERE/project/GOAL.md}"
+  [[ -f "$GOAL" ]] || GOAL=/usr/local/share/looper/project/GOAL.md
+  PROJECT_SESSION="${LOOPER_PROJECT_SESSION:-14400}" CHILD_SECONDS="${LOOPER_PROJECT_CHILD_SECONDS:-14400}"
+  MODEL="${LOOPER_PROJECT_MODEL:-${LOOPER_MODEL_HIGH:-claude-fable-5-1}}" CHILD_MODEL="${LOOPER_PROJECT_CHILD_MODEL:-${LOOPER_MODEL_DEFAULT:-claude-opus-5-5}}"
+  PROJECT_BUILD="${LOOPER_PROJECT_BUILD:-$SELF build}"
+  case "${1:-}" in
+    land) shift; project_land "$@" ;;
+    child) shift; project_child "$@" ;;
+    report) project_report ;;
+    *)
+      while (( $# )); do
+        case "$1" in
+          --org) ORG="${2:-}"; shift 2 || die "--org needs a name" ;;
+          *) die "project: unknown argument $1 (looper-vm --help)" ;;
+        esac
+      done
+      project_parent ;;
+  esac
 }
 
 # --- build slots (looper#248) ----------------------------------------------------
@@ -1278,6 +1680,7 @@ case "${1:-}" in
       esac
     done
     merger_machine ;;
+  project) shift; project "$@" ;;
   hub)
     shift
     while (( $# )); do

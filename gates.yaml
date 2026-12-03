@@ -8,10 +8,11 @@ full:
   minutes: 30
   paths: [/repo-looper, /looper-lib.sh, /go-fetch, tests/go-fetch.test.sh, tests/dockerfile.test.sh, /looper-dispatch, tests/looper-docker.test.sh, /looper-pkill, tests/looper-pkill.test.sh, /Dockerfile, tests/git-server.py, tests/forge.test.sh, tests/repo-looper.test.sh, tests/looper-dispatch.test.sh]
 # The looper VM's parent and its local builds (looper#238); the reports it runs are repo-looper's, in full.
+# Its project looper too (looper#373): its goal file is what its test reads.
 vm:
   run: tests/looper-vm.test.sh
   minutes: 2
-  paths: [/looper-vm, tests/looper-vm.test.sh]
+  paths: [/looper-vm, tests/looper-vm.test.sh, /project/]
 # A project's merger (looper#251): it reads and writes the forge alone.
 merger:
   run: tests/looper-merger.test.sh

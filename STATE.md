@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#373).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -31,6 +31,14 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
   approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
+- **The project looper** (#373; Jody, 2026-12-02, tacplus-dev/roadmap `decisions/project-looper-2026-12-02.md`):
+  `looper-vm project --org tacplus-dev` runs one long-lived parent model for the whole org from `project/GOAL.md` (the
+  rulebook, the hub's draft until Jody's cut, and the goal: fleet-seatrials end to end) and its state file
+  (`LOOPER_CACHE/project/state.md`, committed to `looper/project-state`), as sessions of at most 4 h restarted from
+  that state; the only committer: `looper-vm project land` builds each repository's commit (`looper-vm build`) and
+  pushes all of them to their mains as tacplus-merger only when all are green; children (`project child`) run as
+  their own user and cannot push or land; `looper-vm project report` prints its one line. Runs nowhere until
+  tacplus-dev/cloud#157's project machine boots into it and the hub cuts over; not yet run against GitHub.
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
   the Mac (#24); it starts the pipeline for a ready issue with no report job, that issue read itself first (the search lags: #175, one request more a start; the plan reads each it plans so too), or a
