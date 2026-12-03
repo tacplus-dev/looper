@@ -1,0 +1,3 @@
+the local build of looper dc12b1f, the gates full on base 04d57f9, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/looper/runs/20261203T033706Z-issue-18/builds/20261203T033802Z-1232522655.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#129 3f60617, tenantecho#19 a1d94d1
+[2026-12-03T03:48:04Z] waiting for the local build's verdict: running since 10m
