@@ -1,0 +1,6 @@
+the local build of looper a8f69cd, the gates full on base 1358490, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/looper/runs/20261203T025833Z-issue-385/builds/20261203T031340Z-170112612.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: llmproxy#15 9feb87c
+[2026-12-03T03:23:41Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T03:33:41Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T03:43:42Z] waiting for the local build's verdict: running since 31m
+[2026-12-03T03:53:43Z] waiting for the local build's verdict: running since 41m
