@@ -1667,3 +1667,19 @@ the looper then marks it `promoted` or `declined` here with the date.
   (`BUILD_RELEASE_STALE`). The red record could also carry the looper image that wrote it, and the fan-out skip a line
   whose red record names its head and this pipeline's image (`nothing new: red at <commit> with this image`), a
   build-now trigger retrying it by hand; a red with no verdict (a lost runner) would still be built again.
+- **Codex children doing work, when the numbers ask for it** (2026-12-03, #385, its point 3): the project looper's
+  reviews by Codex (#385) are its only use of a second vendor. Jody's issue keeps Codex children that do work for
+  later: "only if the numbers ask for it", so that one vendor's usage limit does not hold the project (the account
+  hit 97% of its weekly limit on 2026-12-02). `looper-vm project child --engine codex` would run `codex exec` as the
+  child's user, in its workspace, with the same push refusals. The numbers it needs first: the parent's and
+  children's tokens per day against the weekly limit (their logs), and how often a session waited on that limit.
+- **The reviews' notes on GitHub** (2026-12-03, #385): a landed commit's review and what was done with it are a git
+  note (`refs/notes/looper-review`), which GitHub's web pages do not show. If Jody wants them there, the land could
+  also post the note as a commit comment (`POST /repos/{owner}/{repo}/commits/{sha}/comments`, as tacplus-merger).
+  That is one call more per landed repository.
+- **Codex's sandbox in the looper image, checked** (2026-12-03, #385): `codex exec review` runs read-only in
+  Codex's sandbox. It uses its own bundled bubblewrap when there is none on PATH (it warns), and a container without
+  user namespaces may refuse that. Then the review reads only the diff it is given, not the code around it. The
+  first live reviews on the project machine show which it is. If they read only the diff, the image could install
+  bubblewrap, or the reviewer's own user could be Codex's sandbox (`--dangerously-bypass-approvals-and-sandbox` in a
+  checkout it owns and nothing else).
