@@ -167,6 +167,8 @@ scan_commit() { # name [path content]...
   printf '%s\n' "$PASS_GATES" > "$work/justfile"; printf '%s\n' "$LOCK" > "$work/tacplus.lock"; printf 'tracked\n' > "$work/data.txt"
   printf 'module example.com/demo\n\ngo 1.22\n' > "$work/go.mod"
   printf 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("demo") }\n' > "$work/main.go"
+  for f in ROADMAP STATE PROPOSALS; do echo "# $f" > "$work/$f.md"; done   # the planning files (looper#18)
+  printf '# History: demo\n\n- 2026-10-01 looper issue one (#1, abc1234)\n' > "$work/HISTORY.md"
   while (($#)); do mkdir -p "$(dirname "$work/$1")"; printf '%s\n' "$2" > "$work/$1"; shift 2; done
   git -C "$work" add -A; git -C "$work" commit -qm "$name"
   SHA[$name]="$(git -C "$work" rev-parse HEAD)"
@@ -3123,6 +3125,23 @@ if scan BUILD_SHA="${SHA[scanclean]}" BUILD_BASE="$BASE_SHA" "${STUBS[@]}" -- ru
 mkdir -p "$TMP/out-$((n + 1))/generated/m"; printf '%s\n' "${VULN[1]}" > "$TMP/out-$((n + 1))/generated/m/go.mod"
 scan BUILD_SHA="${SHA[scanclean]}" BUILD_BASE="$BASE_SHA" "${PRE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
 jq -e '[.[] | select(.blocking)] | length >= 1 and all(.outside == "generated" and .owner == "tacplus")' "$OUT/security/findings.json" >/dev/null || fail "$(outside)"
+pass
+
+# The planning files check runs in every build's security job (looper#18:
+# GitHub Actions retired): a workflow no exemption names, or HISTORY.md edited
+# since the base, fails the build after the scanners ran, with their reports.
+NAME="security: the planning files check and its no-workflows rule fail the build"
+pre_commit scanworkflow "${SHA[scanclean]}" .github/workflows/ci.yml 'name: ci'
+if scan BUILD_SHA="${SHA[scanworkflow]}" BUILD_BASE="${SHA[scanclean]}" "${STUBS[@]}" -- run 2>"$TMP/err"; then fail "a workflow passed"; fi
+scan_verdict_is "fail: the planning files check: .github/workflows/ci.yml is a GitHub Actions workflow"
+[[ -s "$OUT/security/findings.json" ]] || fail "the scanners' reports were not written"
+grep -qF '::error file=.github/workflows/ci.yml::' "$OUT/security/planning-files.log" || fail "log: $(cat "$OUT/security/planning-files.log")"
+pre_commit scanexempt "${SHA[scanclean]}" .github/workflows/release.yml 'name: release'
+scan BUILD_SHA="${SHA[scanexempt]}" BUILD_BASE="${SHA[scanclean]}" "${STUBS[@]}" -- run 2>"$TMP/err" ||
+  fail "an exempt workflow (every repository's release.yml) failed: $(cat "$OUT/security/verdict")"
+pre_commit scanhistoryedit "${SHA[scanclean]}" HISTORY.md '# History: demo'
+if scan BUILD_SHA="${SHA[scanhistoryedit]}" BUILD_BASE="${SHA[scanclean]}" "${STUBS[@]}" -- run 2>"$TMP/err"; then fail "an edited HISTORY.md passed"; fi
+scan_verdict_is "fail: the planning files check: HISTORY.md changed other than by lines added at its end"
 pass
 
 NAME="security: pre-release, a nightly and a release keep the full policy"

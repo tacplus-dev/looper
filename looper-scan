@@ -1038,6 +1038,7 @@ cmd_run() {
   local src="$SCAN_WORK/src"
   build_step fetch_commit "$src"
   build_step refuse_push_credential "$src"
+  planning_files "$src"
   change_files "$src"
   # The tree as the gates built it: their untracked sources and bytecode (built/).
   if [[ -d "$BUILD_OUT/built" ]]; then
@@ -1046,6 +1047,25 @@ cmd_run() {
     log "with what the gates built ($(find "$BUILD_OUT/built" -type f | wc -l) files)"
   fi
   scan_tree "$src" "$previous" "$started" "$base"
+}
+
+# The planning files check (planning-files-check, looper#13) and its rule of no
+# GitHub Actions workflow but the exempt, on the commit: every repository's
+# build runs it here since GitHub Actions were retired (looper#18). A land's
+# base is fetched for HISTORY.md's append-only check. Its failure is
+# SCAN_PLANNING, the policy's verdict once the scanners ran; its output
+# security/planning-files.log.
+SCAN_PLANNING=""
+planning_files() { # src
+  local out rc=0 why
+  [[ -z "${BUILD_BASE:-}" ]] || git -C "$1" rev-parse -q --verify "$BUILD_BASE^{commit}" >/dev/null 2>&1 ||
+    git -C "$1" fetch -q --depth 1 origin "$BUILD_BASE" >/dev/null 2>&1 || true
+  out="$(cd "$1" && PLANNING_FILES_REPO="$BUILD_REPO" "$SCAN_SELF_DIR/planning-files-check" "${BUILD_BASE:-}" 2>&1)" || rc=$?
+  printf '%s\n' "$out" > "$SCAN_OUT/planning-files.log"
+  printf '%s\n' "$out" | sed 's/^/planning files: /' >&2
+  ((rc)) || return 0
+  why="$(sed -n 's/^::error [^:]*::\(.*\)$/\1/p' <<<"$out" | head -1)"
+  SCAN_PLANNING="the planning files check: ${why:-it exited $rc} (security/planning-files.log)"
 }
 
 # The checks, the policy and the reports of a checkout (and of the code its
@@ -1471,6 +1491,7 @@ scan_policy() { # dir previous-findings started [base-findings]
   if ((failing)); then
     scan_verdict fail "$failing security finding(s) the policy fails$([[ -z "$SCAN_BASE_READ" ]] || echo ", not the base's"): $(jq -r "$JQ_OWNER"'[.[] | select(failing) | .id][0:3] | join(", ")' "$SCAN_OUT/findings.json") (security/summary.md)"
   fi
+  [[ -z "$SCAN_PLANNING" ]] || scan_verdict fail "$SCAN_PLANNING"
   ((blocking == 0)) || log "$blocking blocking finding(s), none its change's own (the base's, standing, or another's: pre-release): the nightly's to file"
   scan_verdict pass
 }

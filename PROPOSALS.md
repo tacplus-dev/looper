@@ -4,6 +4,20 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **The workflow exemptions shrink to nothing** (2026-12-02, #18; tacplus-dev/roadmap
+  decisions/ci-on-gitlab-2026-10-27.md): #18 put the planning files check in every build's security job and made it
+  refuse any `.github/workflows/*` file `workflow-exemptions` does not name; the list holds every workflow of the org
+  as of 2026-12-02, each with the decision or issue that keeps it. Next: (1) each repository's half of #18 deletes its
+  `planning-files.yml` caller (and its `ci.yml`, `site.yml` or checks once their GitLab equivalent is green), and a
+  land here drops its lines; once no repository calls it, the `*` planning-files line and the reusable
+  `.github/workflows/planning-files.yml` go, on an issue carrying `looper:workflows` (#115); (2) `image.yml` goes once
+  a looper-image publish job is green (#319, the `arm64, build-docker` runner), and gates.yaml's `image` set with it;
+  (3) the `*` release.yml line goes when the build pipeline's releases take the services' over (the 2026-11-07
+  addendum); (4) the hub's `gates.yml` (looper, cloud) is the last, if the looper-build-vms decision is revisited; (5)
+  a line whose file no longer exists anywhere could be reported by the nightly scan, so the list never exempts a
+  workflow re-added later by accident. roadmap has no build pin, so no build runs the check on it: its half pins one
+  first. Why: the issue's done is no workflow at all; the list keeps every build green meanwhile and says what each
+  one still waits on.
 - **A `Depends-on:` the looper reads, not only writes** (2026-12-01, #342; tacplus-dev/roadmap
   decisions/release-cycle-2026-12-01.md): #342 makes another component's open problem a `Depends-on:` note that holds
   nothing, and takes a `Blocked-by:` of a backport, a release or tag, a relock, a floor move or another repository's

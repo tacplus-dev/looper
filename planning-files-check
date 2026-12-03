@@ -4,8 +4,9 @@
 #
 # planning-files-check: the CI check of a tacplus-dev repository's planning
 # files (tacplus-dev/roadmap decisions/repo-roadmap-files-2026-10-27.md,
-# looper#13), run at the root of its checkout by the reusable workflow
-# .github/workflows/planning-files.yml.
+# looper#13), run at the root of its checkout by the build pipeline's
+# security job (looper-scan run, every repository's build: looper#18) and by
+# this repository's gates.
 #
 #   planning-files-check [BASE]
 #
@@ -15,9 +16,28 @@
 # a manual run) only their presence is checked. A repository with no
 # ROADMAP.md yet passes with a warning until an agent adds it (bootstrap).
 # Headings and shape are not checked until the template settles.
+#
+# Fails too on any file under .github/workflows/ (looper#18; tacplus-dev/roadmap
+# decisions/ci-on-gitlab-2026-10-27.md: CI is the GitLab build pipeline) that
+# the exemption list does not name for this repository; an exempt one warns,
+# with its why. The list is workflow-exemptions beside this script (or under
+# ../share/looper/ from it, the looper image's), PLANNING_FILES_EXEMPTIONS
+# when set: "<repository or *> <file under .github/workflows/> <why>" a line,
+# # comments. The repository is PLANNING_FILES_REPO, else BUILD_REPO, else
+# the last part of origin's URL.
 set -euo pipefail
-case "${1:-}" in -h|--help) sed -n '5,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '5,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 BASE="${1:-}"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EXEMPTIONS="${PLANNING_FILES_EXEMPTIONS:-}"
+if [[ -z "$EXEMPTIONS" ]]; then
+  EXEMPTIONS="$SELF_DIR/workflow-exemptions"
+  [[ -f "$EXEMPTIONS" ]] || EXEMPTIONS="$SELF_DIR/../share/looper/workflow-exemptions"
+fi
+REPO="${PLANNING_FILES_REPO:-${BUILD_REPO:-}}"
+if [[ -z "$REPO" ]]; then
+  REPO="$(git remote get-url origin 2>/dev/null || true)"; REPO="${REPO%.git}"; REPO="${REPO##*[/:]}"
+fi
 [[ "$BASE" =~ ^0+$ ]] && BASE=""   # a push that created the branch
 
 rc=0
@@ -42,6 +62,22 @@ if [[ -n "$BASE" ]]; then
       line="$(cmp "$before" HISTORY.md 2>/dev/null | sed -nE 's/.* line ([0-9]+)$/\1/p')" || true
       error "HISTORY.md${line:+,line=$line}" "HISTORY.md changed other than by lines added at its end${line:+ (line $line)}: it is append-only, so add a new entry instead of editing or removing one"
     fi
+  fi
+fi
+# No GitHub Actions but the exempt (looper#18).
+if [[ -d .github/workflows ]]; then
+  if [[ ! -r "$EXEMPTIONS" ]]; then
+    error .github/workflows "the workflow exemption list $EXEMPTIONS cannot be read: no workflow is checked against it"
+  else
+    while IFS= read -r -d '' f; do
+      f="${f#./}"; name="${f#.github/workflows/}"
+      why="$(awk -v r="$REPO" -v n="$name" '!/^#/ && ($1 == r || $1 == "*") && $2 == n { $1 = ""; $2 = ""; sub(/^ +/, ""); print; exit }' "$EXEMPTIONS")"
+      if [[ -n "$why" ]]; then
+        warning "$f" "exempt: $why"
+      else
+        error "$f" "$f is a GitHub Actions workflow: GitHub Actions are retired in tacplus-dev (tacplus-dev/roadmap decisions/ci-on-gitlab-2026-10-27.md, looper#18); CI is the GitLab build pipeline (gates.yaml), and a workflow kept is named in tacplus-dev/looper's workflow-exemptions with the decision that keeps it"
+      fi
+    done < <(find ./.github/workflows ! -type d -print0 | LC_ALL=C sort -z)
   fi
 fi
 (( rc == 0 )) && echo "planning-files-check: ok"

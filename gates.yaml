@@ -22,15 +22,16 @@ check:
   run: tests/looper-check.test.sh
   minutes: 1
   paths: [/looper-check, tests/looper-check.test.sh]
-# The planning files and the docs: what CI checks of them.
+# The planning files and the docs: what CI checks of them; and no GitHub Actions
+# workflow but the exempt (looper#18): every build's security job runs the check too.
 docs:
-  run: './planning-files-check "$LOOPER_GATES_BASE"'
+  run: 'PLANNING_FILES_REPO=looper ./planning-files-check "$LOOPER_GATES_BASE"'
   minutes: 1
   paths: ["*.md", /LICENSE]
 planning-files:
-  run: tests/planning-files.test.sh && ./planning-files-check "$LOOPER_GATES_BASE"
+  run: tests/planning-files.test.sh && PLANNING_FILES_REPO=looper ./planning-files-check "$LOOPER_GATES_BASE"
   minutes: 1
-  paths: [/planning-files-check, tests/planning-files.test.sh, .github/workflows/planning-files.yml]
+  paths: [/planning-files-check, /workflow-exemptions, tests/planning-files.test.sh, .github/workflows/]
 build:
   run: tests/looper-build.test.sh
   minutes: 5

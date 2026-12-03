@@ -299,7 +299,9 @@ RUN set -eu; python3 -m venv /opt/scanners/venv; \
 COPY looper-lib.sh /usr/local/lib/looper/
 # The runner VMs' startup-script and bake (runner-image, looper#43).
 COPY runner/ /usr/local/lib/looper/runner/
-COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify looper-gatemiss tacplus looper-smoke looper-pkill runner-image looper-vm looper-merger looper-check /usr/local/bin/
+COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify looper-gatemiss tacplus looper-smoke looper-pkill runner-image looper-vm looper-merger looper-check planning-files-check /usr/local/bin/
+# The planning files check's workflow exemptions (looper#18), which it reads from ../share/looper/.
+COPY workflow-exemptions /usr/local/share/looper/
 # The image's Go binaries under the tree's policy (looper#167; README: Security
 # checks): govulncheck -mode=binary on every one under /usr/local/bin, the
 # tools above and the base image's, with this commit's security-exceptions.yaml

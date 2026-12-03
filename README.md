@@ -1013,28 +1013,23 @@ looper#13). The loopers keep them:
   issue `needs-decision`.
 - Hub and agent deploys and agent decisions are appended to `HISTORY.md` by the agent, not the looper.
 
-**The CI check** is the reusable workflow `.github/workflows/planning-files.yml`
-(`planning-files-check`): it fails if `STATE.md`, `PROPOSALS.md` or `HISTORY.md` is missing, or if
-`HISTORY.md` changed since the push's or pull request's base other than by lines added at its end; a
-repository with no `ROADMAP.md` yet passes with a warning until an agent adds it. It runs on this
-repository, and every tacplus-dev repository calls it from its own `.github/workflows/planning-files.yml`:
+**The CI check** is `planning-files-check`: it fails if `STATE.md`, `PROPOSALS.md` or `HISTORY.md` is missing,
+or if `HISTORY.md` changed since the build's base other than by lines added at its end; a repository with no
+`ROADMAP.md` yet passes with a warning until an agent adds it. Since GitHub Actions were retired (looper#18;
+tacplus-dev/roadmap decisions/ci-on-gitlab-2026-10-27.md) it runs in **every repository's build**, in the security
+job (`looper-scan run`, the looper image: its failure fails the build once the scanners ran, its output
+`security/planning-files.log`), and in this repository's gates (gates.yaml's `docs` and `planning-files`).
 
-```yaml
-name: planning-files
-on:
-  push:
-    branches: [main]
-  pull_request: {}
-permissions:
-  contents: read
-jobs:
-  planning-files:
-    uses: tacplus-dev/looper/.github/workflows/planning-files.yml@main
-```
+It also fails on **any GitHub Actions workflow** (a file under `.github/workflows/`) that
+[`workflow-exemptions`](workflow-exemptions) does not name for its repository: a line
+`<repository, or * for every one> <file> <the decision or issue that keeps it>: <why, until when>`; an exempt one
+warns with its why. A workflow goes, and its line with it, once its GitLab equivalent is green and linked on its
+issue. The reusable workflow `.github/workflows/planning-files.yml`, which each repository still calls from its own
+`.github/workflows/planning-files.yml` until its half of looper#18 deletes the caller, runs the same check.
 
 ```sh
-./planning-files-check [BASE]              # at a repository's root: the four files, HISTORY.md append-only since BASE
-tests/planning-files.test.sh               # the check against a scratch repository
+./planning-files-check [BASE]              # at a repository's root: the four files, HISTORY.md append-only since BASE, no workflow but the exempt
+tests/planning-files.test.sh               # the check against a scratch repository: the files, HISTORY.md, a workflow exempt or not (for this repository, every one, another), the repository from origin, an unreadable list; this repository's list, each entry with its why
 ```
 
 ## Suggestions

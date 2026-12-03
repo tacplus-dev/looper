@@ -10,6 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+unset PLANNING_FILES_REPO PLANNING_FILES_EXEMPTIONS BUILD_REPO   # each scenario names its own (a build sets BUILD_REPO)
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 
 fail() { echo "FAIL $NAME: $*" >&2; exit 1; }
@@ -93,6 +94,63 @@ sed -i 's/decision one/decision 1/' HISTORY.md; commit
 passes 0000000000000000000000000000000000000000
 passes
 check 1111111111111111111111111111111111111111 || fail "unknown base: $OUT"; has "::warning file=HISTORY.md::"
+pass
+
+# No GitHub Actions (looper#18; tacplus-dev/roadmap decisions/ci-on-gitlab-2026-10-27.md): a
+# workflow fails unless the exemption list names it for this repository (or
+# for every one, *), and an exempt one is listed with its why.
+printf '%s\n' '# a comment' '' '* planning-files.yml looper#18: until each half' \
+  'demo keep.yml decisions/x.md: the hub' 'other only-there.yml looper#18: not demo' > "$TMP/exemptions"
+wf() { PLANNING_FILES_REPO=demo PLANNING_FILES_EXEMPTIONS="$TMP/exemptions" "$@"; }
+
+scenario workflow-none
+wf passes "$BASE"; has "planning-files-check: ok"
+pass
+
+scenario workflow-added
+mkdir -p .github/workflows; echo 'name: ci' > .github/workflows/ci.yml; commit
+wf fails "$BASE"; has "::error file=.github/workflows/ci.yml::"; has "GitHub Actions are retired"
+wf fails; has "::error file=.github/workflows/ci.yml::"
+pass
+
+scenario workflow-nested
+mkdir -p .github/workflows/sub; echo x > .github/workflows/sub/keep.yml; commit
+wf fails "$BASE"; has "::error file=.github/workflows/sub/keep.yml::"
+pass
+
+scenario workflow-exempt
+mkdir -p .github/workflows; for f in planning-files keep; do echo "name: $f" > ".github/workflows/$f.yml"; done; commit
+wf passes "$BASE"; has "planning-files-check: ok"
+has "::warning file=.github/workflows/keep.yml::exempt: decisions/x.md: the hub"
+has "::warning file=.github/workflows/planning-files.yml::exempt: looper#18: until each half"
+pass
+
+scenario workflow-other-repository
+mkdir -p .github/workflows; echo x > .github/workflows/only-there.yml; commit
+wf fails "$BASE"; has "::error file=.github/workflows/only-there.yml::"
+PLANNING_FILES_REPO=other PLANNING_FILES_EXEMPTIONS="$TMP/exemptions" passes "$BASE"
+pass
+
+# The repository is named, else read from origin's URL; an unknown one is
+# exempt from nothing but *'s entries.
+scenario workflow-origin
+git remote add origin https://github.com/tacplus-dev/demo.git
+mkdir -p .github/workflows; echo x > .github/workflows/keep.yml; commit
+PLANNING_FILES_EXEMPTIONS="$TMP/exemptions" passes "$BASE"
+git remote set-url origin git@github.com:tacplus-dev/stranger
+PLANNING_FILES_EXEMPTIONS="$TMP/exemptions" fails "$BASE"; has "::error file=.github/workflows/keep.yml::"
+pass
+
+# An exemption list that cannot be read fails: no workflow passes unchecked.
+scenario workflow-no-list
+mkdir -p .github/workflows; echo x > .github/workflows/keep.yml; commit
+PLANNING_FILES_REPO=demo PLANNING_FILES_EXEMPTIONS="$TMP/none" fails "$BASE"; has "exemption list"
+pass
+
+# This repository's own list: each entry a repository, a file and its why.
+NAME=exemption-list
+bad="$(awk '!/^#/ && NF && (NF < 3 || index($0, ": ") == 0)' "$ROOT/workflow-exemptions")"
+[[ -z "$bad" ]] || fail "an entry without its why (<repository> <file> <decision or issue>: <why>): $bad"
 pass
 
 echo "planning-files-check: all scenarios pass"

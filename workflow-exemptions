@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Jody Scott
+# SPDX-License-Identifier: Apache-2.0
+#
+# The GitHub Actions workflows kept in tacplus-dev (looper#18; tacplus-dev/roadmap
+# decisions/ci-on-gitlab-2026-10-27.md): planning-files-check fails on any file
+# under a repository's .github/workflows/ that no line here names for it.
+# A line: <repository, or * for every one> <file under .github/workflows/>
+# <the decision or issue that keeps it>: <why, and until when>. A line goes
+# once its workflow is retired: its green GitLab equivalent linked on its
+# issue, the file deleted.
+
+# The planning files check runs in every build's security job (looper-scan
+# run) since looper#18: each repository's caller goes with its half, and the
+# reusable workflow here once no repository calls it.
+* planning-files.yml looper#18: until the repository's half deletes its caller of the reusable workflow, now that the build pipeline runs the check
+
+# looper
+looper gates.yml decisions/looper-build-vms-2026-11-24.md: the gates of the hub's branches (hub/**) on GitHub's arm64 runners
+looper image.yml looper#18: the looper image's only publisher, until a looper-image publish job of the build pipeline is green and linked
+
+# The services' releases: the release path until the build pipeline's releases take them over.
+* release.yml decisions/ci-on-gitlab-2026-10-27.md, its 2026-11-07 addendum: the release path until the build pipeline's releases take it over
+
+# tacplus's own (tacplus#194).
+tacplus ci.yml tacplus#194: until its retirement there
+tacplus images.yml tacplus#194: until its retirement there
+tacplus nightly-fixes.yml tacplus#194: until its retirement there
+tacplus nightly-gates.yml tacplus#194: until its retirement there
+tacplus nightly-security.yml tacplus#194: until its retirement there
+tacplus site.yml tacplus#194: until its retirement there
+
+# The rest, each until its repository's half of looper#18 shows its GitLab equivalent green.
+cloud gates.yml decisions/looper-build-vms-2026-11-24.md: the gates of the hub's branches (hub/**), as looper's
+opa ci.yml looper#18: until opa's half shows its GitLab equivalent green
+llmproxy ci.yml looper#18: until llmproxy's half shows its GitLab equivalent green
+deploymentproxy ci.yml looper#18: until deploymentproxy's half shows its GitLab equivalent green
+website site.yml looper#18: until website's half shows a GitLab job publishing the site green
+fleet-seatrials secrets.yml looper#18: until fleet-seatrials' half shows its GitLab equivalent green
+fleet-seatrials security.yml looper#18: until fleet-seatrials' half shows its GitLab equivalent green
+fleet-dev node-check.yml looper#18: until fleet-dev's half shows its GitLab equivalent green
+fleet-dev plugins-check.yml looper#18: until fleet-dev's half shows its GitLab equivalent green
+fleet-dev rust-check.yml looper#18: until fleet-dev's half shows its GitLab equivalent green
+fleet-dev shade-check.yml looper#18: until fleet-dev's half shows its GitLab equivalent green
