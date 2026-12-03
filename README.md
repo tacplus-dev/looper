@@ -2393,6 +2393,21 @@ gate in front of main (the release's).
   `looper-project-child` in `LOOPER_CACHE/project/children/NAME`: it cannot write the parent's requests, its land
   is refused, its git's pre-push hook refuses every push, and its gh is the report app's, which main's ruleset
   refuses. It proposes, a branch or a patch in its workspace; the parent reads it and decides.
+- **A review by another vendor's model before each commit** (#385; Jody, 2026-12-02: "we are going to want to get
+  code review from a different vendor model"). OpenAI's Codex CLI is in the image beside Claude Code. Before it
+  lands, the parent asks `looper-vm project review --repo NAME --dir CHECKOUT [...]`: the supervisor fetches each
+  HEAD and its main's head from a scratch repository of root's into a checkout of `looper-project-review`'s and
+  runs `codex exec review --base main` there (read-only; its environment holds neither the models' token nor gh's),
+  and answers with the review and its id. The author (Claude) and the reviewer (Codex) are never the same vendor's
+  model. The parent weighs it and decides: the review is input, not a gate. `project land` then needs
+  `--review ID --weighed "what was done with it"` (a land with none is refused), and pushes with each commit its
+  record, a git note on `refs/notes/looper-review` (`git fetch origin refs/notes/looper-review:refs/notes/looper-review;
+  git notes --ref=looper-review show SHA`): the land, the review (what it read, if not the commit landed) and what
+  was done with it. Codex's credential is its own secret, `looper-codex-token` in tacplus-ci (an OpenAI API key, or
+  a ChatGPT sign-in's `auth.json`), read by the machine's account for each review (never llmproxy), logged in
+  once into the reviewer's home; a key given as `CODEX_API_KEY` is the supervisor's alone. With none, the looper
+  still works: each review, and so each commit's record, says the review was skipped; a review that fails says so
+  and the land goes on.
 - **State, checkpoint and restart.** The parent's state file, `LOOPER_CACHE/project/state.md`, is its checkpoint:
   it keeps it current after each step, on the persistent disk. A session runs at most `LOOPER_PROJECT_SESSION`
   (4 h); when it ends, for any reason, a fresh one starts `LOOPER_PROJECT_RESTART` seconds later (60, doubled after
@@ -2412,10 +2427,11 @@ returns with an identity of its own.
 
 ```sh
 looper-vm project --org tacplus-dev     # the supervisor: the parent's sessions, its lands and children, until SIGTERM
-looper-vm project land --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...] [--gates SET]   # the parent's commit
+looper-vm project review --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...]               # Codex's review, before a land
+looper-vm project land --repo NAME --dir CHECKOUT [...] [--gates SET] --review ID --weighed TEXT    # the parent's commit, with its record
 looper-vm project child --name NAME --prompt FILE                                               # the parent's child
 looper-vm project report                # the one line
-tests/looper-vm.test.sh                 # project*: started from the goal file and its state; a land of two repositories built and pushed to both mains, one red pushing neither, one off main's head refused; a child's push and land refused, its gh the report app's; SIGTERM commits the state to its branch, exit 0; a fresh disk resumes from it; a session that ends followed by a fresh one; the report line
+tests/looper-vm.test.sh                 # project*: started from the goal file and its state; a land with no review refused; with no Codex credential each review skipped, said, and the land's note says so; a land of two repositories built and pushed to both mains, each with its note, one red pushing neither, one off main's head refused; with a credential (an API key, then a sign-in's auth.json) Codex reviews the commit on its main as its own user with neither the models' token nor gh's, no model holds its key, the note has the review, what it read and what was done with it, and a failed review is said and lands; a child's push and land refused, its gh the report app's; SIGTERM commits the state to its branch, exit 0; a fresh disk resumes from it; a session that ends followed by a fresh one; the report line
 ```
 
 ## The hub

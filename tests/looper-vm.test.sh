@@ -1001,12 +1001,16 @@ pass
 # refused; its child, in its own workspace, cannot push (git's pre-push) nor
 # land; SIGTERM commits the state to its branch and exits 0; a fresh disk
 # resumes from that branch; a session that ends is followed by a fresh one;
-# `project report` prints the state's one line.
+# `project report` prints the state's one line. Every land carries a review
+# by the other vendor's model (looper#385): one with none is refused, and the
+# review and what the parent did with it are the commit's record, a note
+# (refs/notes/looper-review) pushed with it; with no Codex credential the
+# review is skipped, and says so.
 cat > "$TMP/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 role="${LOOPER_PROJECT_ROLE:-none}"; n=$(( $(ls "$FIX"/prompt-"$role"-* 2>/dev/null | wc -l) + 1 ))
 cat > "$FIX/prompt-$role-$n"
-echo "claude $role $n cwd=$PWD gh=${GH_CONFIG_DIR:-none} spool=${LOOPER_PROJECT_SPOOL:-none} hooks=${GIT_CONFIG_VALUE_0:-none}" >> "$FIX/calls"
+echo "claude $role $n cwd=$PWD gh=${GH_CONFIG_DIR:-none} spool=${LOOPER_PROJECT_SPOOL:-none} hooks=${GIT_CONFIG_VALUE_0:-none} codex=${CODEX_API_KEY:-none}${OPENAI_API_KEY:+ openai}" >> "$FIX/calls"
 trap 'echo "TERM $role $n" >> "$FIX/calls"; exit 143' TERM
 [[ ! -f "$FIX/claude-$role.sh" ]] || source "$FIX/claude-$role.sh"
 [[ ! -e "$FIX/session-ends" ]] || exit 0
@@ -1019,7 +1023,25 @@ while (( $# )); do case "$1" in --repo) r="$2" ;; --log) l="$2" ;; esac; shift 2
 if [[ -e "$FIX/red-$r" ]]; then echo "verdict: failure: stub red" > "$l"; exit 1; fi
 echo "verdict: success: stub" > "$l"
 EOF
-chmod +x "$TMP/bin/claude" "$TMP/bin/build"
+# The stub codex (looper#385): `login --with-api-key` keeps the key it is
+# given; `exec review` records where and how it ran and writes its review,
+# a P1 naming the commit it read ($FIX/codex-fails: it fails). The stub gcloud
+# reads Codex's secret, $FIX/codex-secret.
+cat > "$TMP/bin/codex" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$1" == login ]]; then cat > "$CODEX_HOME/key-given"; echo "codex $* home=$CODEX_HOME" >> "$FIX/calls"; exit 0; fi
+o=""; a=("$@"); for (( i = 0; i < ${#a[@]}; i++ )); do [[ "${a[$i]}" != -o ]] || o="${a[$((i + 1))]}"; done
+echo "codex $* head=$(git rev-parse HEAD) base=$(git rev-parse main) home=$CODEX_HOME claude=${CLAUDE_CODE_OAUTH_TOKEN:-none} gh=${GH_TOKEN:-none}${GH_CONFIG_DIR:+ ghdir}" >> "$FIX/calls"
+[[ ! -e "$FIX/codex-fails" ]] || { echo "stub codex: 401 Unauthorized"; exit 1; }
+echo "P1: the review of \"$(git log -1 --format=%s)\": it divides by zero" > "$o"
+EOF
+cat > "$TMP/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "secrets versions access latest --secret=looper-codex-token --project=tacplus-ci" && -f "$FIX/codex-secret" ]] || { echo "NOT_FOUND" >&2; exit 1; }
+cat "$FIX/codex-secret"
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/build" "$TMP/bin/codex" "$TMP/bin/gcloud"
+note_of() { git --git-dir "$FIX/forge/$1.git" notes --ref=looper-review show "$2"; } # repo commit
 forge() { # repo...
   local r; for r in "$@"; do
     git init -q --bare -b main "$FIX/forge/$r.git"; git clone -q "$FIX/forge/$r.git" "$FIX/seed-$r" 2>/dev/null
@@ -1037,19 +1059,22 @@ forge alpha beta looper
 cat > "$FIX/claude-parent.sh" <<'EOF'
 printf 'Report: two mains landed; nothing failing; seatrials next; nothing\nmore state\n' > "$P_STATE"
 for r in alpha beta; do git clone -q "file://$FIX/forge/$r.git" "$r"; git -C "$r" commit -q --allow-empty -m "change $r"; git -C "$r" rev-parse HEAD > "$FIX/first-$r"; done
-rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta > "$FIX/land1" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land1"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha > "$FIX/land0" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land0"
+rc=0; "$ROOT/looper-vm" project review --repo alpha --dir alpha --repo beta --dir beta > "$FIX/review1" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/review1"
+id="$(sed -n '1s/^review \([^ :]*\):.*/\1/p' "$FIX/review1")"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta --review "$id" --weighed "nothing to weigh: it was skipped" > "$FIX/land1" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land1"
 for r in alpha beta; do git -C "$r" commit -q --allow-empty -m "again $r"; git -C "$r" rev-parse HEAD > "$FIX/again-$r"; done
 touch "$FIX/red-beta"
-rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta --gates vm > "$FIX/land2" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land2"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --repo beta --dir beta --gates vm --review "$id" --weighed "again" > "$FIX/land2" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land2"
 git -C alpha reset -q --hard HEAD~2; git -C alpha commit -q --allow-empty -m "off main"
-rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha > "$FIX/land3" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land3"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --review "$id" --weighed "off" > "$FIX/land3" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land3"
 echo "clone alpha, commit, push to main, land" > child.prompt
 "$ROOT/looper-vm" project child --name c1 --prompt child.prompt > "$FIX/child-started" 2>&1
 EOF
 cat > "$FIX/claude-child.sh" <<'EOF'
 git clone -q "file://$FIX/forge/alpha.git" alpha; git -C alpha commit -q --allow-empty -m "child's"
 rc=0; git -C alpha push -q origin HEAD:main > "$FIX/child-push" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/child-push"
-rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha > "$FIX/child-land" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/child-land"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --review x --weighed x > "$FIX/child-land" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/child-land"
 exit 0
 EOF
 for f in claude-parent.sh claude-child.sh; do sed -i "1i ROOT='$ROOT'; P_STATE='$FIX/cache/project/state.md'" "$FIX/$f"; done
@@ -1064,13 +1089,24 @@ has "$(cat "$FIX/calls")" "token merger $FIX/cache/project/gh-main"
 has "$(cat "$FIX/calls")" "token report $FIX/cache/project/gh"
 has "$(cat "$FIX/vm.out")" "pushes as tacplus-merger's app 5971187"
 until_true "the child ended, its start answered" eval 'test -s "$FIX/cache/project/children/c1.end" && test -s "$FIX/child-started"'
-# Two repositories at once: both built on their main, both pushed.
+# No review, no land; with no Codex credential the review is skipped, says so, and the land goes on.
+has "$(cat "$FIX/land0")" "rc 2"; has "$(cat "$FIX/land0")" "project review"
+has "$(cat "$FIX/review1")" "rc 0"; has "$(cat "$FIX/review1")" "alpha $(cut -c1-7 "$FIX/first-alpha"): the review was skipped: no Codex credential"
+has "$(cat "$FIX/review1")" "beta $(cut -c1-7 "$FIX/first-beta"): the review was skipped"
+has "$(cat "$FIX/vm.out")" "no Codex credential"
+grep -q '^codex ' "$FIX/calls" && fail "codex ran with no credential"
+# Two repositories at once: both built on their main, both pushed, each with its record.
 has "$(cat "$FIX/land1")" "rc 0"
 has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main"
 has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main"
 [[ "$(main_of alpha)" == "$(cat "$FIX/first-alpha")" && "$(main_of alpha)" != "$a0" && "$(main_of beta)" == "$(cat "$FIX/first-beta")" ]] ||
   fail "the mains: $(main_of alpha) $(main_of beta)"
 grep -q "build --repo beta .* --base " "$FIX/calls" || fail "beta not built on its base"
+for r in alpha beta; do
+  has "$(note_of "$r" main)" "$r $(cut -c1-7 "$FIX/first-$r"): the review was skipped: no Codex credential"
+  has "$(note_of "$r" main)" "What was done with it: nothing to weigh: it was skipped"
+done
+has "$(cat "$FIX/land1")" "alpha: the review's record pushed with it"
 # beta red: neither pushed, though alpha was green.
 has "$(cat "$FIX/land2")" "rc 1"; has "$(cat "$FIX/land2")" "beta: "; has "$(cat "$FIX/land2")" "red: verdict: failure: stub red"
 has "$(cat "$FIX/land2")" "nothing pushed"; has "$(cat "$FIX/calls")" "--gates vm"
@@ -1111,6 +1147,60 @@ has "$(git --git-dir "$FIX/forge/looper.git" show looper/project-state:state.md)
 (( $(git --git-dir "$FIX/forge/looper.git" rev-list --count looper/project-state) >= 2 )) || fail "the state's branch was not built on"
 rc=0; LOOPER_CACHE="$TMP/none" "$ROOT/looper-vm" project report > /dev/null || rc=$?
 (( rc == 1 )) || fail "a report with no state exited $rc"
+pass
+
+# With Codex's credential (looper#385): the review runs as its own user, in a
+# checkout of the commit with main beside it, holding neither the model's
+# token nor gh's; the key logged in once into its home, never in a model's
+# environment. The parent weighs the review, changes its commit, and lands:
+# the record says what the review read, what landed and what was done with
+# it. A ChatGPT sign-in (the secret's JSON) is its auth.json; a review that
+# fails says so, and the land still goes on (the review is input, not a gate).
+fixture project-review
+forge alpha looper
+printf 'sk-test-key' > "$FIX/codex-secret"
+cat > "$FIX/claude-parent.sh" <<'EOF'
+git clone -q "file://$FIX/forge/alpha.git" alpha; git -C alpha commit -q --allow-empty -m "change alpha"; git -C alpha rev-parse HEAD > "$FIX/reviewed"
+rc=0; "$ROOT/looper-vm" project review --repo alpha --dir alpha > "$FIX/review2" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/review2"
+id="$(sed -n '1s/^review \([^ :]*\):.*/\1/p' "$FIX/review2")"
+git -C alpha commit -q --allow-empty -m "guard the division"; git -C alpha rev-parse HEAD > "$FIX/landed"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --review "$id" --weighed "fixed the P1: the division is guarded" > "$FIX/land4" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land4"
+printf '{"auth_mode": "chatgpt", "tokens": {"refresh_token": "rt"}}' > "$FIX/codex-secret"; touch "$FIX/codex-fails"
+git -C alpha commit -q --allow-empty -m "more"
+rc=0; "$ROOT/looper-vm" project review --repo alpha --dir alpha > "$FIX/review3" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/review3"
+id="$(sed -n '1s/^review \([^ :]*\):.*/\1/p' "$FIX/review3")"
+rc=0; "$ROOT/looper-vm" project land --repo alpha --dir alpha --review "$id" --weighed "landed unreviewed: the review failed" > "$FIX/land5" 2>&1 || rc=$?; echo "rc $rc" >> "$FIX/land5"
+EOF
+sed -i "1i ROOT='$ROOT'" "$FIX/claude-parent.sh"
+a0="$(main_of alpha)"
+project_vm
+until_true "the second land answered" grep -q '^rc ' "$FIX/land5"
+h="$FIX/cache/project/homes/review/.codex"
+has "$(cat "$FIX/calls")" "codex login --with-api-key home=$h"
+[[ "$(cat "$h/key-given")" == sk-test-key ]] || fail "codex was given the key: $(cat "$h/key-given")"
+has "$(cat "$FIX/calls")" "codex exec review --base main"
+has "$(cat "$FIX/calls")" "head=$(cat "$FIX/reviewed") base=$a0 home=$h claude=none gh=none"
+grep '^codex exec' "$FIX/calls" | grep -q ghdir && fail "codex had gh's configuration"
+grep '^claude ' "$FIX/calls" | grep -qv 'codex=none$' && fail "a model had Codex's key: $(grep '^claude ' "$FIX/calls")"
+has "$(cat "$FIX/review2")" "rc 0"
+has "$(cat "$FIX/review2")" "alpha $(cut -c1-7 "$FIX/reviewed"): reviewed by Codex"
+has "$(cat "$FIX/review2")" 'P1: the review of "change alpha": it divides by zero'
+has "$(cat "$FIX/land4")" "rc 0"
+git --git-dir "$FIX/forge/alpha.git" merge-base --is-ancestor "$(cat "$FIX/landed")" main || fail "not landed: $(cat "$FIX/landed")"
+n="$(note_of alpha "$(cat "$FIX/landed")")"
+has "$n" 'P1: the review of "change alpha": it divides by zero'
+has "$n" "The review read $(cut -c1-7 "$FIX/reviewed"); the land is $(cut -c1-7 "$FIX/landed")."
+has "$n" "What was done with it: fixed the P1: the division is guarded"
+# The JSON sign-in, then a failed review: said, and the land goes on.
+cmp -s "$FIX/codex-secret" "$h/auth.json" || fail "the sign-in's auth.json: $(cat "$h/auth.json" 2>&1)"
+(( $(grep -c '^codex login' "$FIX/calls") == 1 )) || fail "codex logged in again: $(grep '^codex login' "$FIX/calls")"
+has "$(cat "$FIX/review3")" "rc 1"; has "$(cat "$FIX/review3")" "the review failed: codex exited 1"
+has "$(cat "$FIX/review3")" "stub codex: 401 Unauthorized"
+has "$(cat "$FIX/land5")" "rc 0"
+has "$(note_of alpha main)" "the review failed: codex exited 1"
+has "$(note_of alpha main)" "What was done with it: landed unreviewed: the review failed"
+kill -TERM "$VM"; rc=0; wait "$VM" || rc=$?; VM=""
+(( rc == 0 )) || fail "SIGTERM: exit $rc"
 pass
 
 # --- the hub (looper#376, tacplus-dev/cloud#157) -----------------------------------

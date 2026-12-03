@@ -3,7 +3,8 @@
 #
 # The looper image: the tacplus build image (every SDK, protoc and every
 # plugin, just, gh, the docker CLI, gcloud: the complete build environment)
-# plus the claude CLI and the looper scripts. Published as
+# plus the claude CLI, OpenAI's codex CLI (the project looper's reviewer,
+# looper#385) and the looper scripts. Published as
 # ghcr.io/tacplus-dev/looper.
 #
 # No tacplus binary (Jody 2026-10-26): `tacplus` here is a wrapper that runs the
@@ -28,11 +29,13 @@
 # alone: the image's (LOOPER_TACPLUS_LINE) is its base's own TACPLUS_LINE.
 ARG BUILD_IMAGE=ghcr.io/tacplus-dev/tacplus/build:20261202-7b5a97d@sha256:94122edc10408bb0805862dad60b83c5a0be4255c35389d42c23618a37090118
 ARG CLAUDE_CODE_VERSION=2.1.308
+ARG CODEX_VERSION=0.173.0
 
 FROM ${BUILD_IMAGE}
 ARG CLAUDE_CODE_VERSION
+ARG CODEX_VERSION
 LABEL org.opencontainers.image.title="looper" \
-      org.opencontainers.image.description="tacplus-dev looper: the tacplus build image plus the claude CLI and the per-repository looper; tacplus runs in the build image of its line" \
+      org.opencontainers.image.description="tacplus-dev looper: the tacplus build image plus the claude and codex CLIs and the per-repository looper; tacplus runs in the build image of its line" \
       org.opencontainers.image.source="https://github.com/tacplus-dev/looper" \
       org.opencontainers.image.licenses="Apache-2.0"
 # The base image's own binaries, before this file adds any (looper#167): each
@@ -57,6 +60,11 @@ RUN npm install -g "npm@${NPM_VERSION}" && npm cache clean --force && \
     test -n "$v" && test "$(printf '%s\n' 10.7.4 "$v" | sort -V | head -n1)" = 10.7.4 || \
       { echo "npm $(npm --version 2>/dev/null || echo ?): ip-address ${v:-?}, not $NPM_VERSION with 10.7.4 or later (GHSA-rxp7-6hxx-x8q5)" >&2; exit 1; }
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+# Codex (looper#385): the project looper's second engine, a review of each
+# change by another vendor's model than its author's, before it commits. Its
+# credential is no part of the image: looper-vm project reads it at run time.
+RUN npm install -g "@openai/codex@${CODEX_VERSION}" && npm cache clean --force && \
+    codex --version | grep -qx "codex-cli $CODEX_VERSION"
 # glab: the model's way to GitLab issues on a GitLab-hosted instance (SeaBeam's,
 # looper#29), as gh is on GitHub; the looper itself calls GitLab's API with curl.
 # Built here with GO_TOOLCHAIN (below) by its module checksum, as the scanners

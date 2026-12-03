@@ -52,9 +52,19 @@
 #                             (LOOPER_PROJECT_GOAL, default project/GOAL.md beside this script),
 #                             its state LOOPER_CACHE/project/state.md, the only committer, to each
 #                             main, as tacplus-merger; until SIGTERM (exit 0, its state committed)
+#   looper-vm project review --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...]
+#                             before the parent commits (looper#385): each HEAD reviewed against
+#                             its main by another vendor's model than the parent's, OpenAI's Codex
+#                             (`codex exec review`, as its own user, read-only), its review and
+#                             its id printed; with no Codex credential skipped, and said (exit 0;
+#                             exit 1 when a review failed, said too); input, not a gate
 #   looper-vm project land --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...] [--gates SET]
+#                          --review ID --weighed TEXT
 #                             the parent's commit: each HEAD built, all green pushed to their mains
-#                             (exit 0), else nothing pushed (exit 1); a child is refused
+#                             (exit 0), each with its record, the review ID and what the parent did
+#                             with it (TEXT), a note on the commit (refs/notes/looper-review),
+#                             else nothing pushed (exit 1); a land with no review, or a child's,
+#                             is refused (exit 2)
 #   looper-vm project child --name NAME --prompt FILE
 #                             the parent's child: a model in its own workspace, which never pushes
 #   looper-vm project report  the parent's one line for the hub's report
@@ -207,7 +217,12 @@
 # https://github.com/ORG/%s.git), LOOPER_PROJECT_BUILD (default this script's
 # build), LOOPER_PROJECT_WAIT (a land's client, seconds, default 21600),
 # LOOPER_VM_STOP_GRACE (default 60 here); the pushes' app LOOPER_MERGER_KEY and
-# LOOPER_MERGER_APP_ID (default tacplus-merger, 5971187).
+# LOOPER_MERGER_APP_ID (default tacplus-merger, 5971187). Its reviews' (looper#385):
+# CODEX_API_KEY or OPENAI_API_KEY (the supervisor's alone), else the secret
+# LOOPER_PROJECT_CODEX_SECRET (default looper-codex-token, in
+# LOOPER_VM_SECRET_PROJECT: an API key, or a ChatGPT sign-in's auth.json) read
+# for each review; LOOPER_PROJECT_REVIEW_MODEL (default Codex's own),
+# LOOPER_PROJECT_REVIEW_SECONDS (default 1800).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -750,6 +765,11 @@ merger_machine() {
 #     branch LOOPER_PROJECT_STATE_BRANCH (default looper/project-state) every
 #     LOOPER_PROJECT_CHECKPOINT seconds (default 3600), after each session and
 #     on SIGTERM; a disk with none starts from that branch's.
+#   - Codex's credential (looper#385): each change is reviewed, before the
+#     parent lands it, by another vendor's model than the parent's, run by
+#     this process as looper-project-review, and every land names its review
+#     and what the parent did with it, which the land pushes as the commit's
+#     note. No credential, no review: each says it was skipped.
 # The parent model runs as looper-project and its children (`looper-vm project
 # child`, started by this process on its request) as looper-project-child
 # (when it runs as root with setpriv and useradd): a child cannot write the
@@ -757,9 +777,9 @@ merger_machine() {
 # ruleset), and its git refuses every push (core.hooksPath's pre-push): a child
 # proposes, a branch or a patch in its workspace, which the parent reads.
 PROJECT_STATE_BRANCH="${LOOPER_PROJECT_STATE_BRANCH:-looper/project-state}"
-P="" P_SESSION="" P_SESSION_AT=0 P_NEXT=0 P_DELAY="" P_CHECKPOINTED=0
+P="" P_SESSION="" P_SESSION_AT=0 P_NEXT=0 P_DELAY="" P_CHECKPOINTED=0 P_CODEX_KEY=""
 declare -A P_JOB=()   # request id -> its worker's pid
-AS_PARENT=() AS_CHILD=()
+AS_PARENT=() AS_CHILD=() AS_REVIEW=()
 
 # A repository's URL on the forge, for the land's push and the state's
 # (LOOPER_PROJECT_REMOTE, a printf format of the name; tests give file://).
@@ -789,16 +809,18 @@ project_user() { # name home
 
 # The project's directories, its users and its tokens.
 project_ready() {
-  mkdir -p "$P"/{spool,lands,children,work,homes/parent,homes/child,hooks,gh,gh-main,sessions}
-  chmod 0755 "$P" "$P/children" "$P/gh"; chmod 0700 "$P/gh-main"
+  mkdir -p "$P"/{spool,lands,reviews,children,work,homes/parent,homes/child,homes/review/.codex,homes/review/tmp,hooks,gh,gh-main,sessions}
+  chmod 0755 "$P" "$P/children" "$P/gh" "$P/reviews"; chmod 0700 "$P/gh-main"
   printf '#!/bin/sh\necho "this git pushes nothing: only the project looper'"'"'s parent commits, through looper-vm project land (looper#373)" >&2\nexit 1\n' > "$P/hooks/pre-push"
   chmod 0755 "$P/hooks" "$P/hooks/pre-push"
   [[ -f "$P/state.md" ]] || : > "$P/state.md"
   if [[ "${LOOPER_MODEL_USERS:-1}" != 0 && "$(id -u)" == 0 ]] && command -v setpriv useradd groupadd >/dev/null; then
     project_user looper-project "$P/homes/parent"; project_user looper-project-child "$P/homes/child"
+    project_user looper-project-review "$P/homes/review"; chmod 0700 "$P/homes/review"
     chown -R looper-project:looper-project "$P/work" "$P/spool" "$P/state.md"; chmod 0700 "$P/spool"
     AS_PARENT=(setpriv --reuid "$(id -u looper-project)" --regid "$(id -g looper-project)" --init-groups)
     AS_CHILD=(setpriv --reuid "$(id -u looper-project-child)" --regid "$(id -g looper-project-child)" --init-groups)
+    AS_REVIEW=(setpriv --reuid "$(id -u looper-project-review)" --regid "$(id -g looper-project-review)" --init-groups)
     # Its own git in the models' checkouts.
     export GIT_CONFIG_PARAMETERS="${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'safe.directory=*'"
   fi
@@ -844,10 +866,17 @@ project_prompt() {
 
 - The org: $ORG. Your workspace: $P/work (clone there, with \`git clone --reference-if-able $CACHE/git/NAME.git\`
   when the shared store has it). gh is the report app's (read, issues, pull requests; it cannot write any main).
-- To commit (you alone): \`$SELF project land --repo NAME --dir $P/work/NAME [--repo NAME2 --dir DIR2 ...] [--gates SET]\`
-  builds each checkout's HEAD (the gates of the repository's gates.yaml, its full set unless --gates) and, every
-  one green, pushes them to their mains. HEAD must be on main's head (fetch and rebase first). It takes a build's
-  length: run it in the background (\`nohup ... > LOG 2>&1 &\`) and read LOG. Your git pushes nothing else.
+- Before you commit, a review by another vendor's model (looper#385: you are Claude, the reviewer OpenAI's Codex):
+  \`$SELF project review --repo NAME --dir $P/work/NAME [--repo NAME2 --dir DIR2 ...]\` reviews each checkout's HEAD
+  against main's head and prints the review and its id (\`review ID: ...\`). Weigh it: change what you agree with,
+  and know why you leave the rest. It is input, not a gate: you decide. With no Codex credential it is skipped and
+  says so; a review that fails says so too. Run it in the background as a land (it takes minutes).
+- To commit (you alone): \`$SELF project land --repo NAME --dir $P/work/NAME [--repo NAME2 --dir DIR2 ...] [--gates SET]
+  --review ID --weighed "what you did with the review, and why"\` builds each checkout's HEAD (the gates of the
+  repository's gates.yaml, its full set unless --gates) and, every one green, pushes them to their mains, each with
+  its record: the review and what you did with it, a note on the commit (refs/notes/looper-review). HEAD must be on
+  main's head (fetch and rebase first). It takes a build's length: run it in the background
+  (\`nohup ... > LOG 2>&1 &\`) and read LOG. Your git pushes nothing else.
 - To start a child: write its prompt to a file under $P/work, then \`$SELF project child --name NAME --prompt FILE\`:
   it runs as its own user in $P/children/NAME, proposes (a branch or a patch there) and never pushes;
   $P/children/NAME.end appears when it ends. As many as you want.
@@ -888,7 +917,7 @@ project_answer() { printf 'exit %s\n%s\n' "$2" "$3" > "$P/spool/$1.answer.new" &
 # on main's head, built; all green, each pushed to its main.
 project_land_run() { # id request
   local id="$1" req="$2" n i r d sha url main rc=0 out="" s
-  local -a R=() S=() B=() pids=()
+  local -a R=() S=() M=() B=() pids=()
   n="$(jq '.repos | length' <<<"$req")"
   for (( i = 0; i < n; i++ )); do
     r="$(jq -r ".repos[$i].repo" <<<"$req")" d="$(jq -r ".repos[$i].objects" <<<"$req")" sha="$(jq -r ".repos[$i].sha" <<<"$req")"
@@ -900,7 +929,7 @@ project_land_run() { # id request
     git -C "$s" merge-base --is-ancestor "$main" "$sha" ||
       { project_answer "$id" 1 "$r: ${sha:0:7} is not on main's head ${main:0:7}: fetch, rebase and land again"; return; }
     [[ "$main" != "$sha" ]] || { project_answer "$id" 1 "$r: ${sha:0:7} is main's head already: nothing to land"; return; }
-    R+=("$r") S+=("$sha") B+=("$s")
+    R+=("$r") S+=("$sha") M+=("$main") B+=("$s")
     $PROJECT_BUILD --repo "$r" --dir "$s" --sha "$sha" --base "$main" ${GATES_OF[$id]:+--gates "${GATES_OF[$id]}"} --log "$P/lands/$id-$r.log" > /dev/null 2>&1 &
     pids+=($!)
   done
@@ -912,6 +941,7 @@ project_land_run() { # id request
   for (( i = 0; i < ${#R[@]}; i++ )); do
     if project_git 300 -C "${B[$i]}" push -q "$(project_remote "${R[$i]}")" "${S[$i]}:refs/heads/main" 2>> "$P/lands/$id-${R[$i]}.log"; then
       out+="${R[$i]}: ${S[$i]:0:7} pushed to main"$'\n'; log "land $id: ${R[$i]} ${S[$i]:0:7} pushed to main"
+      out+="$(project_record "$id" "${R[$i]}" "${S[$i]}" "${M[$i]}" "${B[$i]}" "$req")"$'\n'
     else
       rc=1; out+="${R[$i]}: ${S[$i]:0:7} NOT pushed (main moved, or the push was refused: $(tail -n 1 "$P/lands/$id-${R[$i]}.log"))"$'\n'
       log "land $id: ${R[$i]} ${S[$i]:0:7} not pushed"
@@ -919,6 +949,126 @@ project_land_run() { # id request
   done
   rm -rf "${B[@]}"
   project_answer "$id" "$rc" "${out%$'\n'}"
+}
+
+# A landed commit's record (looper#385): the review its land names and what
+# the parent did with it, a note on the commit (refs/notes/looper-review)
+# pushed beside it, and kept in LOOPER_CACHE/project/lands.
+project_record() { # id repo sha main scratch request
+  local id="$1" r="$2" sha="$3" main="$4" s="$5" rv f url read t
+  rv="$(jq -r .review <<<"$6")" f="$P/lands/$1-$2.record"; read="$(cat "$P/reviews/$rv-$r.sha")"
+  { echo "Land $id of $r, ${main:0:7}..${sha:0:7}, by the project looper; its review $rv, by another vendor's model than its author's (looper#385):"
+    echo; cat "$P/reviews/$rv-$r.md"; echo
+    [[ "$read" == "$sha" ]] || { echo "The review read ${read:0:7}; the land is ${sha:0:7}."; echo; }
+    echo "What was done with it: $(jq -r .weighed <<<"$6")"; } > "$f"
+  url="$(project_remote "$r")"
+  # The notes may move under another land's: fetched again, at most three times.
+  for t in 1 2 3; do
+    project_git 60 -C "$s" fetch -q "$url" "+refs/notes/looper-review:refs/notes/looper-review" 2>/dev/null || true
+    git -C "$s" -c user.name="tacplus-merger[bot]" -c user.email="tacplus-merger[bot]@users.noreply.github.com" \
+      notes --ref=looper-review add -f -F "$f" "$sha" 2>> "$P/lands/$id-$r.log" &&
+      project_git 60 -C "$s" push -q "$url" refs/notes/looper-review:refs/notes/looper-review 2>> "$P/lands/$id-$r.log" &&
+      { echo "$r: the review's record pushed with it (git notes --ref=looper-review show ${sha:0:7})"; return 0; }
+  done
+  log "land $id: $r ${sha:0:7}: its review's record not pushed"
+  echo "$r: the review's record NOT pushed ($(tail -n 1 "$P/lands/$id-$r.log")): it is in $f"
+}
+
+# Codex's credential (looper#385), read for each review, so the secret can be
+# given while this runs: CODEX_API_KEY or OPENAI_API_KEY given to the
+# supervisor (taken out of its environment at start: no model inherits it),
+# else the secret LOOPER_PROJECT_CODEX_SECRET (looper-codex-token) as the VM's
+# account. 1 with none.
+project_codex_credential() {
+  local t
+  if [[ -n "$P_CODEX_KEY" ]]; then printf '%s' "$P_CODEX_KEY"; return 0; fi
+  t="$(timeout 60 gcloud secrets versions access latest --secret="$CODEX_SECRET" --project="${LOOPER_VM_SECRET_PROJECT:-tacplus-ci}" 2>/dev/null)" &&
+    [[ -n "$t" ]] || return 1
+  printf '%s' "$t"
+}
+# Codex's own environment: the reviewer's home, none of the models' or the
+# forge's credentials.
+project_codex() { # codex-argument...
+  env -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u GH_TOKEN -u GITHUB_TOKEN -u GH_CONFIG_DIR -u GITLAB_TOKEN \
+    -u LOOPER_FORGE_TOKEN -u LOOPER_TOKEN HOME="$P/homes/review" CODEX_HOME="$P/homes/review/.codex" TMPDIR="$P/homes/review/tmp" \
+    "${AS_REVIEW[@]}" "$@"
+}
+# The credential into the reviewer's home once a credential is new: a ChatGPT
+# sign-in (the secret is its auth.json, JSON) as its auth.json, an API key by
+# `codex login --with-api-key`. Codex refreshes a sign-in in place, so the
+# same credential is not written again.
+project_codex_login() { # credential
+  local h="$P/homes/review/.codex" sum
+  sum="$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+  [[ "$(cat "$P/codex.sum" 2>/dev/null)" != "$sum" ]] || return 0
+  if jq -e 'type == "object"' <<<"$1" >/dev/null 2>&1; then
+    (umask 077; printf '%s' "$1" > "$h/auth.json")
+  else
+    printf '%s' "$1" | project_codex codex login --with-api-key >> "$P/reviews/codex-login.log" 2>&1 || return 1
+  fi
+  [[ ${#AS_REVIEW[@]} -eq 0 ]] || chown -R looper-project-review:looper-project-review "$h"
+  (umask 077; echo "$sum" > "$P/codex.sum")
+}
+
+# One repository's review: its commit and main's head, fetched from a scratch
+# repository of root's into a checkout of the reviewer's (none of the
+# checkout's hooks or configuration runs), and `codex exec review --base main`
+# there, read-only; its section in REVIEW-REPO.md, the commit it read in
+# REVIEW-REPO.sha (none: not reviewable, the land refuses it). 1 when it failed.
+project_review_one() { # id repo objects sha skipped-or-failed
+  local id="$1" r="$2" sha="$4" md="$P/reviews/$1-$2.md" lg="$P/reviews/$1-$2.log" s w o url main n c=0
+  s="$(mktemp -d "$P/reviews/$id-$r-XXXXXX")"; w="$s.tree"; git init -q --bare "$s"; echo "$3" > "$s/objects/info/alternates"
+  url="$(project_remote "$r")"
+  if ! git -C "$s" cat-file -e "$sha^{commit}" 2>/dev/null; then echo "$r ${sha:0:7}: not reviewed: no such commit in its checkout" > "$md"; c=1
+  elif ! project_git 300 -C "$s" fetch -q "$url" "+refs/heads/main:refs/heads/main" 2>/dev/null; then
+    echo "$r ${sha:0:7}: not reviewed: its main could not be read from $url" > "$md"; c=1
+  elif main="$(git -C "$s" rev-parse refs/heads/main)" && ! git -C "$s" merge-base --is-ancestor "$main" "$sha"; then
+    echo "$r ${sha:0:7}: not reviewed: it is not on main's head ${main:0:7}: fetch, rebase and review again" > "$md"; c=1
+  elif [[ -n "$5" ]]; then
+    echo "$r ${sha:0:7}: the review was $5" > "$md"; echo "$sha" > "$P/reviews/$id-$r.sha"; [[ "$5" != failed* ]] || c=1
+  else
+    n="$(git -C "$s" rev-list --count "$main..$sha")"; git -C "$s" update-ref refs/heads/review "$sha"
+    o="$P/homes/review/tmp/$id-$r.out"; rm -f "$o"
+    if git init -q -b looper-unborn "$w" && git -C "$w" fetch -q --depth=$(( n + 1 )) "file://$s" refs/heads/review:refs/heads/review refs/heads/main:refs/heads/main 2>> "$lg" &&
+       git -C "$w" checkout -q review 2>> "$lg"; then
+      [[ ${#AS_REVIEW[@]} -eq 0 ]] || chown -R looper-project-review:looper-project-review "$w"
+      ( cd "$w" && project_codex timeout -k 30 "$REVIEW_SECONDS" codex exec review --base main --ephemeral -c sandbox_mode=read-only \
+          ${REVIEW_MODEL:+-m "$REVIEW_MODEL"} -o "$o" < /dev/null >> "$lg" 2>&1 ) || c=$?
+    else c=128; fi
+    if (( c == 0 )) && [[ -s "$o" ]]; then
+      { echo "$r ${sha:0:7}: reviewed by Codex (OpenAI, its model ${REVIEW_MODEL:-its default}) against main ${main:0:7}:"; echo; cat "$o"; } > "$md"
+    else
+      { echo "$r ${sha:0:7}: the review failed: codex exited $c (its log $lg):"
+        tail -n 5 "$lg" | sed -E 's/sk-[A-Za-z0-9_-]{16,}/[redacted]/g; s/^/    /'; } > "$md"; c=1
+    fi
+    echo "$sha" > "$P/reviews/$id-$r.sha"; rm -f "$o"
+  fi
+  rm -rf "$s" "$w"; chmod 0644 "$md"
+  return "$c"
+}
+
+# A review: each checkout's commit read by Codex, all at once; the answer is
+# every section and the id a land names.
+project_review_run() { # id request
+  local id="$1" req="$2" n i rc=0 c pre="" r out="" cred
+  local -a R=() pids=()
+  if ! cred="$(project_codex_credential)"; then
+    pre="skipped: no Codex credential (the secret $CODEX_SECRET of ${LOOPER_VM_SECRET_PROJECT:-tacplus-ci} has no version this machine can read, and no CODEX_API_KEY was given)"
+  elif ! project_codex_login "$cred"; then
+    pre="failed: codex did not take its credential ($P/reviews/codex-login.log)"
+  fi
+  n="$(jq '.repos | length' <<<"$req")"
+  for (( i = 0; i < n; i++ )); do
+    r="$(jq -r ".repos[$i].repo" <<<"$req")"; R+=("$r")
+    project_review_one "$id" "$r" "$(jq -r ".repos[$i].objects" <<<"$req")" "$(jq -r ".repos[$i].sha" <<<"$req")" "$pre" & pids+=($!)
+  done
+  for (( i = 0; i < n; i++ )); do
+    c=0; wait "${pids[$i]}" || c=1; (( c == 0 )) || rc=1
+    out+=$'\n'"$(cat "$P/reviews/$id-${R[$i]}.md")"$'\n'
+  done
+  log "review $id: ${R[*]}: ${pre:-$( (( rc )) && echo "not every one reviewed" || echo reviewed)}"
+  project_answer "$id" "$rc" "review $id: ${R[*]}, by another vendor's model (looper#385): weigh it, then land with --review $id --weighed \"what you did with it\"
+$out"
 }
 
 # A child: its workspace its user's, its model run, its end said in NAME.end.
@@ -935,26 +1085,32 @@ project_child_run() { # id name prompt
 declare -A GATES_OF=()
 # The requests the parent wrote, each taken once, checked and started.
 project_requests() {
-  local f id req kind r d sha name prompt i n bad
+  local f id req kind r d sha name prompt i n bad rv
   for f in "$P/spool"/*.req; do
     [[ -f "$f" ]] || continue
     id="$(basename "$f" .req)"; req="$(cat "$f")"; rm -f "$f"
     [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
     kind="$(jq -r '.kind // empty' <<<"$req" 2>/dev/null)" || kind=""
     case "$kind" in
-      land)
-        bad=""; n="$(jq '.repos | length' <<<"$req")"
+      land|review)
+        bad=""; n="$(jq '.repos | length' <<<"$req")"; rv="$(jq -r '.review // empty' <<<"$req")"
         for (( i = 0; i < n; i++ )); do
           r="$(jq -r ".repos[$i].repo" <<<"$req")" d="$(jq -r ".repos[$i].objects" <<<"$req")" sha="$(jq -r ".repos[$i].sha" <<<"$req")"
           [[ "$r" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$sha" =~ ^[0-9a-f]{40}$ ]] || bad="not a repository and a commit: $r $sha"
           d="$(realpath -e "$d" 2>/dev/null)" && [[ "$d" == "$P/work/"* ]] || bad="$r: its checkout is not under $P/work"
+          # Every land carries its review (looper#385), whatever it said.
+          [[ "$kind" != land || ( "$rv" =~ ^[A-Za-z0-9._-]+$ && -f "$P/reviews/$rv-$r.sha" ) ]] ||
+            bad="$r: no review ${rv:+$rv }of it: \`$SELF project review\` first, then land with --review ID --weighed \"what you did with it\""
         done
+        [[ "$kind" != land || -n "$(jq -r '.weighed // empty' <<<"$req" | tr -d '[:space:]')" ]] ||
+          bad="${bad:-no --weighed: say what you did with the review}"
         GATES_OF[$id]="$(jq -r '.gates // empty' <<<"$req")"
         [[ "${GATES_OF[$id]}" =~ ^([A-Za-z0-9_-]+(\+[A-Za-z0-9_-]+)*)?$ ]] || bad="'${GATES_OF[$id]}' is not a gate set"
         (( n )) || bad="no repository"
         if [[ -n "$bad" ]]; then project_answer "$id" 2 "refused: $bad"; continue; fi
-        log "land $id: $(jq -r '[.repos[] | "\(.repo) \(.sha[0:7])"] | join(", ")' <<<"$req"), the gates ${GATES_OF[$id]:-full}"
-        project_land_run "$id" "$req" & P_JOB[$id]=$! ;;
+        log "$kind $id: $(jq -r '[.repos[] | "\(.repo) \(.sha[0:7])"] | join(", ")' <<<"$req")${GATES_OF[$id]:+, the gates ${GATES_OF[$id]}}${rv:+, its review $rv}"
+        if [[ "$kind" == land ]]; then project_land_run "$id" "$req" & P_JOB[$id]=$!
+        else project_review_run "$id" "$req" & P_JOB[$id]=$!; fi ;;
       child)
         name="$(jq -r '.name' <<<"$req")" prompt="$(jq -r '.prompt' <<<"$req")"
         [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { project_answer "$id" 2 "refused: '$name' is not a child's name"; continue; }
@@ -965,7 +1121,7 @@ project_requests() {
         fi
         log "child $name: started"
         project_child_run "$id" "$name" "$prompt" & P_JOB[$id]=$!; echo "$!" > "$P/children/$name.running" ;;
-      *) project_answer "$id" 2 "refused: no request kind '$kind' (land, child)" ;;
+      *) project_answer "$id" 2 "refused: no request kind '$kind' (land, review, child)" ;;
     esac
   done
 }
@@ -995,13 +1151,15 @@ project_parent() {
   [[ -f "$GOAL" ]] || die "no goal file $GOAL (LOOPER_PROJECT_GOAL)"
   STOP_GRACE="${LOOPER_VM_STOP_GRACE:-60}"
   local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now z
-  for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
+  for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS REVIEW_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
   (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
   SLOTS="$(build_slots)" || exit 2
   trap project_stop TERM INT
   cache_ready
   STATE="$CACHE/vm"; P="$CACHE/project"; mkdir -p "$STATE" "$P"
   vm_credentials
+  # Codex's key, if given, is the supervisor's alone (looper#385).
+  P_CODEX_KEY="${CODEX_API_KEY:-${OPENAI_API_KEY:-}}"; unset CODEX_API_KEY OPENAI_API_KEY
   export LOOPER_KMS_KEYRING="${LOOPER_KMS_KEYRING:-projects/tacplus-ci/locations/us-central1/keyRings/looper}"
   # Who pushes to main (Jody, 2026-12-02): tacplus-merger, already every main's bypass actor.
   export LOOPER_ORG="$ORG" LOOPER_MERGER_KEY="${LOOPER_MERGER_KEY:-tacplus-merger}" LOOPER_MERGER_APP_ID="${LOOPER_MERGER_APP_ID:-5971187}"
@@ -1009,6 +1167,8 @@ project_parent() {
   project_state restore start
   P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
   log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
+  if project_codex_credential > /dev/null; then log "reviews by Codex (OpenAI, looper#385): its credential is there"
+  else log "no Codex credential (the secret $CODEX_SECRET of ${LOOPER_VM_SECRET_PROJECT:-tacplus-ci}, or CODEX_API_KEY): every review is skipped, and says so, until it has one"; fi
   while :; do
     now=$(date +%s)
     if [[ -n "$P_SESSION" ]] && ! kill -0 "$P_SESSION" 2>/dev/null; then
@@ -1154,8 +1314,8 @@ project_ask() { # kind json-of-the-rest
   return "${rc:-2}"
 }
 
-project_land() {
-  local repos='[]' r="" d gates="" sha objects
+project_land() { # land|review argument...
+  local kind="$1" repos='[]' r="" d gates="" sha objects review="" weighed=""; shift
   while (( $# )); do
     case "$1" in
       --repo) r="${2:-}"; shift 2 || die "--repo needs a name" ;;
@@ -1164,12 +1324,16 @@ project_land() {
              sha="$(git -C "$d" rev-parse --verify 'HEAD^{commit}')" || die "$d: no commit at HEAD"
              objects="$(cd "$d" && cd "$(git rev-parse --git-common-dir)/objects" && pwd)" || die "$d is no git checkout"
              repos="$(jq -c --arg r "$r" --arg d "$objects" --arg s "$sha" '. + [{repo: $r, objects: $d, sha: $s}]' <<<"$repos")"; r="" ;;
-      --gates) gates="${2:-}"; shift 2 || die "--gates needs a set" ;;
-      *) die "project land: unknown argument $1" ;;
+      --gates) [[ "$kind" == land ]] || die "project $kind: unknown argument $1"; gates="${2:-}"; shift 2 || die "--gates needs a set" ;;
+      --review) [[ "$kind" == land ]] || die "project $kind: unknown argument $1"; review="${2:-}"; shift 2 || die "--review needs a review's id" ;;
+      --weighed) [[ "$kind" == land ]] || die "project $kind: unknown argument $1"; weighed="${2:-}"; shift 2 || die "--weighed needs what was done with the review" ;;
+      *) die "project $kind: unknown argument $1" ;;
     esac
   done
-  [[ -z "$r" && "$repos" != '[]' ]] || die "project land --repo NAME --dir CHECKOUT [...] [--gates SET]"
-  project_ask land "$(jq -nc --argjson repos "$repos" --arg g "$gates" '{repos: $repos, gates: $g}')"
+  [[ -z "$r" && "$repos" != '[]' ]] ||
+    die "project $kind --repo NAME --dir CHECKOUT [...]$([[ "$kind" != land ]] || echo ' [--gates SET] --review ID --weighed TEXT')"
+  project_ask "$kind" "$(jq -nc --argjson repos "$repos" --arg g "$gates" --arg rv "$review" --arg w "$weighed" \
+    '{repos: $repos, gates: $g, review: $rv, weighed: $w}')"
 }
 
 project_child() {
@@ -1198,8 +1362,10 @@ project() {
   PROJECT_SESSION="${LOOPER_PROJECT_SESSION:-14400}" CHILD_SECONDS="${LOOPER_PROJECT_CHILD_SECONDS:-14400}"
   MODEL="${LOOPER_PROJECT_MODEL:-${LOOPER_MODEL_HIGH:-claude-fable-5-1}}" CHILD_MODEL="${LOOPER_PROJECT_CHILD_MODEL:-${LOOPER_MODEL_DEFAULT:-claude-opus-5-5}}"
   PROJECT_BUILD="${LOOPER_PROJECT_BUILD:-$SELF build}"
+  CODEX_SECRET="${LOOPER_PROJECT_CODEX_SECRET:-looper-codex-token}" REVIEW_MODEL="${LOOPER_PROJECT_REVIEW_MODEL:-}"
+  REVIEW_SECONDS="${LOOPER_PROJECT_REVIEW_SECONDS:-1800}"
   case "${1:-}" in
-    land) shift; project_land "$@" ;;
+    land|review) project_land "$@" ;;
     child) shift; project_child "$@" ;;
     report) project_report ;;
     *)
