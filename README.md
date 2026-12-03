@@ -2027,6 +2027,23 @@ also none), every other character as itself (`deploy/rbac.yaml`, `charts/*/templ
 entry without `where` still accepts its id in every file, and the report warns about it (`### Warnings`); an empty
 `where` fails the run. An accepted finding is still reported (`excepted`), never failed.
 
+**Vendored paths left out of Trivy's config scan** (looper#190; tacplus-dev/cluster#33, "scan what ships") are the
+commit's `security-scan.yaml`, at its root, in exactly this form:
+
+```yaml
+config_skip:                 # directories of the tree: vendored upstream releases, pinned and never edited
+  - gitlab-runner/release/
+  - deploymentproxy/release/
+```
+
+Trivy (the nightly's and a release's) still scans the whole tree; its misconfiguration findings under a named
+directory (the path and everything below it, never a sibling such as `gitlab-runner/release-notes/`) are kept aside
+in `security/config-skipped.json`, not counted, and the summary lists each path with what it left out (`### Left out
+of Trivy's config scan`): a skip is never silent. Their dependencies' vulnerabilities (SCA) are counted as before, and
+every other path is config-scanned, so the render a repository deploys from a vendored chart is judged where it is.
+An entry outside the tree (absolute, `..`) or the root itself fails the run; one naming no directory of the tree is
+a warning. It is no exception: it names no finding, only what the repository does not ship.
+
 **A recorded baseline** (looper#146; Jody, tacplus-dev/tacplus#585) is the commit's `security-baseline.json`, at its
 root: the findings a repository accepts as its starting point, so only findings new against it are reported as new
 and filed. Its entries count findings per tool, rule and file, not line, so an edit that moves them does not make
