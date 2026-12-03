@@ -1,0 +1,19 @@
+the local build of looper 400eb87, the gates docs+build+ci on base 04d57f9, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/looper/runs/20261203T001137Z-issue-382/builds/20261203T013042Z-293972546.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#86 7dff466, looper#373 3b1a417
+[2026-12-03T01:40:45Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T01:50:45Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T02:00:45Z] waiting for the local build's verdict: running since 30m
+[2026-12-03T02:10:45Z] waiting for the local build's verdict: running since 40m
+[2026-12-03T02:20:46Z] waiting for the local build's verdict: running since 50m
+[2026-12-03T02:30:45Z] waiting for the local build's verdict: running since 1h
+[2026-12-03T02:40:45Z] waiting for the local build's verdict: running since 1h10m
+[2026-12-03T02:50:45Z] waiting for the local build's verdict: running since 1h20m
+[2026-12-03T03:00:45Z] waiting for the local build's verdict: running since 1h30m
+[2026-12-03T03:10:45Z] waiting for the local build's verdict: running since 1h40m
+it took build slot 1 of 2 after 6411s waiting
+[2026-12-03T03:27:36Z] waiting for the local build's verdict: running since 10m
+verdict: success: the gates docs+build+ci passed
+remote: 
+remote: Create a pull request for 'looper/mr-looper-382' on GitHub by visiting:        
+remote:      https://github.com/tacplus-dev/looper/pull/new/looper/mr-looper-382        
+remote: 
