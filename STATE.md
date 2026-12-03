@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#373).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-03 by looper (#385).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -37,7 +37,12 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   (`LOOPER_CACHE/project/state.md`, committed to `looper/project-state`), as sessions of at most 4 h restarted from
   that state; the only committer: `looper-vm project land` builds each repository's commit (`looper-vm build`) and
   pushes all of them to their mains as tacplus-merger only when all are green; children (`project child`) run as
-  their own user and cannot push or land; `looper-vm project report` prints its one line. Runs nowhere until
+  their own user and cannot push or land; `looper-vm project report` prints its one line. **A review by another vendor's
+  model before each commit** (#385): Codex (OpenAI's CLI, in the image) reviews each change, `looper-vm project review`,
+  as its own user and read-only; every land names its review and what the parent did with it (`--review ID --weighed`),
+  pushed as the commit's note on `refs/notes/looper-review`; the review is input, not a gate. Its credential is the
+  secret `looper-codex-token`, which has no version yet (tacplus-dev/cloud#162, then Jody's value): until then every
+  review and record says the review was skipped. Runs nowhere until
   tacplus-dev/cloud#157's project machine boots into it and the hub cuts over; not yet run against GitHub.
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
