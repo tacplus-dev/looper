@@ -2377,10 +2377,13 @@ then it runs nowhere. Not in it: pausing those (the hub's, at cut-over), the mai
 gate in front of main (the release's).
 
 - **The goal file**, [`project/GOAL.md`](project/GOAL.md) (in the image, `/usr/local/share/looper/project/GOAL.md`;
-  `LOOPER_PROJECT_GOAL` another): the rulebook (the hub's draft until Jody's cut is linked there; changing it is
-  Jody's) and the current goal, fleet-seatrials passing end to end. No procedure: issues are information.
+  `LOOPER_PROJECT_GOAL` another): the current goal, fleet-seatrials passing end to end, and its next step, a build
+  record per project build. No procedure: issues are information.
+- **The rulebook**: Jody's, tacplus-dev/roadmap `rules/tac-plus-looper.md`, never copied here: each session's
+  prompt has it as the org's roadmap has it at the session's start (the report app's gh), or, if it cannot be read,
+  tells the parent to read it first.
 - **The parent**: a model (`LOOPER_PROJECT_MODEL`, the high model) run as `looper-project`, in
-  `LOOPER_CACHE/project/work`, its prompt the goal file, the session's commands and its state file. It clones any
+  `LOOPER_CACHE/project/work`, its prompt the goal file, the rulebook, the session's commands and its state file. It clones any
   repository of the org, reads with the report app's gh, and starts as many children as it wants.
 - **Sole committer.** The merger's token (`tacplus-merger`, app 5971187, every main's bypass actor: Jody, 2026-12-02,
   "Reuse for now") is the supervisor's, readable by root alone; no model holds it, nor the container socket. The

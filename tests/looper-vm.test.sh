@@ -805,6 +805,8 @@ until_true "the parent sees none" grep -q "builds: 0 running, 0 waiting, of 2 sl
 until_true "no markers left" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 # A build killed outright leaves its marker: no slot is held by it (its lock
 # went with it), and the parent drops the marker, saying it ended with no verdict.
+# (Its gates wait for a release it never gets: killed before it could end.)
+rm -f "$FIX/release-1"
 slot_build 1 & b1=$!
 until_true "build 1 runs again" eval '[[ -n "$(ls "$FIX/cache/vm/slots" | grep "^run-")" ]]'
 until_true "the parent sees it run" eval '(( $(grep -c "alpha#1: its local build of ${sha[1]:0:7} has a build slot" "$FIX/vm.out") == 2 ))'
@@ -1019,7 +1021,15 @@ while (( $# )); do case "$1" in --repo) r="$2" ;; --log) l="$2" ;; esac; shift 2
 if [[ -e "$FIX/red-$r" ]]; then echo "verdict: failure: stub red" > "$l"; exit 1; fi
 echo "verdict: success: stub" > "$l"
 EOF
-chmod +x "$TMP/bin/claude" "$TMP/bin/build"
+# The rulebook, read at each session's start from the org's roadmap, as the
+# report app's gh: $FIX/rulebook, or none when it cannot be read.
+cat > "$TMP/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "gh $* gh=${GH_CONFIG_DIR:-none}" >> "$FIX/calls"
+[[ "$1 $2" == "api repos/tacplus-dev/roadmap/contents/rules/tac-plus-looper.md" && -f "$FIX/rulebook" ]] || exit 1
+cat "$FIX/rulebook"
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/build" "$TMP/bin/gh"
 forge() { # repo...
   local r; for r in "$@"; do
     git init -q --bare -b main "$FIX/forge/$r.git"; git clone -q "$FIX/forge/$r.git" "$FIX/seed-$r" 2>/dev/null
@@ -1032,6 +1042,7 @@ ARGS=(project --org tacplus-dev)
 
 fixture project
 forge alpha beta looper
+printf '# The tac.plus looper rules (version 1)\nSeatrials passing end to end.\n' > "$FIX/rulebook"
 # The parent: two repositories changed and landed together; again with beta
 # red; a commit off main's head; then a child, which tries to push and to land.
 cat > "$FIX/claude-parent.sh" <<'EOF'
@@ -1058,6 +1069,8 @@ project_vm
 until_true "the parent's session started" grep -q '^claude parent 1 ' "$FIX/calls"
 has "$(cat "$FIX/prompt-parent-1")" "**fleet-seatrials passes end to end**"
 has "$(cat "$FIX/prompt-parent-1")" "(none: this is the first session)"
+has "$(cat "$FIX/prompt-parent-1")" "# The tac.plus looper rules (version 1)"
+has "$(cat "$FIX/calls")" "gh api repos/tacplus-dev/roadmap/contents/rules/tac-plus-looper.md -H Accept: application/vnd.github.raw gh=$FIX/cache/project/gh"
 has "$(cat "$FIX/prompt-parent-1")" "$ROOT/looper-vm project land --repo NAME"
 has "$(cat "$FIX/calls")" "claude parent 1 cwd=$FIX/cache/project/work gh=$FIX/cache/project/gh spool=$FIX/cache/project/spool hooks=$FIX/cache/project/hooks"
 has "$(cat "$FIX/calls")" "token merger $FIX/cache/project/gh-main"
@@ -1097,11 +1110,13 @@ pass
 # A restart on a fresh disk resumes from the committed state; a session that
 # ends is followed by a fresh one, which a SIGTERM checkpoint then commits on top.
 NAME=project-restart; rm -rf "$FIX/cache"; : > "$FIX/calls"; rm -f "$FIX"/prompt-* "$FIX/claude-parent.sh"
-touch "$FIX/session-ends"
+touch "$FIX/session-ends"; rm -f "$FIX/rulebook"
 project_vm LOOPER_PROJECT_RESTART=1
 until_true "a fresh session after the first ended" test -f "$FIX/prompt-parent-2"
 has "$(cat "$FIX/prompt-parent-1")" "Report: two mains landed; nothing failing"
 has "$(cat "$FIX/prompt-parent-1")" "more state"
+has "$(cat "$FIX/prompt-parent-1")" "could not be read at this session's start: read it yourself, before anything else"
+grep -q "Seatrials passing end to end" "$FIX/prompt-parent-1" && fail "a rulebook that was not read"
 has "$(cat "$FIX/vm.out")" "the state restored from looper/project-state"
 has "$(cat "$FIX/vm.out")" "the parent's session ended (exit 0"
 echo "Report: restarted" > "$FIX/cache/project/state.md"

@@ -49,7 +49,9 @@
 #                             the project looper (looper#373; tacplus-dev/roadmap
 #                             decisions/project-looper-2026-12-02.md): one long-lived parent
 #                             model for the whole org, its instructions the goal file
-#                             (LOOPER_PROJECT_GOAL, default project/GOAL.md beside this script),
+#                             (LOOPER_PROJECT_GOAL, default project/GOAL.md beside this script)
+#                             and the rulebook, ORG/roadmap's rules/tac-plus-looper.md, read at
+#                             each session's start,
 #                             its state LOOPER_CACHE/project/state.md, the only committer, to each
 #                             main, as tacplus-merger; until SIGTERM (exit 0, its state committed)
 #   looper-vm project land --repo NAME --dir CHECKOUT [--repo NAME --dir CHECKOUT...] [--gates SET]
@@ -835,9 +837,19 @@ project_state() { # checkpoint|restore why
     log "the state could not be committed ($2): it is on the disk, the next checkpoint tries again"
 }
 
-# The parent model's prompt: the goal file, this session's facts, the state.
+# The parent model's prompt: the goal file, the rulebook as the org's roadmap
+# has it at this session's start (Jody's, never copied here), this session's
+# facts, the state.
 project_prompt() {
+  local rules="repos/$ORG/roadmap/contents/rules/tac-plus-looper.md" text
   cat "$GOAL"
+  printf '\n# The rulebook: %s rules/tac-plus-looper.md, as it is at this session'"'"'s start\n\n' "$ORG/roadmap"
+  if text="$(GH_CONFIG_DIR="$P/gh" GH_NO_UPDATE_NOTIFIER=1 timeout -k 5 60 gh api "$rules" -H 'Accept: application/vnd.github.raw' 2>>"$P/project.log")" && [[ -n "$text" ]]; then
+    printf '%s\n' "$text"
+  else
+    log "the rulebook could not be read ($rules): the session is told to read it itself" >&2
+    echo "It could not be read at this session's start: read it yourself, before anything else: \`gh api $rules -H 'Accept: application/vnd.github.raw'\`."
+  fi
   cat <<EOF
 
 # This session (looper-vm project, looper#373)
