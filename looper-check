@@ -19,7 +19,7 @@
 #                                one pass: exit 0 green (or main unmoved), 1 red (handled:
 #                                reverted, filed), 2 no verdict or GitHub unreadable
 #                                (nothing decided; the next pass tries again)
-#   looper-check needed --repo NAME
+#   looper-check needed --repo NAME [--alarm]
 #                                the orchestrator's question (tacplus-dev/cloud#111: the
 #                                merger's always-on machine, which starts the check's): does
 #                                main's head lack the check's verdict (no looper/rolling-check
@@ -27,7 +27,10 @@
 #                                needed, 1 not (checked, or it pins no build image), 2 unreadable;
 #                                its line says how long main has waited, and when the check
 #                                is down (none started in one gate's age) or lost (pending
-#                                LOOPER_CHECK_LOST minutes, default two gates' age: looper#331)
+#                                LOOPER_CHECK_LOST minutes, default two gates' age: looper#331);
+#                                with --alarm a check down or lost files one issue in
+#                                LOOPER_CHECK_ALARM_REPO (default looper), a comment on it as
+#                                main's head moves on, closed once main is checked (looper#365)
 #   looper-check gate --repo NAME --sha SHA [--branch BRANCH] [--dir CLONE]
 #                                the merger's question before each clean merge (looper#251,
 #                                LOOPER_MERGER_GATE; CLONE its clone, made if absent): may
@@ -139,7 +142,8 @@
 # the gate reads, and needed (unset, any): tacplus-check[bot] on the merger's
 # machine, looper#295), LOOPER_CHECK_MAX_UNCHECKED, LOOPER_CHECK_MAX_AGE,
 # LOOPER_CHECK_LOST (minutes a check may be pending before needed calls it
-# lost; default twice one gate's age).
+# lost; default twice one gate's age), LOOPER_CHECK_ALARM_REPO (where
+# needed --alarm files: default looper).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -205,9 +209,10 @@ own_status() { # sha
       "\(.state) \((.created_at // .updated_at // "") | fromdateiso8601? // 0) \(.description // "")"'
 }
 
-# The one open issue the check filed with this title's start, if any.
-filed() { # title-start
-  forge_issue_list "$REPO" open 50 number,title,labels \
+# The one open issue the check filed with this title's start, if any (in
+# REPO, else the repository given).
+filed() { # title-start [repo]
+  forge_issue_list "${2:-$REPO}" open 50 number,title,labels \
     "[.[] | select(any(.labels[]; .name == \"$LABEL_MAIN_CHECK\")) | select(.title | startswith($(jq -n --arg t "$1" '$t'))) | .number] | first // empty" \
     "$LABEL_MAIN_CHECK"
 }
@@ -241,7 +246,7 @@ culprit_issue() { # sha
 
 # --- builds ---------------------------------------------------------------------
 
-BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH="" QUEUED="" CHECKING=""
+BUILD_PIDS=() RED=() RED_LOG="" NB=0 NEWER="" WATCH="" QUEUED="" FIRST="" CHECKING=""
 # Whether a build's log says it has its build slot (looper-vm build's take_slot).
 slotted() { grep -qE '^(took )?build slot [0-9]+ of' "$1" 2>/dev/null; } # log
 repos_() { if (( $1 == 1 )); then echo "1 repository"; else echo "$1 repositories"; fi; } # n
@@ -295,7 +300,7 @@ run_groups() { # sha why group...
   for gr in "$@"; do
     NB=$((NB + 1)); f="$DIR/logs/$REPO/$(date -u +%Y%m%dT%H%M%SZ)-$NB-$(s7 "$sha")-$gr-$why.log"
     : > "$f"
-    "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" ${QUEUED:+--queued "$QUEUED"} < /dev/null > /dev/null 2>&1 &
+    "${BUILD[@]}" --repo "$REPO" --dir "$CLONE" --sha "$sha" --gates "$gr" --log "$f" ${QUEUED:+--queued "$QUEUED"} ${FIRST:+--first} < /dev/null > /dev/null 2>&1 &
     pid[$gr]=$!; lg[$gr]="$f"; BUILD_PIDS+=("$!")
   done
   if [[ "$why" == check ]]; then watch_main "$sha" "${pid[@]}" -- "${lg[@]}" & WATCH=$!; fi
@@ -327,6 +332,35 @@ pins() { # sha
   local f
   for f in tacplus.lock build.lock; do g show "$1:$f" 2>/dev/null | grep -q '^build_image:' && return 0; done
   return 1
+}
+
+# The check's states pending on main's heads since main-green that are not H
+# (H's newest 50), each ended as H is checked: `superseded: main moved on to
+# H7, checked there` (error: no verdict of its own), which the gate reads as
+# no state (looper#365: cluster's `checking` on a head main had left never
+# resolved). A check stopped for a newer head (looper#295) or cut off
+# (looper#331) leaves them.
+supersede() {
+  local c
+  [[ -n "$G" ]] && g merge-base --is-ancestor "$G" "$H" || return 0
+  for c in $(g rev-list --first-parent -n 50 "$G..$H^1"); do
+    [[ "$(own_state "$c" 2>/dev/null)" == pending ]] || continue
+    post "$c" error "$CTX" "superseded: main moved on to $(s7 "$H"), checked there" &&
+      log "$(s7 "$c"): its pending state superseded by main $(s7 "$H")"
+  done
+}
+
+# Whether a green merge request waits on main (one open into main whose head
+# has GATES_CTX success): its check's builds go first in the machine's queue
+# (looper#365: the merger held 14 green merge requests in 8 repositories behind
+# checks none waited on). Not the merger's trust (any login's status): an order,
+# not a gate.
+waited_on() {
+  local n
+  n="$(gh pr list --repo "$LOOPER_ORG/$REPO" --base main --state open --limit 100 --json number,headRefOid,statusCheckRollup \
+    --jq "[.[] | select(any(.statusCheckRollup[]?; (.context // \"\") == \"$GATES_CTX\" and (.state // \"\") == \"SUCCESS\")) | .number] | first // empty" 2>/dev/null)" || return 1
+  [[ -n "$n" ]] || return 1
+  log "a green merge request waits on main $(s7 "$H") (#$n): its builds go first in the machine's queue"
 }
 
 green() { # sha note
@@ -377,6 +411,8 @@ pass_once() {
   # A closed state stays closed, on each new head, until a full check is green.
   if [[ "$st" == "failure "* ]]; then set_state failure "${st#failure }"
   else set_state pending "$CHECKING"; fi
+  supersede
+  FIRST=""; waited_on && FIRST=1
   run_groups "$H" check "${groups[@]}" || { rc=$?; (( rc == 3 )) && { pass_once; return; }; return 2; }
   if (( ${#RED[@]} == 0 )); then
     green "$H" "${on:+$on (every change since main-green $(s7 "$G") maps to it)}" || return 2
@@ -571,13 +607,15 @@ max_age() {
 
 # The check's state, as the merger's gate reads it: the newest status CTX by
 # LOOPER_CHECK_LOGIN on main's first-parent line from H down to G; "SHA STATE
-# DESCRIPTION" (SHA the commit it is on), or nothing. Fails when GitHub cannot
-# be read.
+# DESCRIPTION" (SHA the commit it is on), or nothing. A commit whose newest is
+# `superseded:` (supersede, below) reads as one with none. Fails when GitHub
+# cannot be read.
 read_state() { # sha...
   local c st
   for c in "$@"; do
     st="$(gh api "repos/$LOOPER_ORG/$REPO/commits/$c/statuses?per_page=100" | jq -r --arg ctx "$CTX" --arg l "$LOOPER_CHECK_LOGIN" '
-      first(.[] | select(.context == $ctx and (.creator.login // "") == $l)) | "\(.state) \(.description // "")"')" || return 1
+      first(.[] | select(.context == $ctx and (.creator.login // "") == $l)) |
+        select((.description // "") | startswith("superseded:") | not) | "\(.state) \(.description // "")"')" || return 1
     [[ -z "$st" ]] || { echo "$c $st"; return 0; }
   done
 }
@@ -655,49 +693,107 @@ gate() {
 # that state was posted, the check lost (cut off, its machine gone) at
 # LOOPER_CHECK_LOST minutes (default two gates' age: one waiting for a build
 # slot, one building). Its exit is the same either way: the orchestrator starts
-# the check's machine.
+# the check's machine. With --alarm (looper#365) a check down or lost is filed
+# too (alarm, below).
 needed() {
-  local st at desc now age max_a lost walk=() c
+  local st at desc now age max_a lost walk=() c line kind=""
   refresh || { echo "origin cannot be read ($REMOTE)"; exit 2; }
   pins "$H" || { echo "not needed: main $(s7 "$H") pins no build image"; exit 1; }
   st="$(own_status "$H")" || { echo "the statuses of main $(s7 "$H") cannot be read"; exit 2; }
-  now=$(date +%s); max_a="$(max_age)"
+  now=$(date +%s); max_a="$(max_age)"; lost="${LOOPER_CHECK_LOST:-$(( 2 * max_a ))}"
   if [[ -z "$st" ]]; then
     [[ -z "$G" ]] || mapfile -t walk < <(g rev-list --first-parent -n 500 "$G..$H")
     if [[ -z "$G" ]]; then echo "needed: main $(s7 "$H") has no verdict of the check (no main-green yet)"; exit 0; fi
     if (( ${#walk[@]} == 0 )); then echo "needed: main $(s7 "$H") has no verdict of the check"; exit 0; fi
     age=$(( (now - $(g log -1 --format=%ct "${walk[-1]}")) / 60 ))
-    if (( age < max_a )); then
-      echo "needed: main $(s7 "$H") has no verdict of the check (main waiting ${age}m since main-green $(s7 "$G"))"; exit 0
-    fi
-    # Down or slow: whether any merge since main-green has a state of the check
-    # (H's newest 50, read each minute while it is needed: the orchestrator's).
+    # Whether any merge since main-green has a state of the check (H's newest
+    # 50, read each minute while it is needed: the orchestrator's). None, a
+    # check machine that runs checks nothing: a running check says `checking`
+    # within a minute of main moving (looper#365, the orchestrator's to
+    # restart), and one gate's age on, the check is down. A check pending on a
+    # head main left, lost (as below) and never superseded, is none started:
+    # the check that posted it moved on to nothing (looper#365, cluster's).
     for c in "${walk[@]:1:50}"; do
-      [[ -z "$(own_state "$c" 2>/dev/null)" ]] || { echo "needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G"), over one gate's age (${max_a}m)"; exit 0; }
+      st="$(own_status "$c" 2>/dev/null)" || st=""
+      [[ -z "$st" ]] && continue
+      read -r st at desc <<<"$st"
+      [[ "$st" == pending ]] && (( at > 0 && (now - at) / 60 >= lost )) && continue
+      if (( age < max_a )); then echo "needed: main $(s7 "$H") has no verdict of the check (main waiting ${age}m since main-green $(s7 "$G"))"
+      else echo "needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G"), over one gate's age (${max_a}m)"; fi
+      exit 0
     done
-    echo "needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G") (its oldest unchecked merge $(s7 "${walk[-1]}")), over one gate's age (${max_a}m), none started: the check is down"
-    exit 0
+    if (( age < max_a )); then
+      echo "needed: main $(s7 "$H") has no verdict of the check (main waiting ${age}m since main-green $(s7 "$G"), none started)"; exit 0
+    fi
+    line="needed: main $(s7 "$H") has no verdict of the check, and main has waited ${age}m since main-green $(s7 "$G") (its oldest unchecked merge $(s7 "${walk[-1]}")), over one gate's age (${max_a}m), none started: the check is down"
+    kind="unchecked ${age}m"
+  else
+    read -r st at desc <<<"$st"
+    case "$st" in
+      pending)
+        age=$(( at > 0 ? (now - at) / 60 : 0 ))
+        if (( age < lost )); then echo "needed: main $(s7 "$H") has a check pending ${age}m ($desc)"; exit 0; fi
+        line="needed: main $(s7 "$H") has a check pending ${age}m ($desc), over $([[ -n "${LOOPER_CHECK_LOST:-}" ]] && echo LOOPER_CHECK_LOST || echo "two gates' age") (${lost}m): it is lost, to be checked again"
+        kind="pending ${age}m" ;;
+      *) line="not needed: main $(s7 "$H") is checked ($st)"
+         (( ! ALARM )) || alarm "" "$line"; echo "$line"; exit 1 ;;
+    esac
   fi
-  read -r st at desc <<<"$st"
-  case "$st" in
-    pending)
-      lost="${LOOPER_CHECK_LOST:-$(( 2 * max_a ))}"
-      age=$(( at > 0 ? (now - at) / 60 : 0 ))
-      if (( age < lost )); then echo "needed: main $(s7 "$H") has a check pending ${age}m ($desc)"
-      else echo "needed: main $(s7 "$H") has a check pending ${age}m ($desc), over $([[ -n "${LOOPER_CHECK_LOST:-}" ]] && echo LOOPER_CHECK_LOST || echo "two gates' age") (${lost}m): it is lost, to be checked again"; fi
-      exit 0 ;;
-    *) echo "not needed: main $(s7 "$H") is checked ($st)"; exit 1 ;;
-  esac
+  # needed's own line last: the orchestrator logs its last line.
+  (( ! ALARM )) || alarm "$kind" "$line"
+  echo "$line"; exit 0
+}
+
+# needed's --alarm (looper#365: tacplus main went three merges without a state
+# of the check, its machine idle, until someone read a diagnose job): a check
+# down or lost (KIND, how main waits) files one issue in LOOPER_CHECK_ALARM_REPO
+# (default looper, the check's own; bug, priority:high, looper:main-check, not
+# approved: a person reads the machines' lines first), or comments on the one
+# open when main's head moved on since it last said so; nothing while the head
+# is the same (the orchestrator asks every minute). Its record,
+# $DIR/NAME.alarm ("N SHA"), goes once main is checked again (KIND empty): a
+# comment and the issue closed. What it cannot write it says, and needed's exit
+# is the same.
+alarm() { # kind line
+  local rec="$DIR/$REPO.alarm" ar="${LOOPER_CHECK_ALARM_REPO:-looper}" n="" h="" t
+  t="The rolling check of $REPO is not running"
+  read -r n h < "$rec" 2>/dev/null || true
+  if [[ -z "$1" ]]; then
+    [[ -n "$n" ]] || return 0
+    forge_issue_comment "$ar" "$n" "Checked again: $2." >/dev/null && forge_issue_close "$ar" "$n" >/dev/null ||
+      { echo "the check runs again, but #$n on $LOOPER_ORG/$ar could not be closed"; return 0; }
+    rm -f "$rec"; echo "the check runs again: #$n on $LOOPER_ORG/$ar closed"; return 0
+  fi
+  [[ "$h" != "$H" ]] || return 0
+  [[ -n "$n" ]] || n="$(filed "$t" "$ar")" || n=""
+  if [[ -n "$n" ]]; then
+    forge_issue_comment "$ar" "$n" "Still not running: $2." >/dev/null || { echo "the check is down: #$n on $LOOPER_ORG/$ar could not be commented on"; return 0; }
+    echo "the check is down: commented on #$n"
+  else
+    ensure_labels "$ar"
+    n="$(forge_issue_create "$ar" "$t: main $(s7 "$H") $1" "The rolling check of $LOOPER_ORG/$REPO's main (looper#249) is not running, said by the orchestrator's \`looper-check needed\` (looper#365):
+
+> $2.
+
+A check that runs posts \`$CTX\` on main's head within a minute of a merge (\`checking\`): none of main's merges since main-green has one, or the one it has is pending past two gates' age. The orchestrator starts the check's machine when it runs none; one that runs and checks nothing is the orchestrator's to restart. Why it did not: the orchestrator's lines for the machine, \`looper-vm kick-lines --group check-$REPO\` (the diagnose job's KICK section), and the machine's own \`looper-vm:\` lines.
+
+This issue is the orchestrator's, one at a time for $REPO: a comment each time main's head moves on with the check still not running, and closed once main is checked again. A member approves it for a looper." \
+      "$LABEL_BUG" "$LABEL_PRIORITY_HIGH" "$LABEL_MAIN_CHECK")" ||
+      { echo "the check is down: no issue could be filed on $LOOPER_ORG/$ar"; return 0; }
+    echo "the check is down: filed #$n"
+  fi
+  echo "$n $H" > "$rec"
 }
 
 # --- main -----------------------------------------------------------------------
 
 SUB=loop
 case "$1" in once|gate|needed) SUB="$1"; shift ;; esac
-REPO="" BRANCH_Q="" SHA_Q="" CLONE="" UNTIL_IDLE=0
+REPO="" BRANCH_Q="" SHA_Q="" CLONE="" UNTIL_IDLE=0 ALARM=0
 while (( $# )); do
   case "$1" in
     --until-idle) [[ "$SUB" == loop ]] || die "--until-idle is the check's, not $SUB's"; UNTIL_IDLE=1; shift ;;
+    --alarm) [[ "$SUB" == needed ]] || die "--alarm is needed's, not $SUB's"; ALARM=1; shift ;;
     --repo) REPO="${2:-}"; shift 2 || die "--repo needs a name" ;;
     --branch) BRANCH_Q="${2:-}"; shift 2 || die "--branch needs a branch" ;;
     --sha) SHA_Q="${2:-}"; shift 2 || die "--sha needs a commit" ;;
@@ -706,6 +802,7 @@ while (( $# )); do
   esac
 done
 [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "--repo NAME is required"
+[[ "${LOOPER_CHECK_ALARM_REPO:-looper}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "LOOPER_CHECK_ALARM_REPO '$LOOPER_CHECK_ALARM_REPO' is not a repository's name"
 [[ "$LOOPER_FORGE" == github ]] || die "the rolling check reads GitHub's statuses and pull requests: LOOPER_FORGE github, not $LOOPER_FORGE"
 [[ -z "$SHA_Q" || "$SHA_Q" =~ ^[0-9a-f]{40}$ ]] || die "--sha '$SHA_Q' is not a commit's sha"
 [[ "$SUB" != gate || -n "$SHA_Q" ]] || die "gate needs --sha, the merge request's head"

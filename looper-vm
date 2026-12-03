@@ -15,12 +15,14 @@
 #                             the same parent for an org's shared VM (decision point 12): every
 #                             ORG repository with an open approved issue, less those named (each
 #                             on a VM of its own), its children across all of them
-#   looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] [--queued EPOCH] --log FILE
+#   looper-vm build --repo NAME [--issue N] --dir CHECKOUT --sha SHA [--gates SET] [--base SHA] [--queued EPOCH [--first]] --log FILE
 #                             a local build: the gates of SHA (gates.yaml's SET, else its full,
 #                             else `just gates`) in the build image the commit pins (build.lock,
 #                             tacplus.lock), a child container through the VM's container socket,
 #                             once one of the VM's LOOPER_VM_BUILDS slots is free (the wait said;
-#                             --queued, a check's: its place in the queue from that time);
+#                             --queued, a check's: its place in the queue from that time;
+#                             --first, a check a green merge request waits on: ahead of those
+#                             none waits on, looper#365);
 #                             the full log in FILE; exit 0 on a pass, 1 on a failure
 #   looper-vm check --repo NAME | --org ORG [--except NAME,...]
 #                             a rolling check machine's (looper#249; tacplus-dev/cloud#111's
@@ -29,9 +31,18 @@
 #                             --except's), each a child started again LOOPER_VM_CHECK_RESTART
 #                             seconds (default 60) after it ends while another still checks,
 #                             its builds this machine's local builds (LOOPER_VM_BUILDS default
-#                             three quarters of its CPUs, at least 2: looper#348); as the check's app
+#                             half its CPUs, at least 1: looper#348, looper#365); as the check's app
 #                             (looper-token start check); once every check ended idle, exit 0
 #                             (the machine sizes itself to 0); SIGTERM as the parent's
+#   looper-vm kick-lines [--since TIME] [--group NAME] [--project ID]
+#                             the diagnose job's KICK section (looper#365): the check machines'
+#                             orchestrator's lines (tacplus-dev/cloud's looper-vm.sh kick, on
+#                             the merger's machine) since TIME (default 6 hours ago), oldest
+#                             first, from Cloud Logging (gcloud, as the caller: the plan's
+#                             identity reads the logs); with --group (a check machine's group,
+#                             check-tacplus) its lines alone, and that machine's own lines
+#                             after; in ID (default LOOPER_GCP_PROJECT, else tacplus-ci).
+#                             Exit 1 when the logs cannot be read, gcloud's reason said
 #   looper-vm merger --org ORG [--except NAME,...] | --repo NAME...
 #                             the merger's machine (looper#251, tacplus-dev/cloud#111): no
 #                             model, no container socket, no project code. Every
@@ -598,10 +609,12 @@ check_parent() {
   [[ "$STOP_GRACE" =~ ^[0-9]+$ ]] && (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is not 5 seconds or more"
   # Its checks' builds are its whole load (looper#348: one slot, a quarter of a
   # t2a-standard-4, held the org's checks one behind the other at a third of
-  # its CPU): three quarters of its CPUs at once, at least 2, unless
+  # its CPU). Three at once on it (2026-12-02, looper#365) each took 70 to 108
+  # minutes, two to three gates' age, at 60 to 68% of its CPU: bound by what it
+  # finishes inside one gate, half its CPUs at once, at least 1, unless
   # LOOPER_VM_BUILDS says; each builds line logs the load, to size it from.
   if [[ -z "${LOOPER_VM_BUILDS:-}" ]]; then
-    LOOPER_VM_BUILDS=$(( $(nproc 2>/dev/null || echo 4) * 3 / 4 )); (( LOOPER_VM_BUILDS >= 2 )) || LOOPER_VM_BUILDS=2
+    LOOPER_VM_BUILDS=$(( $(nproc 2>/dev/null || echo 4) / 2 )); (( LOOPER_VM_BUILDS >= 1 )) || LOOPER_VM_BUILDS=1
     export LOOPER_VM_BUILDS
   fi
   SLOTS="$(build_slots)" || exit 2
@@ -1221,10 +1234,13 @@ project() {
 # life, its lock going with it however it ends; one that finds none free
 # waits, first come first served (a check's build from when its main's oldest
 # unchecked merge was made, --queued: the longest wait first, looper#348, each
-# saying how many repositories are ahead of it), one waiting build an issue (a newer request
-# of the issue takes the older one's place). Each says what it is in a marker the parent
-# reads (slots/wait-PID while it waits, slots/run-PID while it runs: when it
-# started waiting, then how long it waited, and REPO#N SHA7), and once it ended
+# saying how many repositories are ahead of it; --first, one a green merge
+# request waits on, ahead of those none waits on, looper#365), one waiting
+# build an issue (a newer request of the issue takes the older one's place).
+# Each says what it is in a marker the parent reads (slots/wait-PID while it
+# waits: its rank, 0 first and 1 the others, when it started waiting and REPO#N
+# SHA7; slots/run-PID while it runs: when it started waiting, then how long it
+# waited, and REPO#N SHA7), and once it ended
 # slots/ended-PID (when it started waiting, how long it waited, how long it
 # ran or -, its exit, REPO#N SHA7) until the parent has logged it (looper#280).
 
@@ -1253,12 +1269,14 @@ slot_markers() { # kind
 # waited for: the wait said in its log when it starts, every minute, and when
 # it ends, with how long.
 SLOT_T0="" SLOT_AT="" SLOT_WHAT=""
-take_slot() { # what (REPO#N SHA7) [queued]
-  local d="$CACHE/vm/slots" n i t0 q0 said="" now first p t what queue me ahead="" k
+take_slot() { # what (REPO#N SHA7) [queued] [first]
+  local d="$CACHE/vm/slots" n i t0 q0 said="" now first p t what queue me ahead="" k rank=1
   n="$(build_slots)"; mkdir -p "$d"
   t0=$(date +%s); q0="$t0"; SLOT_T0="$t0" SLOT_WHAT="$1"
   # A check's build queues from its main's oldest unchecked merge (looper#348).
   [[ -z "${2:-}" ]] || (( $2 >= q0 )) || q0="$2"
+  # One a green merge request waits on goes ahead of those none waits on (looper#365).
+  [[ -z "${3:-}" ]] || { rank=0; echo "a merge request waits on it: ahead of the checks that none waits on"; }
   me="${1%% *}"; me="${me%%#*}"
   # An ended build's line no parent read (a build with no parent) goes after a day.
   find "$d" -maxdepth 1 -name 'ended-*' -mmin +1440 -delete 2>/dev/null || true
@@ -1268,16 +1286,16 @@ take_slot() { # what (REPO#N SHA7) [queued]
   # with builds nobody read any more (2026-11-26: 13 and 28 waiting, for 12 and
   # 22 issues), each taking a slot for a superseded commit when its turn came.
   if [[ "${1% *}" == *"#"* ]]; then
-    while read -r p t what; do
+    while read -r p _ t what; do
       [[ -n "$p" && "$p" != "$$" && "${what% *}" == "${1% *}" ]] || continue
       (( t >= q0 )) || q0="$t"
       kill -TERM "$p" 2>/dev/null || true; rm -f "$d/wait-$p"
       echo "took the place of ${1% *}'s waiting build of ${what##* } (waiting for $(( t0 - t ))s): one waiting build an issue"
     done < <(slot_markers wait)
   fi
-  echo "$q0 $1" > "$d/.new-$$" && mv -f "$d/.new-$$" "$d/wait-$$"
+  echo "$rank $q0 $1" > "$d/.new-$$" && mv -f "$d/.new-$$" "$d/wait-$$"
   while :; do
-    queue="$(slot_markers wait | sort -k2,2n -k1,1n)"
+    queue="$(slot_markers wait | sort -k2,2n -k3,3n -k1,1n)"
     first="$(head -n 1 <<<"$queue" | cut -d' ' -f1)"
     if [[ "$first" == "$$" ]]; then
       for (( i = 1; i <= n; i++ )); do
@@ -1294,7 +1312,7 @@ take_slot() { # what (REPO#N SHA7) [queued]
     fi
     # The other repositories ahead of it, running or queued before it
     # (looper#348), said again whenever they change: what a check posts.
-    k="$({ slot_markers run | cut -d' ' -f4; sed -n "/^$$ /q;p" <<<"$queue" | cut -d' ' -f3; } |
+    k="$({ slot_markers run | cut -d' ' -f4; sed -n "/^$$ /q;p" <<<"$queue" | cut -d' ' -f4; } |
           sed 's/#.*//' | awk -v me="$me" 'NF && $0 != me && !seen[$0]++')"
     if [[ -n "$k" && "$k" != "$ahead" ]]; then
       echo "in the queue: $(repositories "$(grep -c . <<<"$k")") ahead of it ($(paste -sd, - <<<"$k" | sed 's/,/, /g'))"
@@ -1386,7 +1404,7 @@ builds_said() {
     day_count "$w" "$t" "$what"; unset "RUNNING[$p]"
   done
   seen=()
-  while read -r p t what; do
+  while read -r p _ t what; do
     [[ -n "$p" ]] || continue
     nw=$(( nw + 1 )); seen[$p]=1
     (( now - t <= longest )) || longest=$(( now - t ))
@@ -1573,12 +1591,13 @@ pull() { # image what
 }
 
 build() {
-  local dir="" sha="" gates="" base="" logf="" issue="" queued=""
+  local dir="" sha="" gates="" base="" logf="" issue="" queued="" first=""
   while (( $# )); do
     case "$1" in
       --repo) REPO="$2"; shift 2 ;; --issue) issue="$2"; shift 2 ;; --dir) dir="$2"; shift 2 ;; --sha) sha="$2"; shift 2 ;;
       --gates) gates="$2"; shift 2 ;; --base) base="$2"; shift 2 ;; --log) logf="$2"; shift 2 ;;
       --queued) queued="$2"; shift 2 ;;
+      --first) first=1; shift ;;
       *) die "build: unknown argument $1" ;;
     esac
   done
@@ -1608,7 +1627,7 @@ build() {
   cp "$LOOPER_BUILD" "$b/looper-build"; mkdir -p "$b/out"
   id="looper-vm-$REPO-${sha:0:12}-$$"
   echo "local build of $REPO ${sha:0:7}, the gates ${gates:-full}${base:+ on base ${base:0:7}}, in $image (container $id)"
-  take_slot "$REPO${issue:+#$issue} ${sha:0:7}" "$queued"
+  take_slot "$REPO${issue:+#$issue} ${sha:0:7}" "$queued" "$first"
   # The slot's lock is this script's alone: what a build leaves running does not hold it.
   [[ -z "$MIRROR" ]] || mirror_login
   pull "$image" "its build image"; run="$PULLED"
@@ -1635,6 +1654,56 @@ build() {
   if [[ "$v" == pass && "$rc" == 0 ]]; then echo "verdict: success: the gates ${gates:-full} passed"; exit 0; fi
   echo "verdict: failure: ${v:-the build container exited $rc with no verdict}"
   exit 1
+}
+
+# --- the orchestrator's lines (looper#365) ---------------------------------------
+
+# Why a check does not run is in the orchestrator's lines ("looper-vm: kick:
+# GROUP: ...": needed's answer, a start and what came of it, a backoff) and in
+# its machine's own, both in the project's Cloud Logging alone: tacplus main
+# went three merges without a state of the check, its machine idle, and the
+# diagnose job printed neither. Read newest first (a bound on the newest),
+# printed oldest first, a line each "TIME MESSAGE" whatever field holds it (the
+# COS journal's MESSAGE, a container's message, textPayload).
+log_read() { # filter project limit
+  gcloud logging read "$1" --project="$2" --order=desc --limit="$3" --format=json 2>&1
+}
+log_lines() { # (stdin: gcloud's json)
+  jq -r 'reverse | .[] | "\(.timestamp // "") \((.jsonPayload.MESSAGE // .jsonPayload.message // .jsonPayload.data // .textPayload // "") | tostring | gsub("\n$"; ""))"'
+}
+kick_lines() {
+  local since="6 hours ago" group="" project="${LOOPER_GCP_PROJECT:-tacplus-ci}" limit=500 f out n
+  while (( $# )); do
+    case "$1" in
+      --since) since="${2:-}"; shift 2 || die "--since needs a time" ;;
+      --group) group="${2:-}"; shift 2 || die "--group needs a check machine's group" ;;
+      --project) project="${2:-}"; shift 2 || die "--project needs a project" ;;
+      *) die "kick-lines: unknown argument $1 (looper-vm --help)" ;;
+    esac
+  done
+  [[ -z "$group" || "$group" =~ ^[a-z][a-z0-9-]*$ ]] || die "--group '$group' is not an instance group's name"
+  [[ "$project" =~ ^[a-z][a-z0-9-]*$ ]] || die "--project '$project' is not a project's ID"
+  since="$(date -u -d "$since" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || die "--since: not a time"
+  command -v gcloud >/dev/null && command -v jq >/dev/null || die "kick-lines needs gcloud and jq"
+  f="timestamp>=\"$since\" AND \"looper-vm: kick:\"${group:+ AND \"$group\"}"
+  echo "KICK: the orchestrator's lines (looper-vm.sh kick, on the merger's machine) since $since${group:+, for $group}, in $project"
+  out="$(log_read "$f" "$project" "$limit")" || { echo "KICK: the kick's lines cannot be read: $(tail -n 3 <<<"$out" | tr '\n' ' ')"; return 1; }
+  n="$(jq 'length' <<<"$out" 2>/dev/null)" || { echo "KICK: the kick's lines cannot be read: gcloud's answer is no list: $(head -c 300 <<<"$out")"; return 1; }
+  if (( n == 0 )); then
+    echo "KICK: no line of the kick since $since${group:+ for $group}: the merger's machine ran no kick (no looper-checks or looper-image in its metadata, its orchestrator not running) or its lines are not in $project's logs"
+  else
+    log_lines <<<"$out"
+    echo "KICK: $n line(s) of the kick$( (( n < limit )) || echo ", the newest $limit")"
+  fi
+  [[ -n "$group" ]] || return 0
+  # The machine's own lines: its looper-vm.sh's in the COS journal, its
+  # container's (gcplogs) by the instance's name, which starts with its group's.
+  f="timestamp>=\"$since\" AND (labels.\"compute.googleapis.com/resource_name\":\"$group\" OR jsonPayload.instance.name:\"$group\") AND (\"looper-vm\" OR \"looper-check\" OR \"rolling check\")"
+  echo "KICK $group's machine: its own lines since $since"
+  out="$(log_read "$f" "$project" "$limit")" || { echo "KICK $group's machine: its lines cannot be read: $(tail -n 3 <<<"$out" | tr '\n' ' ')"; return 1; }
+  n="$(jq 'length' <<<"$out" 2>/dev/null)" || { echo "KICK $group's machine: gcloud's answer is no list"; return 1; }
+  if (( n == 0 )); then echo "KICK $group's machine: none since $since: it did not run"
+  else log_lines <<<"$out"; echo "KICK $group's machine: $n line(s)$( (( n < limit )) || echo ", the newest $limit")"; fi
 }
 
 # --- the self-test (looper#239's image) ----------------------------------------
@@ -1669,6 +1738,7 @@ case "${1:-}" in
       esac
     done
     check_parent ;;
+  kick-lines) shift; kick_lines "$@" ;;
   merger)
     shift; AS="merger: "
     while (( $# )); do

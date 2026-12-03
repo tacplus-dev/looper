@@ -1357,6 +1357,24 @@ the looper then marks it `promoted` or `declined` here with the date.
   is empty has no runner. #172 sets the builder image (2026-12-01), so none is; the fallback could go with it.
 - **A looper VM's local build could spare the sidecar** (2026-11-29, #290): #267 starts a dockerd for every local
   build; the gate map's `docker:` now says which sets need one, so `looper-vm` could start it for those alone.
+- **The hub's `looper-vm-diagnose` prints the KICK section, and the loopers read it themselves** (2026-12-02, #365;
+  tacplus-dev/cloud#153): #365 adds `looper-vm kick-lines` (the check machines' orchestrator's lines and a check
+  machine's own, from tacplus-ci's Cloud Logging) and a manual `looper-vm-diagnose-kick` job in
+  `ci/tacplus-dev.gitlab-ci.yml`, which works only once `ci/` pins a looper image that has it and the hub copies the
+  file. The live `looper-vm-diagnose` is hub-only, so no looper can add the section to it: the hub adds one line,
+  `looper-vm kick-lines --since "<its window>" --group check-tacplus`, and moves the job into `ci/` (*The looper
+  project's CI file written by a job*, below). Next: an hourly run of that section published where `looper-recap`
+  reads it (as the VM run records are), so that `check-lag/<repo>` names the cause, and the looper VMs' account given
+  `logging.viewer` on the merger's and check machines' logs alone, so that a report reads them in its run. Why: #365
+  and cloud#143 were each worked without the one line that says why, and the cause of #365's idle machine is still
+  unread.
+- **A check machine sizes its build slots from its own builds' times** (2026-12-02, #365): #365 sets a check
+  machine's `LOOPER_VM_BUILDS` to half its CPUs, from one day's numbers (three at once on check-tacplus-dev's 4 CPUs,
+  each 70 to 108 minutes, two to three gates' age, at 60 to 68% CPU: not CPU-bound, so memory or disk). The slots'
+  ended lines already hold each build's run time and the gate's minutes are in `gates.yaml`: the parent could lower
+  its slots by one while builds run over one gate's age and raise them while they finish well inside it, saying so
+  in its builds line. Why: a fixed fraction is right for one machine type and one day's repositories; the check's
+  bound (one gate's age) is the measure that matters.
 
 ## Promoted / declined
 - **Tacplus main pins relocked with no issue, a red relock reported on tacplus** (2026-12-01, #344; parent
