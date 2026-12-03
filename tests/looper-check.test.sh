@@ -31,7 +31,7 @@ mkdir -p "$TMP/bin"
 cat > "$TMP/bin/build" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-while (( $# )); do case "$1" in --dir) dir="$2" ;; --sha) sha="$2" ;; --gates) gates="$2" ;; --log) logf="$2" ;; --queued) echo "$sha $2" >> "$FIX/queued" ;; esac; shift 2; done
+while (( $# )); do case "$1" in --first) echo "$sha" >> "$FIX/first"; shift; continue ;; --dir) dir="$2" ;; --sha) sha="$2" ;; --gates) gates="$2" ;; --log) logf="$2" ;; --queued) echo "$sha $2" >> "$FIX/queued" ;; esac; shift 2; done
 [[ ! -e "$FIX/noverdict" ]] || { echo "build $sha $gates none" >> "$FIX/builds"; exit 3; }
 # $FIX/waiting names a sha whose build waits for a build slot (looper-vm build's line) until stopped.
 if [[ "$(cat "$FIX/waiting" 2>/dev/null)" == "$sha" ]]; then
@@ -85,6 +85,9 @@ case "$1 $2" in
       cat "$FIX/pulls-${BASH_REMATCH[1]}" 2>/dev/null || echo '[]'
     else echo "stub gh: $*" >&2; exit 1; fi | out ;;
   "pr list")
+    # The open pull requests into main, as $FIX/open-prs has them (looper#365).
+    [[ -z "$(opt --base "$@")" ]] || { cat "$FIX/open-prs" 2>/dev/null || echo '[]'; } | out
+    [[ -z "$(opt --base "$@")" ]] || exit 0
     h="$(opt --head "$@")"; grep -h "^pr " "$FIX/calls" 2>/dev/null | awk -v h="$h" '$3 == h { print $2 }' | jq -Rsc 'split("\n") | map(select(. != "") | {number: tonumber})' | out ;;
   "pr create")
     n=$(( 100 + $(grep -c '^pr ' "$FIX/calls" 2>/dev/null || true) ))
@@ -101,11 +104,12 @@ case "$1 $2" in
     n=$(( 200 + $(grep -c '^created ' "$FIX/calls" 2>/dev/null || true) ))
     ls=(); p=""; for a in "$@"; do [[ "$p" == --label ]] && ls+=("$a"); p="$a"; done
     l="$(IFS=,; echo "${ls[*]}")"
-    echo "created $n $l $(opt --title "$@")" >> "$FIX/calls"; opt --body "$@" > "$FIX/issue-$n.body"
+    echo "created $n $l $(opt --title "$@")" >> "$FIX/calls"; opt --body "$@" > "$FIX/issue-$n.body"; opt --repo "$@" > "$FIX/issue-$n.repo"
     echo "https://github.com/tacplus-dev/alpha/issues/$n" ;;
   "issue reopen") echo "reopen $3" >> "$FIX/calls" ;;
   "issue edit") echo "edit $3 ${*:6}" >> "$FIX/calls" ;;
   "issue comment") echo "comment $3" >> "$FIX/calls"; opt --body "$@" >> "$FIX/comment-$3" ;;
+  "issue close") echo "closed $3" >> "$FIX/calls" ;;
   *) echo "stub gh: unknown $*" >&2; exit 1 ;;
 esac
 EOF
@@ -230,6 +234,43 @@ hasnt "$(cat "$FIX/builds")" "build $m1 full pass"
 has "$OUT" "main moved to ${m2:0:7} while the build of ${m1:0:7} waited for a build slot: ${m2:0:7} instead"
 [[ "$(green_ref)" == "$m2" ]] || fail "main-green is not the newer head ${m2:0:7}"
 has "$(state)" "${m2:0:7} success open: green ${m2:0:7}"
+# The "checking" left on the head main moved on from ends as the newer head is
+# checked (looper#365: cluster's never resolved, and the gate read it).
+has "$(cat "$FIX/calls")" "status ${m1:0:7} looper/rolling-check error superseded: main moved on to ${m2:0:7}, checked there"
+pass
+# The gate reads past a superseded state, as if the head had none; needed
+# counts a check pending past two gates' age on a head main left as none
+# started (looper#365: a stale "checking" hid a check down).
+fixture superseded-read
+c0="$(main_ref)"; check once
+m1="$(merge "left (#83)" a)"
+FIX="$FIX" STUB_AGO=25 gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+m2="$(merge "head (#84)" b)"
+check needed
+(( RC == 0 )) || fail "not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m2:0:7} has no verdict of the check (main waiting 0m since main-green ${c0:0:7}, none started)"
+FIX="$FIX" gh api -X POST "repos/x/alpha/statuses/$m1" -f state=error -f context=looper/rolling-check -f "description=superseded: main moved on to ${m2:0:7}, checked there" >/dev/null
+check gate --branch looper/alpha-5 --sha "$m2"
+(( RC == 0 )) || fail "a superseded state closed the gate: $OUT"
+hasnt "$OUT" "red"
+has "$OUT" "the check's state: open: green ${c0:0:7}"
+pass
+# A repository with a green merge request waiting (looper#365: the merger held
+# 14 green ones behind checks nobody waited on) has its check's builds go first
+# in the machine's queue (--first); one with none, or none green, does not.
+fixture first
+check once
+m1="$(merge "waited on (#85)" a)"
+echo '[{"number": 7, "headRefOid": "0000000", "statusCheckRollup": [{"context": "looper/gates", "state": "PENDING"}]}]' > "$FIX/open-prs"
+check once
+(( RC == 0 )) || fail "exit $RC: $OUT"
+[[ ! -s "$FIX/first" ]] || fail "first with no green merge request: $(cat "$FIX/first")"
+m2="$(merge "waited on again (#86)" b)"
+echo '[{"number": 7, "headRefOid": "0000000", "statusCheckRollup": [{"context": "looper/gates", "state": "SUCCESS"}]}]' > "$FIX/open-prs"
+check once
+(( RC == 0 )) || fail "exit $RC: $OUT"
+has "$(cat "$FIX/first")" "$m2"
+has "$OUT" "a green merge request waits on main ${m2:0:7} (#7): its builds go first"
 pass
 
 # --- a repository that pins no build image ------------------------------------------
@@ -550,8 +591,17 @@ c0="$(main_ref)"; check once
 m1="$(merge "fresh (#91)" a)"
 check needed
 (( RC == 0 )) || fail "main unchecked, not needed: exit $RC: $OUT"
-has "$OUT" "needed: main ${m1:0:7} has no verdict of the check (main waiting 0m since main-green ${c0:0:7})"
+has "$OUT" "needed: main ${m1:0:7} has no verdict of the check (main waiting 0m since main-green ${c0:0:7}, none started)"
 hasnt "$OUT" "down"
+# One of main's merges since main-green has a state: a check started, on an
+# older head (looper#365: "none started" is what tells the orchestrator a
+# running machine that checks nothing).
+FIX="$FIX" gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+m2="$(merge "fresher (#98)" b)"
+check needed
+(( RC == 0 )) || fail "main moved past a check under way, not needed: exit $RC: $OUT"
+has "$OUT" "needed: main ${m2:0:7} has no verdict of the check (main waiting 0m since main-green ${c0:0:7})"
+hasnt "$OUT" "none started"
 pass
 fixture down-old
 c0="$(main_ref)"; check once
@@ -576,6 +626,66 @@ has "$OUT" "needed: main ${m1:0:7} has a check pending 25m (checking ${m1:0:7}),
 check needed LOOPER_CHECK_LOST=30
 has "$OUT" "needed: main ${m1:0:7} has a check pending 25m"
 hasnt "$OUT" "lost"
+pass
+# --alarm, the orchestrator's (looper#365): tacplus main went three merges
+# without a state of the check, its machine idle, until someone looked. A check
+# down or lost files one issue (bug, priority:high, looper:main-check) in
+# LOOPER_CHECK_ALARM_REPO (default looper, the check's own), a comment on it
+# when main's head moves on and it is still so, nothing more while the head is
+# the same (the orchestrator asks every minute), and once main is checked
+# again a comment and the issue closed. A check merely waiting files nothing.
+fixture alarm
+c0="$(main_ref)"; check once
+m1="$(merge "fresh (#121)" a)"
+check needed --alarm
+(( RC == 0 )) || fail "main unchecked, not needed: exit $RC: $OUT"
+hasnt "$(cat "$FIX/calls")" "created"
+pass
+fixture alarm-down
+c0="$(main_ref)"; check once
+m1="$(GIT_COMMITTER_DATE="$(date -d '-11 minutes' -R)" merge "old (#122)" a)"
+check needed
+hasnt "$(cat "$FIX/calls")" "created"
+check needed --alarm
+(( RC == 0 )) || fail "a check down, not needed: exit $RC: $OUT"
+has "$OUT" "none started: the check is down"
+has "$(cat "$FIX/calls")" "created 200 bug,priority:high,looper:main-check The rolling check of alpha is not running: main ${m1:0:7} unchecked 11m"
+hasnt "$(cat "$FIX/calls")" "approved"
+[[ "$(cat "$FIX/issue-200.repo")" == tacplus-dev/looper ]] || fail "filed in $(cat "$FIX/issue-200.repo"), not tacplus-dev/looper"
+has "$(cat "$FIX/issue-200.body")" "none started: the check is down"
+has "$(cat "$FIX/issue-200.body")" "looper-vm kick-lines --group check-alpha"
+has "$OUT" "the check is down: filed #200"
+[[ "$(tail -n 1 <<<"$OUT")" == "needed: main ${m1:0:7} "* ]] || fail "needed's own line is not its last (the orchestrator logs that): $OUT"
+check needed --alarm
+(( $(grep -c '^created' "$FIX/calls") == 1 )) || fail "filed again for the same head"
+hasnt "$(cat "$FIX/calls")" "comment 200"
+m2="$(merge "newer (#123)" b)"
+check needed --alarm
+(( $(grep -c '^created' "$FIX/calls") == 1 )) || fail "filed again for a newer head"
+has "$(cat "$FIX/calls")" "comment 200"
+has "$(cat "$FIX/comment-200")" "Still not running: needed: main ${m2:0:7} has no verdict of the check"
+# The record lost (a new disk): the open issue is found, not filed again.
+rm "$FIX/check/alpha.alarm"; m3="$(merge "newest (#124)" c)"
+check needed --alarm LOOPER_CHECK_ALARM_REPO=cloud
+(( $(grep -c '^created' "$FIX/calls") == 1 )) || fail "filed again with its record lost"
+(( $(grep -c '^comment 200' "$FIX/calls") == 2 )) || fail "no comment on #200 for ${m3:0:7}"
+check once
+check needed --alarm
+(( RC == 1 )) || fail "checked, still needed: exit $RC: $OUT"
+has "$(cat "$FIX/calls")" "closed 200"
+has "$(cat "$FIX/comment-200")" "Checked again: not needed: main ${m3:0:7} is checked (success)"
+check needed --alarm
+(( $(grep -c '^closed 200' "$FIX/calls") == 1 )) || fail "closed twice"
+pass
+# A lost check (pending over two gates' age) files too, in LOOPER_CHECK_ALARM_REPO.
+fixture alarm-lost
+check once
+m1="$(merge "checked (#125)" a)"
+FIX="$FIX" STUB_AGO=25 gh api -X POST "repos/x/alpha/statuses/$m1" -f state=pending -f context=looper/rolling-check -f "description=checking ${m1:0:7}" >/dev/null
+check needed --alarm LOOPER_CHECK_ALARM_REPO=cloud
+has "$(cat "$FIX/calls")" "created 200 bug,priority:high,looper:main-check The rolling check of alpha is not running: main ${m1:0:7} pending 25m"
+[[ "$(cat "$FIX/issue-200.repo")" == tacplus-dev/cloud ]] || fail "filed in $(cat "$FIX/issue-200.repo"), not tacplus-dev/cloud"
+has "$OUT" "it is lost, to be checked again"
 pass
 # SIGTERM (its machine stopped, or replaced by a re-pin) while it checks main's
 # head: the loss is said on the head, still pending (needed says yes, the gate

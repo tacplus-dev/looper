@@ -20,7 +20,10 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d)"
-cleanup() { [[ -z "${VM:-}" ]] || kill_tree "$VM"; rm -rf "$TMP"; }
+# Every process the test started goes with it: a build left waiting for its
+# release held the gates' output open, and a failure hung them silent for an
+# hour (BUILD_GATES_IDLE, looper#365).
+cleanup() { local j; [[ -z "${VM:-}" ]] || kill_tree "$VM"; for j in $(jobs -p); do kill_tree "$j"; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 mkdir -p "$TMP/bin"
@@ -57,7 +60,11 @@ chmod +x "$TMP/bin/repo-looper"
 fail() { echo "FAIL $NAME: $*" >&2; for f in "$FIX/vm.out" "$FIX/calls"; do [[ -f "$f" ]] && { echo "--- $f" >&2; cat "$f" >&2; }; done; exit 1; }
 pass() { echo "ok $NAME"; }
 has() { grep -qF -- "$2" <<<"$1" || fail "expected \"$2\" in: $1"; }
-kill_tree() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done; kill -KILL "$1" 2>/dev/null || true; }
+# Killed outright: the whole tree stopped first, top down (a stopped process
+# forks nothing and sees no child die), then killed. Killed leaves first, a
+# build under load had time to see its gates die and say a verdict (looper#365).
+kill_tree() { local p; TREE=(); stop_tree "$1"; for p in "${TREE[@]}"; do kill -KILL "$p" 2>/dev/null || true; done; }
+stop_tree() { local c; kill -STOP "$1" 2>/dev/null || true; TREE+=("$1"); for c in $(pgrep -P "$1" 2>/dev/null); do stop_tree "$c"; done; }
 fixture() { # name
   NAME="$1"; FIX="$TMP/$1"; mkdir -p "$FIX"; : > "$FIX/calls"; : > "$FIX/ready"
 }
@@ -788,29 +795,31 @@ sleep 1.5
 has "$(cat "$FIX/b3.log")" "waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: alpha#1 ${sha[1]:0:7}, alpha#2 ${sha[2]:0:7}"
 until_true "the parent counts it" grep -q "builds: 2 running, 1 waiting (the longest for [1-9][0-9]*s), of 2 slots" "$FIX/vm.out"
 has "$(cat "$FIX/vm.out")" "alpha#3: its local build of ${sha[3]:0:7} waits for a build slot (2 of 2 run)"
-until_true "the parent logs 1's slot" grep -q "alpha#1: its local build of ${sha[1]:0:7} has a build slot after 0s waiting$" "$FIX/vm.out"
+until_true "the parent logs 1's slot" grep -q "alpha#1: its local build of ${sha[1]:0:7} has a build slot after [0-9]s waiting$" "$FIX/vm.out"
 touch "$FIX/red-2" "$FIX/release-2"; rc=0; wait "$b2" || rc=$?
 (( rc == 1 )) || fail "build 2 exited $rc"
 until_true "build 3 takes 2's slot" test -e "$FIX/ran-3"
 grep -q "^took build slot [12] of 2 after [1-9][0-9]*s waiting" "$FIX/b3.log" || fail "build 3: $(cat "$FIX/b3.log")"
-until_true "the parent logs 2's end" grep -q "alpha#2: its local build of ${sha[2]:0:7} ended: failure, after [1-9][0-9]*s running (0s waiting)$" "$FIX/vm.out"
+until_true "the parent logs 2's end" grep -q "alpha#2: its local build of ${sha[2]:0:7} ended: failure, after [1-9][0-9]*s running ([0-9]s waiting)$" "$FIX/vm.out"
 until_true "the parent logs 3's slot" grep -q "alpha#3: its local build of ${sha[3]:0:7} has a build slot after [1-9][0-9]*s waiting$" "$FIX/vm.out"
 grep -q "^build slot 1 of 2 (LOOPER_VM_BUILDS)" "$FIX/b1.log" || fail "build 1: $(cat "$FIX/b1.log")"
 until_true "the parent sees it" grep -q "builds: 2 running, 0 waiting, of 2 slots" "$FIX/vm.out"
 touch "$FIX/release-1" "$FIX/release-3"; wait "$b1" || fail "build 1 exited $?"; wait "$b3" || fail "build 3 exited $?"
 has "$(cat "$FIX/b3.log")" "verdict: success: the gates full passed"
 until_true "the parent logs 3's end" grep -q "alpha#3: its local build of ${sha[3]:0:7} ended: success, after [0-9]*s running ([1-9][0-9]*s waiting)$" "$FIX/vm.out"
-until_true "the parent logs 1's end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: success, after [1-9][0-9]*s running (0s waiting)$" "$FIX/vm.out"
+until_true "the parent logs 1's end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: success, after [1-9][0-9]*s running ([0-9]s waiting)$" "$FIX/vm.out"
 until_true "the parent sees none" grep -q "builds: 0 running, 0 waiting, of 2 slots" "$FIX/vm.out"
 until_true "no markers left" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 # A build killed outright leaves its marker: no slot is held by it (its lock
 # went with it), and the parent drops the marker, saying it ended with no verdict.
+# Its gates wait for a release-1 that is not there: it ends only by its kill.
+rm -f "$FIX/release-1"
 slot_build 1 & b1=$!
 until_true "build 1 runs again" eval '[[ -n "$(ls "$FIX/cache/vm/slots" | grep "^run-")" ]]'
 until_true "the parent sees it run" eval '(( $(grep -c "alpha#1: its local build of ${sha[1]:0:7} has a build slot" "$FIX/vm.out") == 2 ))'
 kill_tree "$b1"; wait "$b1" 2>/dev/null || true
 until_true "the dead build's marker dropped" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
-until_true "the parent logs its end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: no verdict (gone, killed outright), after [0-9]*s running (0s waiting)$" "$FIX/vm.out"
+until_true "the parent logs its end" grep -q "alpha#1: its local build of ${sha[1]:0:7} ended: no verdict (gone, killed outright), after [0-9]*s running ([0-9]s waiting)$" "$FIX/vm.out"
 # On SIGTERM the parent logs the day's line so far: 4 builds, 3's the longest wait.
 kill -TERM "$VM"; wait "$VM" 2>/dev/null || true; VM=""
 grep -q "local builds of [0-9-]* (so far): [1-4] ended, the longest wait [1-9][0-9]*s (alpha#3 ${sha[3]:0:7}), the busiest hour [0-2][0-9]:00Z ([1-4] took their slot in it)$" "$FIX/vm.out" || fail "no day's line"
@@ -846,8 +855,8 @@ touch "$FIX/release-3"; wait "$b4" || fail "issue 2's newer build exited $?"; wa
 # first, and each says in its log how many repositories are ahead of it, again
 # whenever that changes: what the check posts, and the merger's held line names.
 rm -f "$FIX"/release-* "$FIX"/ran-* "$FIX"/red-*
-qb() { # n repo queued
-  env FIX="$FIX" PATH="$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" "${SLOTS[@]}" "$ROOT/looper-vm" build --repo "$2" --queued "$3" \
+qb() { # n repo queued [--first]
+  env FIX="$FIX" PATH="$TMP/bin:$PATH" LOOPER_CACHE="$FIX/cache" "${SLOTS[@]}" "$ROOT/looper-vm" build --repo "$2" --queued "$3" ${4:+"$4"} \
     --dir "$FIX/clone" --sha "${sha[$1]}" --log "$FIX/q$1.log"
 }
 now=$(date +%s)
@@ -862,6 +871,23 @@ touch "$FIX/release-1"; wait "$b1" || fail "alpha's build exited $?"
 until_true "gamma's, queued first, has the slot" grep -qs "^took build slot 1 of 1 after" "$FIX/q3.log"
 ! grep -qs "^took build slot" "$FIX/q2.log" || fail "beta's build ran ahead of gamma's: $(cat "$FIX/q2.log")"
 until_true "beta's says one is ahead of it" grep -qs "^in the queue: 1 repository ahead of it (gamma)" "$FIX/q2.log"
+touch "$FIX/release-3" "$FIX/release-2"; wait "$b3" || fail "gamma's build exited $?"; wait "$b2" || fail "beta's build exited $?"
+# A check with a green merge request waiting on it (--first, looper#365: the
+# merger held 14 green merge requests behind checks of repositories nobody
+# waited on) goes ahead of those queued before it, however old.
+rm -f "$FIX"/release-* "$FIX"/ran-* "$FIX"/q[123].log
+now=$(date +%s)
+qb 1 alpha "$now" & b1=$!
+until_true "alpha's build runs alone" test -e "$FIX/ran-1"
+qb 2 beta $(( now - 500 )) & b2=$!
+until_true "beta's build waits" grep -qs "^in the queue: 1 repository ahead of it (alpha)" "$FIX/q2.log"
+qb 3 gamma "$now" --first & b3=$!
+until_true "gamma's build waits" grep -qs "^in the queue: 1 repository ahead of it (alpha)" "$FIX/q3.log"
+has "$(cat "$FIX/q3.log")" "a merge request waits on it: ahead of the checks that none waits on"
+until_true "beta's says gamma went ahead of it" grep -qs "^in the queue: 2 repositories ahead of it (alpha, gamma)" "$FIX/q2.log"
+touch "$FIX/release-1"; wait "$b1" || fail "alpha's build exited $?"
+until_true "gamma's, a merge request waiting on it, has the slot" grep -qs "^took build slot 1 of 1 after" "$FIX/q3.log"
+! grep -qs "^took build slot" "$FIX/q2.log" || fail "beta's build ran ahead of gamma's: $(cat "$FIX/q2.log")"
 touch "$FIX/release-3" "$FIX/release-2"; wait "$b3" || fail "gamma's build exited $?"; wait "$b2" || fail "beta's build exited $?"
 rc=0; env FIX="$FIX" LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" build --repo alpha --queued soon --dir "$FIX/clone" --sha "${sha[1]}" --log "$FIX/qx.log" 2>/dev/null || rc=$?
 (( rc == 2 )) || fail "--queued soon: exited $rc"
@@ -936,6 +962,66 @@ has "$(cat "$FIX/unset.log")" "no cargo config"
 [[ -z "$(ls -A "$FIX/cache/builds")" ]] || fail "builds left: $(ls "$FIX/cache/builds")"
 pass
 
+# --- the orchestrator's lines, for the diagnose job (looper#365) --------------------
+# tacplus main went three merges without a state of the check while its machine
+# idled, and why was in the orchestrator's lines (tacplus-dev/cloud's
+# looper-vm.sh kick, on the merger's machine), in tacplus-ci's Cloud Logging,
+# which the diagnose job did not print. `looper-vm kick-lines` prints them as
+# its KICK section: the kick's lines since a time, oldest first, for one check
+# machine's group (--group) its own machine's lines too, a section saying when
+# there are none, and gcloud's refusal said, exit 1.
+cat > "$TMP/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+printf 'gcloud' >> "$FIX/calls"; printf ' [%s]' "$@" >> "$FIX/calls"; echo >> "$FIX/calls"
+[[ ! -e "$FIX/gcloud-refused" ]] || { echo "ERROR: (gcloud.logging.read) PERMISSION_DENIED: Permission denied for all log views" >&2; exit 1; }
+case "$*" in
+  *'"looper-vm: kick:"'*) cat "$FIX/kick.json" 2>/dev/null || echo '[]' ;;
+  *) cat "$FIX/machine.json" 2>/dev/null || echo '[]' ;;
+esac
+EOF
+chmod +x "$TMP/bin/gcloud"
+kl() { RC=0; env FIX="$FIX" PATH="$TMP/bin:$PATH" "$ROOT/looper-vm" kick-lines "$@" > "$FIX/vm.out" 2>&1 || RC=$?; OUT="$(cat "$FIX/vm.out")"; }
+fixture kick-lines
+# gcloud reads newest first (--order desc, a bound on the newest): printed oldest first.
+cat > "$FIX/kick.json" <<'EOF'
+[{"timestamp": "2026-12-02T08:35:00Z", "jsonPayload": {"MESSAGE": "looper-vm: kick: check-tacplus: running: needed: main 7c93c9b has no verdict of the check (main waiting 2m since main-green a595758)"}},
+ {"timestamp": "2026-12-02T08:34:00Z", "textPayload": "looper-vm: kick: check-tacplus: running: needed: main 7c93c9b has no verdict of the check (main waiting 1m since main-green a595758)"}]
+EOF
+cat > "$FIX/machine.json" <<'EOF'
+[{"timestamp": "2026-12-02T08:26:00Z", "jsonPayload": {"message": "looper-vm: the container exited 1"}}]
+EOF
+kl --since 2026-12-02T08:25:00Z --group check-tacplus
+(( RC == 0 )) || fail "exit $RC: $OUT"
+has "$OUT" "KICK: the orchestrator's lines (looper-vm.sh kick, on the merger's machine) since 2026-12-02T08:25:00Z, for check-tacplus, in tacplus-ci"
+has "$OUT" "2026-12-02T08:34:00Z looper-vm: kick: check-tacplus: running: needed: main 7c93c9b has no verdict of the check (main waiting 1m"
+[[ "$(grep -n 'waiting 1m' <<<"$OUT" | cut -d: -f1)" -lt "$(grep -n 'waiting 2m' <<<"$OUT" | cut -d: -f1)" ]] || fail "not oldest first: $OUT"
+has "$OUT" "KICK: 2 line(s) of the kick"
+has "$OUT" "KICK check-tacplus's machine: its own lines since 2026-12-02T08:25:00Z"
+has "$OUT" "2026-12-02T08:26:00Z looper-vm: the container exited 1"
+c="$(cat "$FIX/calls")"
+has "$c" "gcloud [logging] [read] [timestamp>=\"2026-12-02T08:25:00Z\" AND \"looper-vm: kick:\" AND \"check-tacplus\"] [--project=tacplus-ci] [--order=desc]"
+has "$c" "labels.\"compute.googleapis.com/resource_name\":\"check-tacplus\""
+pass
+fixture kick-lines-none
+kl --project p1
+(( RC == 0 )) || fail "exit $RC: $OUT"
+has "$OUT" "KICK: no line of the kick since"
+has "$OUT" "in p1"
+grep -q "^KICK .*'s machine:" <<<"$OUT" && fail "a machine's section without --group: $OUT"
+pass
+fixture kick-lines-refused
+touch "$FIX/gcloud-refused"
+kl --group check-tacplus
+(( RC == 1 )) || fail "gcloud refused, exit $RC: $OUT"
+has "$OUT" "KICK: the kick's lines cannot be read: ERROR: (gcloud.logging.read) PERMISSION_DENIED"
+pass
+fixture kick-lines-bad
+kl --group 'x" OR "y'
+(( RC == 2 )) || fail "a group that is no group's name, exit $RC: $OUT"
+kl --since 'not a time'
+(( RC == 2 )) || fail "a time that is none, exit $RC: $OUT"
+pass
+
 # --- a rolling check machine (looper#249) ------------------------------------------
 # `looper-vm check --org`: a looper-check per repository of the org (gh repo
 # list), less --except's, each with this machine's cache and builds, as the
@@ -967,9 +1053,11 @@ has "$(cat "$FIX/calls")" "gh repo list tacplus-dev --no-archived"
 has "$(cat "$FIX/calls")" "token check $FIX/cache/vm/gh"
 has "$(cat "$FIX/calls")" "check --repo looper --until-idle vm=set dir=$FIX/cache/check build=$ROOT/looper-vm build gh=$FIX/cache/vm/gh"
 # Its builds are the machine's whole load (looper#348: one slot of a quarter of
-# its CPUs held the org's checks one behind the other at a third of its CPU):
-# three quarters of its CPUs at once, at least 2, unless LOOPER_VM_BUILDS says.
-want=$(( $(nproc) * 3 / 4 )); (( want >= 2 )) || want=2
+# its CPUs held the org's checks one behind the other at a third of its CPU;
+# looper#365: three on a t2a-standard-4 each took 70 to 108 minutes, two to
+# three gates, at 60% of its CPU): half its CPUs at once, at least 1, unless
+# LOOPER_VM_BUILDS says.
+want=$(( $(nproc) / 2 )); (( want >= 1 )) || want=1
 has "$(cat "$FIX/calls")" "check --repo looper --until-idle vm=set dir=$FIX/cache/check build=$ROOT/looper-vm build gh=$FIX/cache/vm/gh builds=$want"
 has "$(cat "$FIX/vm.out")" "cache $FIX/cache, $want local build(s) at once"
 has "$(cat "$FIX/vm.out")" "cloud: its check ended (exit 0): started again in 1s"

@@ -268,3 +268,37 @@ looper-token-diagnose:
     GIT_STRATEGY: none
   script:
     - looper-token diagnose
+
+# The check machines' orchestrator's lines (looper#365): tacplus main went
+# three merges without a state of the rolling check while its machine idled,
+# and why was in the kick's lines (tacplus-dev/cloud's looper-vm.sh kick, on
+# the merger's machine) in tacplus-ci's Cloud Logging, which no looper reads.
+# `looper-vm kick-lines` prints them, KICK_GROUP's machine's own lines after
+# (default check-tacplus; empty, every group's kick), since KICK_SINCE (default
+# 6 hours ago), as the plan's identity, which reads the project's logs
+# (tacplus-dev/cloud looper-vms.tf, looper_vm_logs). The hub's
+# looper-vm-diagnose prints the same as its KICK section. Played by hand from
+# a web pipeline.
+looper-vm-diagnose-kick:
+  stage: plan
+  image: ghcr.io/tacplus-dev/looper@sha256:09c6dc06b59dcabf3e9537907aee9eddd6a4d9c353f1cf52661850fb7d0efffe
+  needs: []
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "web"
+      when: manual
+      allow_failure: true
+  extends: [.looper-identity, .control]
+  environment: {name: looper-plan, action: prepare}
+  variables:
+    GIT_STRATEGY: none
+    KICK_SINCE: 6 hours ago
+    KICK_GROUP: check-tacplus
+  script:
+    - |
+      set -euo pipefail
+      export CLOUDSDK_CONFIG="$(mktemp -d)" CLOUDSDK_CORE_DISABLE_PROMPTS=1
+      ( umask 077; printf '%s' "$GCP_ID_TOKEN" > "$CLOUDSDK_CONFIG/oidc" )
+      gcloud iam workload-identity-pools create-cred-config "$GCP_WIF_PROVIDER" --credential-source-file="$CLOUDSDK_CONFIG/oidc" --output-file="$CLOUDSDK_CONFIG/fed.json" >/dev/null
+      gcloud auth login --cred-file="$CLOUDSDK_CONFIG/fed.json" --quiet >/dev/null
+      rc=0; looper-vm kick-lines --since "$KICK_SINCE" ${KICK_GROUP:+--group "$KICK_GROUP"} || rc=$?
+      rm -rf "$CLOUDSDK_CONFIG"; exit "$rc"
