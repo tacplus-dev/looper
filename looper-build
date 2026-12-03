@@ -118,6 +118,10 @@ BUILD_NIGHTLY_STALE="${BUILD_NIGHTLY_STALE:-72000}"
 # time, each in a resource group release-slot-<n> of its own, never a
 # nightly's, so a nightly never blocks a release nor a release a nightly.
 BUILD_RELEASE_SLOTS="${BUILD_RELEASE_SLOTS:-1}"
+# A branch release whose plan starts this many seconds after its pipeline was
+# made builds nothing (looper#377): release-branches makes a newer one every
+# 3 hours, and an old one runs the build file it was made with.
+BUILD_RELEASE_STALE="${BUILD_RELEASE_STALE:-86400}"
 # A report's build (BUILD_REPORT, looper#195): a land's moves main, a report's
 # only tells its run early, so at most BUILD_REPORT_SLOTS report gates run at
 # once and the rest of the build pool is the lands' (an 18-land batch build
@@ -185,7 +189,8 @@ them into its publish job; a tag's, BUILD_REGISTRY, no default, GCP_WIF_PROVIDER
 nightly security checks of the main branch, whose head the plan reads when BUILD_SHA is empty; with BUILD_REPO
 empty too, the plan's child pipeline is every pinned repository's nightly, BUILD_NIGHTLY_SLOTS of them at a
 time; a nightly's jobs on BUILD_NIGHTLY_TAGS, default the build runner's; a repository's nightly whose plan
-starts BUILD_NIGHTLY_STALE seconds after its pipeline was made, default 72000, builds nothing), BUILD_VERIFY
+starts BUILD_NIGHTLY_STALE seconds after its pipeline was made, default 72000, builds nothing; a branch
+release's that starts BUILD_RELEASE_STALE seconds after, default 86400, likewise), BUILD_VERIFY
 (true: the formal verification of the main branch, likewise; BUILD_VERIFY_SINCE, _RESULT and _RUN: the last
 record's verified commit, its result and run, which the plan reads), BUILD_GATES
 (the commit's gates.yaml sets to run, joined by +; empty: its full, else just gates) and BUILD_BASE (their
@@ -566,6 +571,7 @@ cmd_plan() {
   [[ "${BUILD_REPORT:-}" != true ]] || BUILD_RUNNER_TAGS="$BUILD_REPORT_TAGS"
   mkdir -p "$BUILD_OUT"
   ! nightly_superseded || return 0
+  ! release_stale || return 0
   BUILD_GITHUB_TOKEN="$(reader_token '"contents":"read","metadata":"read"' "$BUILD_REPO")" ||
     verdict fail "no read-only GitHub token (the tacplus-reader app)"
   export BUILD_GITHUB_TOKEN; git_credentials
@@ -574,6 +580,7 @@ cmd_plan() {
     rm -rf "$src"; git init -q "$src"
     BUILD_SHA="$(release_head "$src" "$BUILD_REPO" "$BUILD_RELEASE")" ||
       verdict fail "$BUILD_ORG/$BUILD_REPO has no $(release_ref "$BUILD_RELEASE" | sed 's:^refs/heads/::')$([[ "$BUILD_RELEASE" != main ]] || echo " (the commit of main the rolling check found green, looper#249)"): nothing to release"
+    ! release_built_since || return 0
     echo "$BUILD_SHA" > "$BUILD_OUT/build-sha"
     log "release: $BUILD_REPO $BUILD_RELEASE is $BUILD_SHA ($(release_ref "$BUILD_RELEASE"))"
     check_release_registry
@@ -677,8 +684,14 @@ nightly_superseded() {
   age=$(( $(date +%s) - created ))
   (( age >= BUILD_NIGHTLY_STALE )) || return 1
   log "nightly: $BUILD_REPO's pipeline was made $(span "$age") ago: superseded by the next nightly (BUILD_NIGHTLY_STALE $(span "$BUILD_NIGHTLY_STALE")): nothing built"
+  write_superseded "$BUILD_REPO's nightly, made $(span "$age") ago, superseded by the next (looper#281)" \
+    "the nightly of $BUILD_ORG/$BUILD_REPO started $(span "$age") after it was made, superseded by the next"
+}
+
+# The child pipeline of a build no longer wanted: one job that says why.
+write_superseded() { # comment why
   cat > "$BUILD_OUT/build-gates.yml" <<EOF
-# Written by looper-build plan: $BUILD_REPO's nightly, made $(span "$age") ago, superseded by the next (looper#281).
+# Written by looper-build plan: $1.
 default:
   retry:
     max: 2
@@ -689,8 +702,52 @@ superseded:
   variables:
     GIT_STRATEGY: none
   script:
-    - echo "the nightly of $BUILD_ORG/$BUILD_REPO started $(span "$age") after it was made, superseded by the next"
+    - echo "$2"
 EOF
+}
+
+# A branch release no longer wanted builds nothing and sets no status
+# (looper#377): release-branches makes a fan-out every 3 hours, each builds
+# its branches a slot at a time, so they queue behind each other, and each runs
+# the build file and looper image it was made with: on 2026-12-02 pipeline
+# 3131158752, made on 2026-11-30 under the copy before tacplus-dev/cloud#151,
+# set its old report's bare "the build failed" on tacplus release/2.7 hours
+# after the copy had moved on. Its plan starting BUILD_RELEASE_STALE seconds
+# after its pipeline was made is superseded by a newer one (release_stale,
+# before any token); so is its commit, once resolved, when the branch's record
+# or red record names it and was written after this pipeline was made: a later
+# build built it already (release_built_since). A tag's release never is.
+pipeline_made() { # its epoch seconds; none, or unreadable, 1
+  [[ -n "${CI_PIPELINE_CREATED_AT:-}" ]] || return 1
+  date -u -d "$CI_PIPELINE_CREATED_AT" +%s 2>/dev/null ||
+    { log "the pipeline's creation time '$CI_PIPELINE_CREATED_AT' cannot be read: it builds"; return 1; }
+}
+release_stale() {
+  [[ -n "${BUILD_RELEASE:-}" && -z "${BUILD_TAG:-}" ]] || return 1
+  [[ "$BUILD_RELEASE_STALE" =~ ^[1-9][0-9]{0,8}$ ]] || verdict fail "BUILD_RELEASE_STALE '$BUILD_RELEASE_STALE' is not a number of seconds"
+  local made age
+  made="$(pipeline_made)" || return 1
+  age=$(( $(date +%s) - made ))
+  (( age >= BUILD_RELEASE_STALE )) || return 1
+  log "release: $BUILD_REPO $BUILD_RELEASE's pipeline was made $(span "$age") ago: superseded by a newer release of its branches (BUILD_RELEASE_STALE $(span "$BUILD_RELEASE_STALE")): nothing built"
+  write_superseded "the release of $BUILD_REPO $BUILD_RELEASE, made $(span "$age") ago, superseded by a newer one (looper#377)" \
+    "the release of $BUILD_ORG/$BUILD_REPO $BUILD_RELEASE started $(span "$age") after it was made, superseded by a newer one"
+}
+release_built_since() {
+  local made f at when run what
+  made="$(pipeline_made)" || return 1
+  for f in record red; do
+    what="$f"; [[ "$f" != red ]] || what="red record"
+    [[ "$(release_field "$BUILD_REPO" "$BUILD_RELEASE" "$f" commit)" == "$BUILD_SHA" ]] || continue
+    at="$(release_field "$BUILD_REPO" "$BUILD_RELEASE" "$f" at)"
+    when="$(date -u -d "$at" +%s 2>/dev/null)" && (( when >= made )) || continue
+    run="$(release_field "$BUILD_REPO" "$BUILD_RELEASE" "$f" run)"
+    log "release: $BUILD_REPO $BUILD_RELEASE at ${BUILD_SHA:0:12}: its $what was written at $at by ${run:-another build}, after this pipeline was made: built already, nothing built"
+    write_superseded "the release of $BUILD_REPO $BUILD_RELEASE at $BUILD_SHA, built already since (looper#377)" \
+      "the release of $BUILD_ORG/$BUILD_REPO $BUILD_RELEASE at $BUILD_SHA was built since this pipeline was made ($at, $run)"
+    return 0
+  done
+  return 1
 }
 
 # The org's repositories the app's installation reads, not archived, by name, sorted.

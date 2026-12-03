@@ -1659,3 +1659,11 @@ the looper then marks it `promoted` or `declined` here with the date.
   every report's `gh` calls and the VMs' lists share installation 179024135's 5750 points an hour, and #304 cut the
   lists' part without knowing the others'. A line a run (or the hub's diagnose) with `gh api rate_limit`'s graphql
   `used` at its start and end would say who spends it, before the next limit is reached.
+- **A red branch release built again only when something changed** (2026-12-02, #377): `branches` runs every 3 hours
+  and lists each line whose head is not its record's, so a red line is built again on every schedule at the same
+  commit, with the same file and image: on 2026-12-02 one fan-out's slot spent hours rebuilding gateway, kernel,
+  operator, llmproxy and tacplus lines red since 2026-11-29, and fan-outs made every 3 hours queued behind each other
+  for days. #377 makes a queued one build nothing once a later build recorded its commit, or a day after it was made
+  (`BUILD_RELEASE_STALE`). The red record could also carry the looper image that wrote it, and the fan-out skip a line
+  whose red record names its head and this pipeline's image (`nothing new: red at <commit> with this image`), a
+  build-now trigger retrying it by hand; a red with no verdict (a lost runner) would still be built again.

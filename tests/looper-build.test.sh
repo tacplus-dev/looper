@@ -3925,6 +3925,57 @@ verdict_is "fail: tacplus-dev/late has no main-green (the commit of main the rol
 [[ ! -e "$OUT/build-gates.yml" && ! -e "$OUT/build-sha" ]] || fail "wrote a release of nothing"
 pass
 
+# A branch release no longer wanted builds nothing (looper#377): release-branches
+# makes a fan-out every 3 hours, they queue behind each other on their slots, and
+# each runs the build file it was made with: pipeline 3131158752, made on
+# 2026-11-30, set its old image's bare "the build failed" on tacplus release/2.7
+# on 2026-12-02, hours after the build project's copy had moved on.
+NAME="plan: a branch release started BUILD_RELEASE_STALE after its pipeline was made, or whose commit a later build recorded, builds nothing and sets no status (looper#377)"
+superseded_is() { # what the log says...
+  local jobs l; jobs="$(grep -oE '^[A-Za-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -)"
+  [[ "$jobs" == "default: superseded:" ]] || fail "a release no longer wanted still builds: $jobs"
+  ! grep -q 'resource_group' "$OUT/build-gates.yml" || fail "superseded holds a slot: $(cat "$OUT/build-gates.yml")"
+  for l in "$@"; do grep -qF -- "$l" "$TMP/err" || fail "not said '$l': $(cat "$TMP/err")"; done
+  [[ ! -e "$OUT/build-verdict" && ! -e "$OUT/build-sha" ]] || fail "a superseded release left a verdict or a commit for release-report: $(cat "$OUT/build-verdict" "$OUT/build-sha" 2>&1)"
+  ! grep -q '"statuses"' "$TMP/api.log" || fail "a superseded release asked for a status token: $(grep '^token' "$TMP/api.log")"
+  "$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+}
+builds_is() { grep -q '^release-report:$' "$OUT/build-gates.yml" || fail "$1: $(grep -oE '^[a-z][^:]*:' "$OUT/build-gates.yml" | paste -sd' ' -) $(cat "$TMP/err")"; }
+RL=("${RB[@]}" BUILD_RELEASE=release/1.2 BUILD_SHA=); rd="$TMP/pkg/release-demo/release-1.2"
+rm -rf "$TMP/pkg"
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 90000)" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+superseded_is "release: demo release/1.2's pipeline was made 25h" "ago: superseded by a newer release of its branches (BUILD_RELEASE_STALE 24h): nothing built"
+! grep -q '^token ' "$TMP/api.log" || fail "a stale release asked for a token: $(cat "$TMP/api.log")"
+build "${RL[@]}" BUILD_RELEASE_STALE=3600 CI_PIPELINE_CREATED_AT="$(ago 7200)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+superseded_is "(BUILD_RELEASE_STALE 1h)"
+for s in 0 x; do
+  if build "${RL[@]}" BUILD_RELEASE_STALE="$s" CI_PIPELINE_CREATED_AT="$(ago 60)" -- plan 2>"$TMP/err"; then fail "planned with BUILD_RELEASE_STALE $s"; fi
+  verdict_is "fail: BUILD_RELEASE_STALE '$s' is not a number of seconds"
+done
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 600)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"; builds_is "a fresh release does not build"
+build "${RL[@]}" CI_PIPELINE_CREATED_AT=yesterday-ish -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"; builds_is "an unreadable creation time does not build"
+grep -qF "the pipeline's creation time 'yesterday-ish' cannot be read: it builds" "$TMP/err" || fail "$(cat "$TMP/err")"
+# Its commit red since the pipeline was made: another fan-out built it already.
+mkdir -p "$rd"
+printf 'repo demo\nbranch release/1.2\ncommit %s\nwhy publish: x\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/9\nat %s\n' "${SHA[relnext]}" "$(ago 300)" > "$rd/red"
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 3600)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+superseded_is "release: demo release/1.2 at ${SHA[relnext]:0:12}: its red record was written at $(sed -n 's/^at //p' "$rd/red") by https://gitlab.com/tacplus-dev/build/-/pipelines/9, after this pipeline was made: built already, nothing built"
+grep -qxF "package-get JOB-TOKEN: glcbt-stub release-demo/release-1.2/red" "$TMP/api.log" || fail "the red record was not read: $(cat "$TMP/api.log")"
+# Red before the pipeline was made, red at another commit, or no creation time: built.
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 200)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"; builds_is "a commit red before the pipeline was made is not built again"
+build "${RL[@]}" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"; builds_is "a run with no creation time does not build"
+sed -i "s/^commit .*/commit ${SHA[release]}/" "$rd/red"
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 3600)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"; builds_is "another commit's red record supersedes the head's"
+# Its commit released since: likewise.
+printf 'repo demo\nbranch release/1.2\ncommit %s\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/8\nat %s\n' "${SHA[relnext]}" "$(ago 300)" > "$rd/record"
+build "${RL[@]}" CI_PIPELINE_CREATED_AT="$(ago 3600)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+superseded_is "release: demo release/1.2 at ${SHA[relnext]:0:12}: its record was written at"
+# Never a tag's release, a report's or a land's build.
+build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 "${RR[@]}" CI_PIPELINE_CREATED_AT="$(ago 90000)" -- plan 2>"$TMP/err" || fail "$(cat "$TMP/err")"
+! grep -q '^superseded:$' "$OUT/build-gates.yml" || fail "a tag's release was superseded"
+rm -rf "$TMP/pkg"
+pass
+
 NAME="plan: a release names the tacplus it is built with (looper#262): the pin's release tag's commit; none it can read is red, a build.lock repository none"
 git -C "$SRV/repos/github.com/tacplus-dev/tacplus.git" tag -d v2.6.1 >/dev/null
 if build "${RB[@]}" BUILD_SHA= -- plan 2>"$TMP/err"; then fail "planned a release whose tacplus cannot be told"; fi

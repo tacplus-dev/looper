@@ -303,7 +303,11 @@ variables:
   # (2026-11-28 the first branch release's 17 jobs waited four hours on
   # nightly-slot-0 behind a nightly a day stale). A repository's nightly whose
   # plan starts a day late (BUILD_NIGHTLY_STALE, 20h) builds nothing, so a
-  # stale nightly never holds its slot past the next.
+  # stale nightly never holds its slot past the next. A branch release whose
+  # plan starts a day late (BUILD_RELEASE_STALE, 24h), or whose commit a later
+  # build recorded since its pipeline was made, builds nothing (looper#377:
+  # fan-outs made every 3h queue behind each other, each with the file it was
+  # made with).
   BUILD_RELEASE_SLOTS: "1"
   # The report builds' gates at a time (looper#195): each report's holds a
   # resource group report-slot-<n>, so the rest of the build pool (the
