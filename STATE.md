@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-03 by looper (#382).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -31,6 +31,14 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
   approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
+- **Security blocks the release, not the change** (#382, item 1 of 4; tacplus-dev/roadmap
+  decisions/security-at-the-release-2026-12-02.md, Jody, 2026-12-02): a build's security job (a land's, a merge
+  request's) fails only on a secret outside test code (a test's file, its data, a fixture: reported, `test: true`) and
+  on gitleaks not running; every other finding (advisories, static analysis, licences, yanked versions) stays `blocking`
+  in `findings.json`, listed under the summary's "Blocking at the release", and the verdict passes; any other problem of
+  the run is a warning. `BUILD_SECURITY_GATE=full` gives a build the full policy back (the pre-release mode then
+  narrows it); a nightly and a release keep the full policy. Live once the build runs an image of this change. Left:
+  the one project list (item 2), the daily patch batch (item 3), the release check (item 4).
 - **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a
   pass every 3 minutes that reads GitHub for the whole org in four requests, never two kicker jobs at once and only the newest (a kick stops once a newer one is queued, #104), a GitHub read answered with a 5xx or a 429 tried again (3 tries, 2 then 4 seconds apart; never a write) and a pass that fails logged and skipped, the kick red only when every pass failed (#178), nothing on
   the Mac (#24); it starts the pipeline for a ready issue with no report job, that issue read itself first (the search lags: #175, one request more a start; the plan reads each it plans so too), or a
