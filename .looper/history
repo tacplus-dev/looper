@@ -1,0 +1,1 @@
+- 2026-12-03 looper issue looper-scan: a repository names its vendored paths, left out of Trivy's config scan (scan what ships; cluster#33) (#190)
