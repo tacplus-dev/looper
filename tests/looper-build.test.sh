@@ -2000,8 +2000,19 @@ if build "${SBOM_ENV[@]}" -- sbom 2>"$TMP/err"; then fail "an SBOM of no image";
 OUT="$PUB" verdict_is "fail: no image.tar"
 pass
 
+# A job in an image with no rootless BuildKit: this machine's PATH, with every tool but a
+# tacplus-image-build (the looper image has one, of its build:2.8 base).
+nb="$TMP/no-buildkit"; mkdir -p "$nb"; NB=(PATH="$TMP/bin")
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  if [[ -x "$d/tacplus-image-build" ]]; then
+    for f in "$d"/*; do [[ "${f##*/}" == tacplus-image-build || -e "$nb/${f##*/}" ]] || ln -s "$f" "$nb/${f##*/}"; done
+  else NB[0]+=":$d"; fi
+done
+NB[0]+=":$nb"
+
 NAME="publish: with no rootless BuildKit, host Docker (buildx), said so; the same token, by its config"
-build "${REL[@]}" -- publish 2>"$TMP/err" || fail "publish failed"
+build "${REL[@]}" "${NB[@]}" -- publish 2>"$TMP/err" || fail "publish failed"
 [[ "$(cat "$OUT/image")" == "$img" ]] || fail "image $(cat "$OUT/image")"
 grep -q "no tacplus-image-build in this image: host Docker" "$TMP/err" || fail "does not say it uses Docker: $(cat "$TMP/err")"
 [[ "$(grep -c "^SOURCE_DATE_EPOCH=$epoch\$" "$TMP/docker.log")" == 2 ]] || fail "not built twice at the commit's time"
@@ -2018,7 +2029,7 @@ NAME="publish: the emulators are installed once, when the Docker builder lacks a
 grep -q "^docker run --rm --privileged tonistiigi/binfmt:[^ ]*@sha256:[0-9a-f]* --install all$" "$TMP/docker.log" ||
   fail "no emulators installed"
 [[ "$(grep -c "^docker buildx create" "$TMP/docker.log")" == 2 ]] || fail "the builder was not made again"
-build "${REL[@]}" -- publish 2>"$TMP/err" || fail "publish failed"
+build "${REL[@]}" "${NB[@]}" -- publish 2>"$TMP/err" || fail "publish failed"
 ! grep -q "binfmt" "$TMP/docker.log" || fail "installed the emulators again"
 pass
 

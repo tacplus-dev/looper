@@ -2,4 +2,4 @@
 # repository's gates (gates.yaml). It is no tacplus project, so it has no tacplus.lock; the build pipeline
 # (looper-build plan) reads this pin the way it reads one. A new digest is a change like any other: it
 # lands on the full gates.
-build_image: ghcr.io/tacplus-dev/looper:main@sha256:635a78f7ecd69d7fb0b4db999dbd808d1c20869a92b01d5a64390c07f61afc54
+build_image: ghcr.io/tacplus-dev/looper:main@sha256:027547d671366ec0f664127b4e4c3391010ba62a0e0594ebabd7c9d783afbac4
