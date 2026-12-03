@@ -33,7 +33,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
 - **The project looper** (#373; Jody, 2026-12-02, tacplus-dev/roadmap `decisions/project-looper-2026-12-02.md`):
   `looper-vm project --org tacplus-dev` runs one long-lived parent model for the whole org from `project/GOAL.md` (the
-  rulebook, the hub's draft until Jody's cut, and the goal: fleet-seatrials end to end) and its state file
+  goal: fleet-seatrials end to end) and the rulebook (tacplus-dev/roadmap `rules/tac-plus-looper.md`, read at each
+  session's start) and its state file
   (`LOOPER_CACHE/project/state.md`, committed to `looper/project-state`), as sessions of at most 4 h restarted from
   that state; the only committer: `looper-vm project land` builds each repository's commit (`looper-vm build`) and
   pushes all of them to their mains as tacplus-merger only when all are green; children (`project child`) run as
