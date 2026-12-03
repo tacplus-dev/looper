@@ -199,6 +199,10 @@ exceptions() { # expires [decided_by [extra line]]
 scan_commit scanclean
 scan_commit scanvuln "${VULN[@]}"
 scan_commit scansecret deploy/env.txt "aws_access_key_id = $AKIA"
+# Secrets in test code and fixtures (looper#382): a made-up key there is
+# reported, never failing a build.
+scan_commit scantestsecret testdata/keys.txt "aws_access_key_id = $AKIA" internal/auth/auth_test.go "package auth // $AKIA" \
+  fixtures/env.txt "aws_access_key_id = $AKIA" web/login.test.ts "const k = '$AKIA'" tests/test_auth.py "K = '$AKIA'"
 scan_commit scanexcepted "${VULN[@]}" security-exceptions.yaml "$(exceptions 2099-12-31)"
 scan_commit scanexpired "${VULN[@]}" security-exceptions.yaml "$(exceptions 2020-01-31)"
 scan_commit scanbadexc "${VULN[@]}" security-exceptions.yaml "$(exceptions 2099-12-31 '""')"
@@ -2571,8 +2575,11 @@ pass
 # looper-scan, as the security job runs it: the stub scanners unless the real
 # ones are here, the build project's API (its package registry) at gitlab.example.
 SCAN_API=(CI_API_V4_URL=https://gitlab.example/api/v4 CI_PROJECT_ID=42)
+# The policy a case tests is the full one, what a nightly and a release apply,
+# unless it names its gate: a build's default fails only on a secret (looper#382).
 scan() { # [VAR=value...] -- args
   local e=(); while [[ "$1" != -- ]]; do e+=("$1"); shift; done; shift
+  [[ " ${e[*]} " == *" BUILD_SECURITY_GATE="* ]] || e=(BUILD_SECURITY_GATE=full "${e[@]}")
   local p=(PATH="$TMP/bin:$SB:$PATH")
   ((REAL_SCAN)) && p=(PATH="$TMP/bin:$PATH" HTTPS_PROXY=)
   : > "$TMP/scan-env"; : > "$TMP/codeql.log"
@@ -3144,6 +3151,71 @@ build BUILD_SHA="${SHA[pass]}" -- plan 2>"$TMP/err" || fail "plan failed"
 sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml" | grep -qxF '    BUILD_SECURITY_PRE_RELEASE: ""' || fail "$(sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml")"
 pass
 
+# A build's security gate (looper#382; tacplus-dev/roadmap
+# decisions/security-at-the-release-2026-12-02.md): security blocks the release,
+# not the change. A build (a land's, a merge request's) fails only on a secret
+# outside test code; every other finding (an advisory, static analysis, a
+# licence, a yanked version) is listed and blocks at the release only; a
+# problem with the run (an expired exception, a malformed baseline) is a
+# warning. A nightly and a release keep the full policy.
+GATE=(BUILD_SECURITY_GATE=)
+NAME="security: a build's gate (looper#382), a known advisory passes, listed as blocking at the release"
+scan BUILD_SHA="${SHA[scanvuln]}" "${GATE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+jq -e '[.[] | select(.id == "GO-2021-0113")] | length >= 2 and all(.blocking)' "$OUT/security/findings.json" >/dev/null || fail "$(blocking)"
+s="$OUT/security/summary.md"
+grep -qF 'decisions/security-at-the-release-2026-12-02.md' "$s" || fail "$(cat "$s")"
+sed -n '/^### Blocking at the release (reported, not failing this build; looper#382)$/,/^$/p' "$s" |
+  grep -q '^- HIGH osv-scanner GO-2021-0113: golang.org/x/text@0.3.0 (go.mod)' || fail "not listed: $(cat "$s")"
+! grep -q '^### Failing the policy' "$s" || fail "$(cat "$s")"
+grep -q 'security: [0-9]* finding(s) blocking at the release, reported: a build fails only on a secret' "$TMP/err" || fail "$(tail -5 "$TMP/err")"
+pass
+
+NAME="security: a build's gate (looper#382), a real secret in non-test code fails, in a file its change did not touch too"
+if scan BUILD_SHA="${SHA[scansecret]}" "${GATE[@]}" -- run 2>"$TMP/err"; then fail "a secret passed"; fi
+scan_verdict_is "fail: 1 secret(s) outside test code: deploy/env.txt:aws-access-token:1"
+grep -q '^### Failing this build (a secret outside test code)$' "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+echo '[]' > "$TMP/base-findings.json"
+if scan BUILD_SHA="${SHA[scansecretnext]}" BUILD_BASE="${SHA[scansecret]}" "${GATE[@]}" -- run 2>"$TMP/err"; then fail "a secret passed on a land"; fi
+scan_verdict_is "fail: 1 secret(s) outside test code"
+rm -f "$TMP/base-findings.json"
+pass
+
+NAME="security: a build's gate (looper#382), a secret in test code or a fixture is listed, never failing it; a nightly's still fails"
+scan BUILD_SHA="${SHA[scantestsecret]}" "${GATE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+[[ "$(jq -r '[.[] | select(.kind == "secret") | "\(.where) \(.test)"] | sort | join(";")' "$OUT/security/findings.json")" == \
+   "fixtures/env.txt:1 true;internal/auth/auth_test.go:1 true;testdata/keys.txt:1 true;tests/test_auth.py:1 true;web/login.test.ts:1 true" ]] ||
+  fail "$(jq -c '[.[] | select(.kind == "secret")]' "$OUT/security/findings.json")"
+sed -n '/^### In test code/,/^$/p' "$OUT/security/summary.md" | grep -q '^- CRITICAL gitleaks testdata/keys.txt:aws-access-token:1: testdata/keys.txt:1' ||
+  fail "$(cat "$OUT/security/summary.md")"
+if scan BUILD_SHA="${SHA[scantestsecret]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "a nightly passed a secret in test code"; fi
+scan_verdict_is "fail: "
+pass
+
+NAME="security: a build's gate (looper#382), an expired exception and a malformed baseline are warnings, not failures"
+scan BUILD_SHA="${SHA[scanexpired]}" "${GATE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+sed -n '/^### Warnings (none fails the run)$/,/^$/p' "$OUT/security/summary.md" | grep -q '^- exception GO-2021-0113 expired on 2020-01-31' ||
+  fail "$(cat "$OUT/security/summary.md")"
+scan BUILD_SHA="${SHA[scanbadbase]}" "${GATE[@]}" -- run 2>"$TMP/err" || fail "failed: $(cat "$OUT/security/verdict")"
+grep -q '^- security-baseline.json: not a list of {tool, id, file, count}' "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+for kind in nightly release; do
+  e=(BUILD_SCAN_KIND="$kind"); [[ "$kind" == release ]] && e+=(BUILD_TAG=v1.2.3)
+  if scan BUILD_SHA="${SHA[scanexpired]}" "${GATE[@]}" "${e[@]}" PATH="$TMP/bin:$TMP/scanbin-nightly:$SB:$PATH" -- run 2>"$TMP/err"; then fail "$kind passed"; fi
+  scan_verdict_is "fail: "
+done
+pass
+
+NAME="security: a build's gate (looper#382), full restores the policy blocking at the release; another value fails"
+if scan BUILD_SHA="${SHA[scanvuln]}" BUILD_SECURITY_GATE=full -- run 2>"$TMP/err"; then fail "full passed an advisory"; fi
+scan_verdict_is "fail: "
+if scan BUILD_SHA="${SHA[scanclean]}" BUILD_SECURITY_GATE=none -- run 2>"$TMP/err"; then fail "passed a gate it does not know"; fi
+scan_verdict_is "fail: BUILD_SECURITY_GATE 'none' is not secrets or full"
+build BUILD_SHA="${SHA[pass]}" BUILD_SECURITY_GATE=full -- plan 2>"$TMP/err" || fail "plan failed"
+sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml" | grep -qxF '    BUILD_SECURITY_GATE: "full"' || fail "$(sed -n '/^security-demo:$/,/^[^ ]/p' "$OUT/build-gates.yml")"
+pass
+
 # looper#217: a land's base no build published (the manager's HISTORY.md push,
 # the nightly's PROPOSALS.md) compares with its nearest first-parent ancestor
 # that one did, else the last nightly's: never with nothing.
@@ -3497,10 +3569,27 @@ if ((REAL_SCAN)); then
   echo "skip $NAME: the real scanners are here"
 else
   mkdir -p "$TMP/scanbin-less"; cp "$SB"/* "$TMP/scanbin-less/"; rm "$TMP/scanbin-less/gosec"
-  if CMD="$ROOT/looper-scan" build PATH="$TMP/bin:$TMP/scanbin-less:$PATH" "${SCAN_API[@]}" BUILD_SHA="${SHA[scanclean]}" -- run 2>"$TMP/err"; then
+  if CMD="$ROOT/looper-scan" build PATH="$TMP/bin:$TMP/scanbin-less:$PATH" "${SCAN_API[@]}" BUILD_SECURITY_GATE=full BUILD_SHA="${SHA[scanclean]}" -- run 2>"$TMP/err"; then
     fail "passed without gosec"
   fi
   scan_verdict_is "fail: gosec: not in this image"
+  pass
+fi
+
+NAME="security: a build's gate (looper#382): a scanner the image lacks is a warning, but gitleaks, whose finding can fail it"
+if ((REAL_SCAN)); then
+  echo "skip $NAME: the real scanners are here"
+else
+  CMD="$ROOT/looper-scan" build PATH="$TMP/bin:$TMP/scanbin-less:$PATH" "${SCAN_API[@]}" BUILD_SHA="${SHA[scanclean]}" -- run 2>"$TMP/err" ||
+    fail "failed without gosec: $(cat "$OUT/security/verdict")"
+  scan_verdict_is pass
+  sed -n '/^### Warnings (none fails the run)$/,/^$/p' "$OUT/security/summary.md" | grep -q '^- gosec: not in this image' || fail "$(cat "$OUT/security/summary.md")"
+  ! grep -q '^### Problems' "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+  mkdir -p "$TMP/scanbin-noleaks"; cp "$SB"/* "$TMP/scanbin-noleaks/"; rm "$TMP/scanbin-noleaks/gitleaks"
+  if CMD="$ROOT/looper-scan" build PATH="$TMP/bin:$TMP/scanbin-noleaks:$PATH" "${SCAN_API[@]}" BUILD_SHA="${SHA[scanclean]}" -- run 2>"$TMP/err"; then
+    fail "passed without gitleaks"
+  fi
+  scan_verdict_is "fail: gitleaks: not in this image"
   pass
 fi
 
@@ -3733,8 +3822,8 @@ jq -e '[.[] | select(.test)] | length == 11 and all(.severity == "CRITICAL" and 
   fail "$(cat "$OUT/security/findings.json")"
 jq -e 'all(.test | type == "boolean")' "$OUT/security/findings.json" >/dev/null || fail "a finding without test: $(cat "$OUT/security/findings.json")"
 s="$OUT/security/summary.md"
-grep -q ', 11 SAST in test code (listed, never failing), 0 in CI tooling (reported, never failing)[.]$' "$s" || fail "$(cat "$s")"
-grep -qxF '### In test code (SAST: listed, never failing the policy; looper#179)' "$s" || fail "$(cat "$s")"
+grep -q ', 11 SAST in test code (listed, never failing), 0 secret(s) in test code (listed, never failing a build), 0 in CI tooling (reported, never failing)[.]$' "$s" || fail "$(cat "$s")"
+grep -qxF '### In test code (listed: SAST never failing the policy, looper#179; a secret never failing a build, looper#382)' "$s" || fail "$(cat "$s")"
 grep -qxF -e '- CRITICAL codeql rust/hard-coded-cryptographic-value: webapp-login/test/page.test.ts:31: a hard-coded value' "$s" || fail "$(cat "$s")"
 [[ "$(jq -r '[.runs[] | select(.tool.driver.name == "codeql") | .results[] | select(.properties.test) | .level] | unique | join(" ")' "$OUT/security/findings.sarif")" == note ]] ||
   fail "SARIF: $(cat "$OUT/security/findings.sarif")"

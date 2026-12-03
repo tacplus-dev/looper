@@ -256,6 +256,8 @@ variables:
   # its own code, and on any secret; a nightly and a release keep the full
   # policy. The plan hands it to the security job. The external release turns
   # it off by one commit: this line removed (looper-scan's default is off).
+  # Since looper#382 a build's gate (BUILD_SECURITY_GATE, unset: secrets)
+  # fails only on a secret: this narrows a build's full gate alone.
   BUILD_SECURITY_PRE_RELEASE: "1"
   # A release's publish (looper#73): the build image it runs in, with rootless
   # BuildKit (tacplus-image-build, tacplus-dev/tacplus#315), by digest: the

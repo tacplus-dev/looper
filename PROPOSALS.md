@@ -4,6 +4,17 @@ Written by loopers. Each proposal: what, why, links. Jody promotes accepted ones
 the looper then marks it `promoted` or `declined` here with the date.
 
 ## Open
+- **After a build's secrets gate: retire the pre-release mode, and see what a scanner cannot** (2026-12-03, #382;
+  tacplus-dev/roadmap decisions/security-at-the-release-2026-12-02.md): #382's item 1 makes a build fail only on a
+  secret outside test code (`BUILD_SECURITY_GATE`, default `secrets`). Next: (1) `BUILD_SECURITY_PRE_RELEASE` (#342)
+  now narrows only a build's `full` gate, which nothing sets: once Jody confirms (#382's question 4), its CI line, its
+  `outside` and `changed` logic and their tests go, keeping `owner`; (2) the decision's rule 1 also stops a change
+  that weakens security code (auth, authorization or TLS checks or their tests commented out, skipped or stubbed),
+  which no scanner sees: the merger's review or the loopers' prompt, or a check of its own (#382's question 3);
+  (3) the looper image's own scan (`looper-scan image`, the Dockerfile's last step) keeps the full policy: it runs
+  where the image is built, on main and at a release, never in a change's gates, so a known advisory in a Go binary
+  fails main's image build; it could report there and fail only a release's publish. Why: rule 1 names two things
+  that stop a change; the gate sees one.
 - **A `Depends-on:` the looper reads, not only writes** (2026-12-01, #342; tacplus-dev/roadmap
   decisions/release-cycle-2026-12-01.md): #342 makes another component's open problem a `Depends-on:` note that holds
   nothing, and takes a `Blocked-by:` of a backport, a release or tag, a relock, a floor move or another repository's
