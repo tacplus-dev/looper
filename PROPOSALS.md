@@ -1667,3 +1667,9 @@ the looper then marks it `promoted` or `declined` here with the date.
   (`BUILD_RELEASE_STALE`). The red record could also carry the looper image that wrote it, and the fan-out skip a line
   whose red record names its head and this pipeline's image (`nothing new: red at <commit> with this image`), a
   build-now trigger retrying it by hand; a red with no verdict (a lost runner) would still be built again.
+- **tests/looper-vm.test.sh's timing races under load** (2026-12-03, #373): on a looper VM at load ~60 of 8 CPUs,
+  `build-slots` failed because its killed-build case reran a build whose release was already there (#373 fixes it).
+  `list-limited-unread` failed once in three runs too: `the limit said` saw "rate limit" in vm.out, and then the
+  exact line was not there. Next: assert the full line inside `until_true` rather than with `has` after a looser wait,
+  and look through the other fixtures for the same pattern. Why: a gate that goes red at random on a busy machine sent
+  #380 back once, and it costs every land a rebuild.
