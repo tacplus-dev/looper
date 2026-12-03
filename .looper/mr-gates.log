@@ -1,0 +1,12 @@
+the local build of looper 4a58046, the gates vm+docs on base 1358490, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/looper/runs/20261203T010223Z-issue-373/builds/20261203T021034Z-191141023.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: looper#18 fbb7536, operator#73 8c9cddd
+[2026-12-03T02:20:35Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T02:30:35Z] waiting for the local build's verdict: running since 20m
+[2026-12-03T02:40:35Z] waiting for the local build's verdict: running since 30m
+[2026-12-03T02:50:35Z] waiting for the local build's verdict: running since 40m
+[2026-12-03T03:00:35Z] waiting for the local build's verdict: running since 50m
+[2026-12-03T03:10:35Z] waiting for the local build's verdict: running since 1h
+[2026-12-03T03:20:35Z] waiting for the local build's verdict: running since 1h10m
+[2026-12-03T03:30:35Z] waiting for the local build's verdict: running since 1h20m
+[2026-12-03T03:40:35Z] waiting for the local build's verdict: running since 1h30m
+[2026-12-03T03:50:35Z] waiting for the local build's verdict: running since 1h40m
