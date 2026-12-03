@@ -1,0 +1,49 @@
+the local build of looper 9fcb32d, the gates full on base 04d57f9, in the build image it pins, on this looper VM: its full log is /var/lib/looper-cache/work/looper/runs/20261203T034418Z-issue-361/builds/20261203T035528Z-10317259.log
+it is waiting for a build slot: all 2 of this looper VM's (LOOPER_VM_BUILDS) are taken: fleet-seatrials#99 d5195b8, fleet-seatrials#131 1f3e11f
+[2026-12-03T04:05:29Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T04:15:29Z] waiting for the local build's verdict: running since 20m
+it took build slot 2 of 2 after 1238s waiting
+[2026-12-03T04:26:08Z] waiting for the local build's verdict: running since 10m
+[2026-12-03T04:36:08Z] waiting for the local build's verdict: running since 20m
+verdict: failure: fail: the gates full (gates.yaml) exited 1: ok build-job-refused; mkdir: cannot create directory ‘/tmp/tmp.R5FMQMrFzR/build-job-no-trigger’: No space left on device
+its log's end (/var/lib/looper-cache/work/looper/runs/20261203T034418Z-issue-361/builds/20261203T035528Z-10317259.log has it all):
+ok model-high
+ok model-high-low-priority
+ok model-high-non-member
+ok model-high-bot
+ok model-override
+ok model-variables
+ok model-refused
+ok limit-hold
+ok limit-hold-override
+ok limit-fallback
+ok limit-hold-both
+ok limit-hold-unreadable
+ok limit-not-a-limit
+ok limit-reset-time
+ok split-roadmap-at-jodys-request
+ok manager-roadmap-at-jodys-request
+ok split-roadmap-refused
+ok manager-roadmap-refused
+ok split-roadmap-refused-at-merge
+ok build-job-report
+ok build-job-report-undeclared
+ok build-job-scan
+ok scan-gatemiss
+ok scan-unpinned-gates
+ok scan-relock
+ok scan-maintenance
+ok scan-pin-from
+ok build-job-once
+ok build-job-red
+ok build-job-infra-once
+ok build-job-infra-pull
+ok build-job-infra-no-verdict
+ok build-job-infra-red
+ok build-job-infra-no-token
+ok build-job-sets
+ok build-job-no-map
+ok build-job-refused
+mkdir: cannot create directory ‘/tmp/tmp.R5FMQMrFzR/build-job-no-trigger’: No space left on device
+[2026-12-03T04:40:36Z] verdict: FAIL: the gates full (gates.yaml) exited 1: ok build-job-refused; mkdir: cannot create directory ‘/tmp/tmp.R5FMQMrFzR/build-job-no-trigger’: No space left on device
+verdict: failure: fail: the gates full (gates.yaml) exited 1: ok build-job-refused; mkdir: cannot create directory ‘/tmp/tmp.R5FMQMrFzR/build-job-no-trigger’: No space left on device
