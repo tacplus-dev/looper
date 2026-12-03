@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#348).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-03 by looper (#18).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -111,7 +111,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   request) through `--issue-text` and `--pr-text`, in the same blocks with the run's nonce (#219); the nightly scan; the `tacplus` wrapper with GitHub credentials for its container
   (#11), which runs the released tacplus (the repository's `tacplus.lock` pin, else its floor's newest patch,
   checksum-verified) in the `build:<MAJOR.MINOR>` image of its line, so Go repositories generate (no longer the
-  retired, Go-less `tacplus/tacplus` image), and `looper-smoke` generates Go through it on every image build (#27); the reusable planning-files CI check (`.github/workflows/planning-files.yml`, #13); the GitLab CI files of `ci/` linted as GitLab reads them, a gate (`looper-ci-lint`: YAML, GitLab's JSON schema, extends/stages/needs, and GitLab's lint API with a token, #94); the issue flow (#14):
+  retired, Go-less `tacplus/tacplus` image), and `looper-smoke` generates Go through it on every image build (#27); the planning-files CI check (`planning-files-check`, #13), run in every build's security job since #18 and refusing any GitHub Actions workflow `workflow-exemptions` does not name (each line the decision that keeps it; each repository's half of #18 deletes its callers and replaced workflows, the reusable `.github/workflows/planning-files.yml` kept until none calls it); the GitLab CI files of `ci/` linted as GitLab reads them, a gate (`looper-ci-lint`: YAML, GitLab's JSON schema, extends/stages/needs, and GitLab's lint API with a token, #94); the issue flow (#14):
   every label the looper uses created where its repository lacks it, by a report, the manager and the scan before they
   set one, a label edit that fails retried once they are (#80; `looper:landing` was in no repository, so no land's hold
   was set and the manager's clearing of it failed);
