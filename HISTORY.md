@@ -243,3 +243,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-01 looper issue looper-vm: fetch Go modules and Maven artifacts through LOOPER_GOPROXY and LOOPER_MAVEN_MIRROR with package-reader's token (cloud#134) (#340)
 - 2026-12-02 looper issue Relock tacplus main pins automatically: one mechanical commit per repository, no issue; a red relock reported against tacplus with its commit range (#344)
 - 2026-12-02 looper issue The org's rolling check runs hours behind: green merge requests are held 2 to 4 hours on 'oldest unchecked merge', while its machine is a third busy (#348)
+- 2026-12-04 agent issue Pin Codex CLI in the image and provision its optional secret to the project models; review follows later (#385)
