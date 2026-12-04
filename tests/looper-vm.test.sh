@@ -1006,7 +1006,7 @@ cat > "$TMP/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 role="${LOOPER_PROJECT_ROLE:-none}"; n=$(( $(ls "$FIX"/prompt-"$role"-* 2>/dev/null | wc -l) + 1 ))
 cat > "$FIX/prompt-$role-$n"
-echo "claude $role $n cwd=$PWD gh=${GH_CONFIG_DIR:-none} spool=${LOOPER_PROJECT_SPOOL:-none} hooks=${GIT_CONFIG_VALUE_0:-none}" >> "$FIX/calls"
+echo "claude $role $n cwd=$PWD gh=${GH_CONFIG_DIR:-none} spool=${LOOPER_PROJECT_SPOOL:-none} hooks=${GIT_CONFIG_VALUE_0:-none} codex=${CODEX_HOME:-none}" >> "$FIX/calls"
 trap 'echo "TERM $role $n" >> "$FIX/calls"; exit 143' TERM
 [[ ! -f "$FIX/claude-$role.sh" ]] || source "$FIX/claude-$role.sh"
 [[ ! -e "$FIX/session-ends" ]] || exit 0
@@ -1019,7 +1019,16 @@ while (( $# )); do case "$1" in --repo) r="$2" ;; --log) l="$2" ;; esac; shift 2
 if [[ -e "$FIX/red-$r" ]]; then echo "verdict: failure: stub red" > "$l"; exit 1; fi
 echo "verdict: success: stub" > "$l"
 EOF
-chmod +x "$TMP/bin/claude" "$TMP/bin/build"
+cat > "$TMP/bin/gcloud" <<'EOF'
+#!/usr/bin/env bash
+[[ -f "$FIX/codex-secret" ]] || exit 1
+case "$1 $2 $3 $4" in
+  'secrets versions describe latest') printf '{"name":"projects/p/secrets/codex-auth/versions/1","createTime":"2020-01-01T00:00:00Z"}\n' ;;
+  'secrets versions access 1') base64 < "$FIX/codex-secret" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/bin/claude" "$TMP/bin/build" "$TMP/bin/gcloud"
 forge() { # repo...
   local r; for r in "$@"; do
     git init -q --bare -b main "$FIX/forge/$r.git"; git clone -q "$FIX/forge/$r.git" "$FIX/seed-$r" 2>/dev/null
@@ -1030,8 +1039,40 @@ main_of() { git --git-dir "$FIX/forge/$1.git" rev-parse main; } # repo
 project_vm() { vm PATH="$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REMOTE="file://$FIX/forge/%s.git" LOOPER_PROJECT_BUILD="$TMP/bin/build" "$@"; }
 ARGS=(project --org tacplus-dev)
 
+fixture codex-present
+forge looper
+printf '{"credential":"made-up-value"}\n' > "$FIX/codex-secret"
+project_vm LOOPER_VM_STOP_GRACE=5
+until_true "Codex parent started" grep -q '^claude parent 1 ' "$FIX/calls"
+for role in parent child; do
+  home="$FIX/cache/codex/$role"
+  cmp "$FIX/codex-secret" "$home/auth.json" || fail "Codex credential differs"
+  [[ "$(stat -c %a "$home")" == 700 && "$(stat -c %a "$home/auth.json")" == 600 ]] || fail "Codex modes"
+done
+has "$(cat "$FIX/calls")" "codex=$FIX/cache/codex/parent"
+! grep -Rq 'made-up-value' "$FIX/vm.out" "$FIX/calls" "$FIX/cache/project/sessions" "$FIX/cache/project/children" || fail "credential logged"
+kill -TERM "$VM"; wait "$VM"; VM=""
+printf '{"credential":"refreshed"}\n' > "$FIX/cache/codex/parent/auth.json"
+touch "$FIX/cache/codex/parent/auth.json"
+: > "$FIX/calls"; rm -f "$FIX/claude-parent.sh"
+project_vm LOOPER_VM_STOP_GRACE=5
+until_true "Codex parent restarted" grep -q '^claude parent 2 ' "$FIX/calls"
+grep -q refreshed "$FIX/cache/codex/parent/auth.json" || fail "newer credential overwritten"
+kill -TERM "$VM"; wait "$VM"; VM=""
+pass
+
+fixture codex-absent
+forge looper
+project_vm LOOPER_VM_STOP_GRACE=5
+until_true "parent without Codex started" grep -q '^claude parent 1 ' "$FIX/calls"
+[[ "$(grep -c 'Codex has no credential' "$FIX/vm.out")" == 1 ]] || fail "missing credential log"
+has "$(cat "$FIX/calls")" 'codex=none'
+kill -TERM "$VM"; wait "$VM"; VM=""
+pass
+
 fixture project
 forge alpha beta looper
+printf '{"credential":"made-up-value"}\n' > "$FIX/codex-secret"
 # The parent: two repositories changed and landed together; again with beta
 # red; a commit off main's head; then a child, which tries to push and to land.
 cat > "$FIX/claude-parent.sh" <<'EOF'
@@ -1079,7 +1120,7 @@ has "$(cat "$FIX/land2")" "nothing pushed"; has "$(cat "$FIX/calls")" "--gates v
 has "$(cat "$FIX/land3")" "rc 1"; has "$(cat "$FIX/land3")" "is not on main's head"
 # The child: in its own workspace, the report app's gh, no spool; its push and its land refused, main unmoved.
 has "$(cat "$FIX/child-started")" "child c1 started: its workspace $FIX/cache/project/children/c1"
-has "$(cat "$FIX/calls")" "claude child 1 cwd=$FIX/cache/project/children/c1 gh=$FIX/cache/project/gh spool=none hooks=$FIX/cache/project/hooks"
+has "$(cat "$FIX/calls")" "claude child 1 cwd=$FIX/cache/project/children/c1 gh=$FIX/cache/project/gh spool=none hooks=$FIX/cache/project/hooks codex=$FIX/cache/codex/child"
 has "$(cat "$FIX/child-push")" "only the project looper's parent commits"; grep -qx 'rc 0' "$FIX/child-push" && fail "the child pushed"
 has "$(cat "$FIX/child-land")" "a child does not land"; grep -qx 'rc 0' "$FIX/child-land" && fail "the child landed"
 git --git-dir "$FIX/forge/alpha.git" log --format=%s main | grep -q "child's" && fail "the child's commit reached main"

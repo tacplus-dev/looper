@@ -271,7 +271,7 @@ cache_ready() {
     if [[ -n "$(ls -A "$CACHE" 2>/dev/null)" ]]; then
       local f; for f in "$CACHE"/* "$CACHE"/.[!.]*; do
         # A new disk's lost+found is the filesystem's; hub, the hub's home and Jody's sign-in (looper#376).
-        [[ -e "$f" && "$f" != *.discarded-* && "$f" != "$CACHE/lost+found" && "$f" != "$CACHE/hub" ]] || continue
+        [[ -e "$f" && "$f" != *.discarded-* && "$f" != "$CACHE/lost+found" && "$f" != "$CACHE/hub" && "$f" != "$CACHE/codex" ]] || continue
         discard "$f" "no stamp (\"$STAMP\"): another layout, or half-written"
       done
     fi
@@ -510,6 +510,40 @@ vm_credentials() {
   t="$(timeout 60 gcloud secrets versions access latest --secret="$secret" --project="$project" 2>"$STATE/secret-err")" && [[ -n "$t" ]] ||
     die "no model token: Secret Manager $project/$secret refused this VM's account: $(tr '\n' ' ' < "$STATE/secret-err" | cut -c1-300)"
   export CLAUDE_CODE_OAUTH_TOKEN="$t"; rm -f "$STATE/secret-err"
+}
+
+# Each model user needs its own private, writable home. Compare each disk file
+# with the creation time of the exact version fetched, so refreshed tokens survive.
+project_codex() {
+  local secret="${LOOPER_VM_CODEX_SECRET:-codex-auth}" project="${LOOPER_VM_SECRET_PROJECT:-tacplus-ci}"
+  local meta version created d role home user
+  unset CODEX_HOME CODEX_AVAILABLE
+  d="$(mktemp -d "$CACHE/.codex.XXXXXX")" || { log "Codex has no credential"; return; }
+  chmod 0700 "$d"
+  if ! meta="$(timeout 60 gcloud secrets versions describe latest --secret="$secret" --project="$project" --format=json 2>/dev/null)" ||
+     ! version="$(jq -er '.name | split("/") | last | select(test("^[0-9]+$"))' <<<"$meta" 2>/dev/null)" ||
+     ! created="$(jq -er '.createTime' <<<"$meta" 2>/dev/null)" ||
+     ! touch -d "$created" "$d/version" 2>/dev/null ||
+     ! (set -o pipefail; timeout 60 gcloud secrets versions access "$version" --secret="$secret" --project="$project" 2>/dev/null | base64 -d > "$d/auth.json") ||
+     ! jq -e 'type == "object"' "$d/auth.json" >/dev/null 2>&1; then
+    rm -rf "$d"; log "Codex has no credential"; return
+  fi
+  mkdir -p "$CACHE/codex"; chmod 0755 "$CACHE/codex"
+  for role in parent child; do
+    home="$CACHE/codex/$role"; mkdir -p "$home"; chmod 0700 "$home"
+    if [[ ! -f "$home/auth.json" || "$d/version" -nt "$home/auth.json" ]]; then
+      install -m 0600 "$d/auth.json" "$home/.auth.json.new"
+      touch -r "$d/version" "$home/.auth.json.new"
+      mv -f "$home/.auth.json.new" "$home/auth.json"
+    fi
+    chmod 0600 "$home/auth.json"
+    if [[ ${#AS_PARENT[@]} -ne 0 ]]; then
+      user=looper-project; [[ "$role" != child ]] || user=looper-project-child
+      chown -R "$user:$user" "$home"
+    fi
+  done
+  rm -rf "$d"
+  CODEX_AVAILABLE=1
 }
 
 # The parent's own GitHub identity, for its lister (looper#238): repo-looper
@@ -875,7 +909,7 @@ project_session() {
   local t; t="$(date -u +%Y%m%dT%H%M%SZ)"
   project_prompt > "$P/sessions/$t.prompt"; chmod 0644 "$P/sessions/$t.prompt"
   project_claude "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" \
-    HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}" &
+    CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/parent}" HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}" &
   P_SESSION=$! P_SESSION_AT=$(date +%s)
   log "the parent's session started (pid $P_SESSION, $MODEL, at most ${PROJECT_SESSION}s, log $P/sessions/$t.log)"
 }
@@ -928,7 +962,7 @@ project_child_run() { # id name prompt
   [[ ${#AS_CHILD[@]} -eq 0 ]] || chown looper-project-child:looper-project-child "$w"
   project_answer "$1" 0 "child $2 started: its workspace $w, its log $P/children/$2.log; $P/children/$2.end once it ends"
   project_claude "$CHILD_MODEL" "$CHILD_SECONDS" "$P/children/$2.log" "$w" "$3" \
-    HOME="$P/homes/child" TMPDIR="$P/homes/child/tmp" LOOPER_PROJECT_ROLE=child "${AS_CHILD[@]}" || rc=$?
+    CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/child}" HOME="$P/homes/child" TMPDIR="$P/homes/child/tmp" LOOPER_PROJECT_ROLE=child "${AS_CHILD[@]}" || rc=$?
   echo "exit $rc at $(date -u +%FT%TZ)" > "$P/children/$2.end"
 }
 
@@ -1006,6 +1040,7 @@ project_parent() {
   # Who pushes to main (Jody, 2026-12-02): tacplus-merger, already every main's bypass actor.
   export LOOPER_ORG="$ORG" LOOPER_MERGER_KEY="${LOOPER_MERGER_KEY:-tacplus-merger}" LOOPER_MERGER_APP_ID="${LOOPER_MERGER_APP_ID:-5971187}"
   project_ready
+  project_codex
   project_state restore start
   P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
   log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
@@ -1123,7 +1158,7 @@ hub_machine() {
   export HOME="$HUB/home" CLAUDE_CONFIG_DIR="$HUB/home/.claude"
   # The model's token (the reports') would sign it in as the looper, which
   # Remote Control refuses: the hub's sign-in is Jody's.
-  unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
+  unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY CODEX_HOME
   hub_trust
   log "the hub of $ORG: Remote Control in $HUB/work, its home and sign-in in $HOME, started again ${RESTART}s after it exits"
   while :; do
