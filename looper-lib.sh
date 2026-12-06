@@ -29,9 +29,6 @@ LABEL_APPROVED="approved"
 LABEL_IN_PROGRESS="looper:in-progress"
 LABEL_STUCK="looper:stuck"           # a run ended without finishing, for no known reason; a person looks
 LABEL_DECISION="needs-decision"      # the looper needs a decision it may not make
-# A report's commits queued with its repository's manager (looper#70): not
-# ready, so no other report takes the issue, until the manager's verdict.
-LABEL_LANDING="looper:landing"
 # A report on a looper VM opened its merge request (looper#250): not ready, so
 # no other report takes the issue, while that pull request is open; once it is
 # merged or closed (the merger's send-back, looper#251) the label goes
@@ -89,7 +86,6 @@ ISSUE_ORDER="[(if any(.labels[]; .name == \"$LABEL_PRIORITY_HIGH\") then 0
 LOOPER_LABELS=(
   "$LABEL_APPROVED|0e8a16|Someone with write access approved it: the looper works it"
   "$LABEL_IN_PROGRESS|fbca04|A looper holds it"
-  "$LABEL_LANDING|fbca04|Its commits are queued with the manager, which merges them and gives its verdict here"
   "$LABEL_MR|fbca04|Its report opened a merge request with its evidence; worked again once that is merged or closed"
   "$LABEL_WORKFLOWS|5319e7|Its report's token may push a change under .github/workflows/ (set by someone with write access)"
   "$LABEL_MODEL_HIGH|5319e7|Its report runs on the high model, LOOPER_MODEL_HIGH (set by someone with write access)"
@@ -748,7 +744,7 @@ listed_issue() { # repo n body|labels
 # ISSUE_ORDER (by priority, then oldest first), as "number" lines.
 approved_issues() { # repo
   local q="
-      [.[] | select(all(.labels[].name; . != \"$LABEL_IN_PROGRESS\" and . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_LANDING\" and . != \"$LABEL_MR\"))]
+      [.[] | select(all(.labels[].name; . != \"$LABEL_IN_PROGRESS\" and . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_MR\"))]
       | sort_by($ISSUE_ORDER) | .[].number"
   if [[ -n "${LOOPER_LIST_ISSUES:-}" ]]; then listed "$1" "$q"; return; fi
   forge_issue_list "$1" open 200 number,labels,createdAt "$q" "$LABEL_APPROVED"
@@ -843,8 +839,8 @@ ready_body() { # repo body issue
 ready_itself() { # repo issue
   local i
   i="$(forge_issue_view "$1" "$2" state,labels,body '.')" || return 1
-  jq -e --arg a "$LABEL_APPROVED" --arg p "$LABEL_IN_PROGRESS" --arg s "$LABEL_STUCK" --arg d "$LABEL_DECISION" --arg l "$LABEL_LANDING" --arg m "$LABEL_MR" \
-    '(.state | ascii_upcase) == "OPEN" and any(.labels[]; .name == $a) and all(.labels[].name; IN($p, $s, $d, $l, $m) | not)' <<<"$i" >/dev/null || return 1
+  jq -e --arg a "$LABEL_APPROVED" --arg p "$LABEL_IN_PROGRESS" --arg s "$LABEL_STUCK" --arg d "$LABEL_DECISION" --arg m "$LABEL_MR" \
+    '(.state | ascii_upcase) == "OPEN" and any(.labels[]; .name == $a) and all(.labels[].name; IN($p, $s, $d, $m) | not)' <<<"$i" >/dev/null || return 1
   ready_body "$1" "$(jq -r '.body // ""' <<<"$i")" "$2"
 }
 
@@ -1106,7 +1102,7 @@ ready_all_by_repo() { # [unmerged-file]
   [[ "${LOOPER_PRIVATE_REPORTS:-}" != 1 ]] || vis=""
   all="$(forge_search_issues "$LABEL_APPROVED" 1000 repository,number,labels,createdAt,body "" "$vis")" || return 1
   # Not held, in ISSUE_ORDER: "<repo> <number> <body, base64>".
-  issues="$(jq -r "[.[] | select(all(.labels[].name; . != \"$LABEL_IN_PROGRESS\" and . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_LANDING\" and . != \"$LABEL_MR\"))]
+  issues="$(jq -r "[.[] | select(all(.labels[].name; . != \"$LABEL_IN_PROGRESS\" and . != \"$LABEL_STUCK\" and . != \"$LABEL_DECISION\" and . != \"$LABEL_MR\"))]
                    | sort_by($ISSUE_ORDER) | .[] | \"\\(.repository.name) \\(.number) \\(.body // \"\" | @base64)\"" <<<"$all")" || return 1
   # Each issue's blockers: "<repo> <number> <blocker repo> <blocker number>".
   refs="$(while read -r r n b64; do
@@ -1143,7 +1139,7 @@ ready_all_by_repo() { # [unmerged-file]
 # (LOOPER_HOLD_REPO, default looper), labelled looper:hold and pinned: its
 # body's marker `<!-- looper-hold until=<epoch> -->`, and one comment per hold
 # time, not one per issue. The kicker and the plan read the marker and start
-# no report and no manager until then; after it, work resumes with no person
+# no report until then; after it, work resumes with no person
 # involved. A refusal naming no reset the looper can read holds
 # LOOPER_HOLD_DEFAULT seconds (3600).
 LOOPER_HOLD_REPO="${LOOPER_HOLD_REPO:-looper}"
@@ -1223,12 +1219,12 @@ $HOLD_MARK$until -->" >/dev/null || return 1
     HOLD_PAGE="$(forge_web "$LOOPER_HOLD_REPO" issue "$n")"
     forge_pin_issue "$LOOPER_HOLD_REPO" "$n" || log "could not pin $LOOPER_ORG/$LOOPER_HOLD_REPO#$n, the hold issue"
   fi
-  forge_issue_comment "$LOOPER_HOLD_REPO" "$n" "$why The looper holds until $iso: the kicker starts no report and no manager before then, and the issues whose runs this limit ended keep their labels (no \`$LABEL_STUCK\`, no comment). Work resumes by itself after that time." >/dev/null || return 1
+  forge_issue_comment "$LOOPER_HOLD_REPO" "$n" "$why The looper holds until $iso: the kicker starts no report before then, and the issues whose runs this limit ended keep their labels (no \`$LABEL_STUCK\`, no comment). Work resumes by itself after that time." >/dev/null || return 1
   log "the hold until $iso recorded on $LOOPER_ORG/$LOOPER_HOLD_REPO#$n"
 }
 hold_body() { # until
   cat <<B
-The looper's hold (tacplus-dev/looper#157). A run whose model answers with the account's usage limit (\`You've hit your weekly limit · resets 3am (UTC)\`), on every model it may fall back to, ends as a hold: its issue keeps its labels and gets no comment, the reset time the refusal names is recorded here (the marker below, and a comment per hold), and the kicker starts no report and no manager until then. After the reset, work resumes with no person involved.
+The looper's hold (tacplus-dev/looper#157). A run whose model answers with the account's usage limit (\`You've hit your weekly limit · resets 3am (UTC)\`), on every model it may fall back to, ends as a hold: its issue keeps its labels and gets no comment, the reset time the refusal names is recorded here (the marker below, and a comment per hold), and the kicker starts no report until then. After the reset, work resumes with no person involved.
 
 Nothing to do here: this issue stays open as the hold's place. Closing it only makes the next hold open another.
 
@@ -1248,9 +1244,6 @@ LOOPER_JOB_SCOPES="scope[]=created&scope[]=pending&scope[]=waiting_for_resource&
 busy() { # repo jobs [issue]
   grep -E "^looper-${1//./\\.}-${3:-[0-9]+}\$" <<<"$2"
 }
-
-# The manager's job of a repository (looper#70), which alone merges to its main.
-manager_job() { echo "looper-$1-manager"; } # repo
 
 # GitHub credentials for a container that clones from GitHub (the tacplus
 # compiler resolving `depends` through the private tacplus-dev/registry,

@@ -1396,13 +1396,28 @@ the looper then marks it `promoted` or `declined` here with the date.
   and missing planning files on main directly, as its PROPOSALS.md already was, instead of the proposed nightly merge
   request (no build to buy for a docs commit), and frees every `looper:landing`, telling an issue whose land was
   queued; the relock is a merge request; the merger holds a ROADMAP.md change `repo-looper --roadmap-allowed` refuses;
-  a proposal run's `--land` on a VM opens a merge request (the gap found landing this entry). `LOOPER_MANAGERS=1` keeps
-  the old flow whole, the hub's rollback and the tests', until step 2. **Left, step 2:** delete the train, the managers'
-  modes, `LOOPER_MANAGERS` and their tests (well over 1,500 lines of `repo-looper` and most of
-  `tests/repo-looper.test.sh`'s manager scenarios); the build project's land jobs, `build-light` and `build-report`;
-  where `looper/gates`, release and nightly builds run (the design's option a, the rolling check's machines,
-  recommended); the hub drops the `looper-manager` GitLab environment and its variables after a day with no manager
-  job; then the comment on cloud#114 and cluster#74 that they block on.
+  a proposal run's `--land` on a VM opens a merge request (the gap found landing this entry). `LOOPER_MANAGERS=1` kept
+  the old flow whole, the hub's rollback and the tests', until step 2. **Step 2 built** (2026-12-06, after five days
+  with no manager verdict since 2026-11-28): the train, `--manage`/`--verdict`/`--merge`, `--land --wait`,
+  `LOOPER_MANAGERS`, `land_request`, the pre-land gate, `build_gates` and its rebuilds, the job-image watch, the label
+  `looper:landing`, the plan's manager jobs and `.manager` (#236's runner tags), gatemiss's filing and the recap's
+  manager section are deleted with their tests (about 2,300 of `repo-looper`'s 7,650 lines). Where it differs from the
+  design: the build project's jobs are not split (there are no land jobs of their own: a build is one pipeline with
+  inputs, and its `report: true` slots stay, every looper build now a report's); and where `looper/gates`, release
+  and nightly builds run is tacplus-dev/cloud#130's, Jody's issue (runners on VMs in tacplus-ci with the same tag
+  sets, so no job definition here changes), not the design's option a, which would have filed a second cloud issue
+  for the same runners. **Left:** the hub drops the `looper-manager` GitLab environment, its variables and
+  `looper-token`'s `signers` entry for it (cloud's key binding); the comment on cloud#114 and cluster#74 once the
+  hub's census shows a day with no job on the `manager` runner (the `build`, `build-light` and `build-report`
+  runners and the spot pool wait on cloud#130).
+- **After #273: what the retirement leaves** (2026-12-06, #273). (1) `looper-gatemiss` files nothing: a merge's gate
+  set could be read from the `looper/gates` status the kicker sets ("pass: gates SET on base ..."), trusting its
+  creator, which needs the trusted login named (#253's open part). (2) README's "Only the manager writes main" names
+  the `tacplus-manager` app, the scan's identity now; renaming the app's role (and the section's anchor, linked from
+  many places) is a docs change of its own. (3) `ci/build.gitlab-ci.yml`'s report slots (`BUILD_REPORT_SLOTS`,
+  `BUILD_POOL_NODES`, `BUILD_REPORT_TAGS`) were sized against land builds that no longer exist: once cloud#130's
+  runners are live, measure and drop or resize them. (4) `tests/recap/` keeps fixtures of manager job logs nothing
+  reads now.
 - **Retire looper-docker, its broker and the host socket's path** (2026-11-03, #71): done in #73 (2026-11-26): `looper-docker`, `looper-docker-broker`, their
   test and the `looper-docker` user are gone; no model has a container runtime; an unpinned repository's report
   holds its issue stuck and its land is sent back, each saying to pin it first. The socket-gid guard (#68, #69)

@@ -33,13 +33,7 @@
 #       queued while the scan ran in the same resource group, as the plan's log
 #       names it: none since looper#70; else that queue is a VM's, looper#92),
 #       each with what would have let it run in
-#       parallel. Per manager (looper#70, looper-<repo>-manager; looper#72):
-#       its report-to-merge time (a land queued to merged), the hours lands
-#       waited for it, the conflicts it resolved by regenerating against those
-#       it sent back, red gates, lands left for the next manager, redone work
-#       (a land again after a send-back or red), and from GitHub each merge's
-#       build status (a red main after it) and the reverts on main. The
-#       builds of LOOPER_RECAP_BUILD_PROJECT (looper#134): its gate builds
+#       parallel. The builds of LOOPER_RECAP_BUILD_PROJECT (looper#134): its gate builds
 #       (each pipeline's name; no nightly, verify run or release) against the
 #       distinct commits they built, and the commits built again; classify
 #       puts the ratio beside the earlier nights'; and by the UTC hour each
@@ -51,7 +45,7 @@
 #       concurrency (looper#107: no per-repository cap), from the kicker's
 #       capacity lines, in all and per repository: how many reports were active
 #       and running at once (peak and mean), the hours ready issues waited with
-#       no report job, and the merge backlog. The capacity: the
+#       no report job. The capacity: the
 #       queue p90 of every job; the issues whose report waited for room
 #       (looper#84), in all, per repository and each: for a VM, or on the
 #       in-cluster runners for the runner to take its pod and for a node with
@@ -73,7 +67,7 @@
 #       ready, the prepare times (boot to ready: every job has a fresh VM,
 #       looper#42; a pod's wait to be scheduled and its containers to start),
 #       the pods that waited Pending and those no node had room for, and the disk use the
-#       jobs logged at their end. Per kind of control pod (report, manager,
+#       jobs logged at their end. Per kind of control pod (report,
 #       scan, control: the plan and the kicker; looper#165): its requests
 #       against the use its pods logged at their end, the CPU's mean and the
 #       memory's peak. GitHub Actions runs of the workflows named like
@@ -110,8 +104,7 @@
 #       the night's items against the 6 nights before it (DIR/<YYYY-MM-DD>.json,
 #       the roadmap's suggestions/recap/): recurring (seen on 2 or more of the 7
 #       nights, or over a threshold tonight: advice, ranked by the hours of
-#       waiting each would remove; a cap's only once over its threshold its
-#       `running` nights running, 2), transient (seen once, under
+#       waiting each would remove), transient (seen once, under
 #       every threshold, and recovered on retry: one line, no advice), or once
 #       (seen once, under every threshold, not recovered: one line, no advice;
 #       recurring if it comes back). JSON on stdout.
@@ -138,9 +131,7 @@
 # night), LOOPER_RECAP_QUEUE_P90 (900 s), LOOPER_RECAP_PREPARE_P90 (300 s),
 # LOOPER_RECAP_HOLD_HOURS (1: an issue held back that long), LOOPER_RECAP_LAND_MINUTES
 # (60), LOOPER_RECAP_SCAN_MINUTES (60), LOOPER_RECAP_DISK_PCT (85),
-# LOOPER_RECAP_MERGE_MINUTES (120: a manager's report to merge p90),
 # LOOPER_RECAP_WAIT_HOURS (1: ready issues waiting with no report job),
-# LOOPER_RECAP_BACKLOG (3: lands queued, p90 of the passes: the manager behind),
 # LOOPER_RECAP_VM_WAIT (300 s: a report's wait for room, a VM or a pod's, that counts),
 # LOOPER_RECAP_VM_WAIT_HOURS (1), LOOPER_RECAP_CONTROL_QUEUE (600 s: a
 # control job's queue, its longest, looper#104), LOOPER_RECAP_BUILD_RATIO (1.1:
@@ -157,7 +148,7 @@
 # price; set it from the billing); one more node of the normal pool (looper#84):
 # LOOPER_RECAP_NODE_MACHINE (c4a-standard-2) at LOOPER_RECAP_NODE_USD_HOUR
 # (0.089). LOOPER_RECAP_PASS (180 s, the kicker's
-# LOOPER_INTERVAL), LOOPER_RECAP_BUILD_CONTEXT (tacplus-dev/build).
+# LOOPER_INTERVAL).
 # Environment: GITLAB_TOKEN (read_api; sent on stdin, never on a command line),
 # LOOPER_BUILD_API (https://gitlab.com/api/v4), LOOPER_RECAP_PAGES (10 pages of
 # 100 jobs a project at most), LOOPER_ORG (tacplus-dev), GH_TOKEN for gh,
@@ -199,9 +190,7 @@ T = {
     "scan_minutes": int(num("LOOPER_RECAP_SCAN_MINUTES", 60)),
     "disk_pct": int(num("LOOPER_RECAP_DISK_PCT", 85)),
     "image_hours": num("LOOPER_RECAP_IMAGE_HOURS", 2),
-    "merge_minutes": int(num("LOOPER_RECAP_MERGE_MINUTES", 120)),
     "wait_hours": num("LOOPER_RECAP_WAIT_HOURS", 1),
-    "backlog": int(num("LOOPER_RECAP_BACKLOG", 3)),
     "vm_wait_s": int(num("LOOPER_RECAP_VM_WAIT", 300)),
     "vm_wait_hours": num("LOOPER_RECAP_VM_WAIT_HOURS", 1),
     "build_ratio": num("LOOPER_RECAP_BUILD_RATIO", 1.1),
@@ -398,28 +387,15 @@ REPORT_NONE = re.compile(r"\] the security job left no findings: published ")
 
 QUEUED = re.compile(r"queued since (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)")
 
-# The manager's log (looper#70, repo-looper --manage) and the kicker's
-# capacity line (looper-dispatch, a pass every LOOPER_INTERVAL), looper#72.
-MERGING = re.compile(r"\] merging #(\d+) \(\S+, queued (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\)")
-M_LANDED = re.compile(r"\] #(\d+): landed on main: ([0-9a-f]+)\.\.([0-9a-f]+), on the gates (\S+)")
-M_NOT = re.compile(r"\] #(\d+): not merged \(exit (\d+)\)")
-M_RESOLVED = re.compile(r"\] #(\d+): resolved its conflicts by regenerating: (.*)$")
-M_DEFERRED = re.compile(r"\] #(\d+): left queued for the next manager")
 # The model of each run and its tokens (looper#136), as repo-looper logs them.
 MODEL_RUN = re.compile(r"\] model: (\S+) for ")
 MODEL_REFUSED = re.compile(r"\] model: (\S+) refused ")
 TOKENS = re.compile(r"\] tokens: (\S+) input=(\d+) output=(\d+) cache_read=(\d+) cache_write=(\d+)")
 TOKEN_KINDS = ("input", "output", "cache_read", "cache_write")
-# A land's build (looper#128): its queue time apart from its run time; a batch's, the merge train's (looper#86).
-M_BUILD = re.compile(r"\] (?:#(\d+)|batch): its build (\S+): queued (\d+) s, (?:(?:ran|running) (\d+) s|not started)")
-# The merge train (looper#86): each batch's size, its gates run in the manager's job (no build job), a bisection,
-# and a red batch's round (looper#205: each land built on its own, at once).
-M_BATCH = re.compile(r"\] a batch of (\d+) lands? \(")
-M_BATCH_GATES = re.compile(r"\] the batch's gates ran (\d+) s")
-M_BISECT = re.compile(r"\] the batch is red: bisecting the batch of (\d+)")
-M_ROUND = re.compile(r"\] the batch is red: judging each of its (\d+) lands on its own")
+# The kicker's capacity line (looper-dispatch, a pass every LOOPER_INTERVAL), looper#72; a landing= after it
+# (the managers' queue, retired: looper#273) is not read.
 CAPACITY = re.compile(r"\] capacity: (.*)$")
-CAP_REPO = re.compile(r"(\S+) reports=(\d+)(?: running=(\d+))?(?: cap=\d+)? waiting=([\d,]*) landing=(\d+|\?)")
+CAP_REPO = re.compile(r"(\S+) reports=(\d+)(?: running=(\d+))?(?: cap=\d+)? waiting=([\d,]*)")
 # The job's executor (looper#84: the in-cluster runners' is "kubernetes", the VM runners' "docker-autoscaler"),
 # and its pod waiting to be scheduled; the scheduler's reason when no node had room for it (the pod's
 # condition, or its FailedScheduling event with FF_PRINT_POD_EVENTS): the pool was full.
@@ -582,69 +558,9 @@ def lines_at(text):
         yield now, line
 
 
-def read_manager(text):
-    """A manager's log (looper#70): each land it judged, from `merging #N
-    (..., queued T)` to its verdict (merged, sent back on exit 3, red on 4,
-    else failed), with the conflicts it resolved by regenerating; the lands
-    it left queued for the next manager; each land's or batch's build, its
-    queue time (trigger to start) apart from its run time (looper#128); and
-    the merge train's batches (looper#86): each batch's size, the gates it ran
-    in the job (a build all the same, for the builds per landed change), each
-    bisection and each red batch's round (looper#205). A land staged again in a later batch keeps its queued time."""
-    out = {"lands": [], "deferred": [], "builds": [], "batches": [], "gates_runs": 0, "bisections": 0, "rounds": 0}
-    cur, resolved = {}, {}
-    for now, line in lines_at(text):
-        m = MERGING.search(line)
-        if m:
-            cur[m.group(1)] = {"issue": int(m.group(1)), "queued": when(m.group(2)), "start": now}
-            continue
-        m = M_BATCH.search(line)
-        if m:
-            out["batches"].append(int(m.group(1)))
-            continue
-        m = M_BATCH_GATES.search(line)
-        if m:
-            out["gates_runs"] += 1
-            continue
-        m = M_BISECT.search(line)
-        if m:
-            out["bisections"] += 1
-            continue
-        m = M_ROUND.search(line)
-        if m:
-            out["rounds"] += 1
-            continue
-        m = M_RESOLVED.search(line)
-        if m:
-            resolved[m.group(1)] = [f.strip() for f in m.group(2).split(", ") if f.strip()]
-            continue
-        m = M_LANDED.search(line) or M_NOT.search(line)
-        if m:
-            ld = cur.pop(m.group(1), None)
-            if ld is None:
-                continue
-            ld["end"] = now
-            ld["resolved"] = resolved.pop(m.group(1), [])
-            if m.re is M_LANDED:
-                ld.update(outcome="merged", after=m.group(3), set=m.group(4))
-            else:
-                ld["outcome"] = {"3": "sent_back", "4": "red"}.get(m.group(2), "failed")
-            out["lands"].append(ld)
-            continue
-        m = M_DEFERRED.search(line)
-        if m:
-            out["deferred"].append(int(m.group(1)))
-            continue
-        m = M_BUILD.search(line)
-        if m:
-            out["builds"].append({"issue": None if m.group(1) is None else int(m.group(1)), "url": m.group(2),
-                                  "queue_s": int(m.group(3)), "run_s": None if m.group(4) is None else int(m.group(4))})
-    return out
-
-
 def read_kicker(text):
     """The kicker's capacity lines (looper#72): (time, {repo: (reports, of them
-    running, [ready issues with no report job], lands queued or None)}) a pass.
+    running, [ready issues with no report job])}) a pass.
     A line without running= (the kicker's before looper#92) counts every
     report as running; a line's cap= (the kicker's before looper#107, its
     waiting= only the issues at that cap) is not read."""
@@ -652,8 +568,8 @@ def read_kicker(text):
     for now, line in lines_at(text):
         m = CAPACITY.search(line)
         if m and now is not None:
-            out.append((now, {r: (int(k), int(n or k), [int(x) for x in w.split(",") if x], None if l == "?" else int(l))
-                              for r, k, n, w, l in CAP_REPO.findall(m.group(1))}))
+            out.append((now, {r: (int(k), int(n or k), [int(x) for x in w.split(",") if x])
+                              for r, k, n, w in CAP_REPO.findall(m.group(1))}))
     return out
 
 
@@ -671,14 +587,10 @@ def failure_class(job, log):
 
 
 def looper_repo(name):
-    """A looper job's (kind, repository): looper-<repo>-<n>, looper-scan-<repo>,
-    looper-<repo>-manager."""
+    """A looper job's (kind, repository): looper-<repo>-<n>, looper-scan-<repo>."""
     m = re.fullmatch(r"looper-scan-(.+)", name or "")
     if m:
         return "scan", m.group(1)
-    m = re.fullmatch(r"looper-(.+)-manager", name or "")
-    if m:
-        return "manager", m.group(1)
     m = re.fullmatch(r"looper-(.+)-(\d+)", name or "")
     if m:
         return "work", m.group(1)
@@ -688,11 +600,11 @@ def looper_repo(name):
 def resource_group(name, groups):
     """A looper job's resource group: as the plan's log names it (groups), else
     as looper-dispatch's plan sets it since looper#70: a scan's looper-<repo>,
-    a manager's looper-<repo>-main, a report's its own name."""
+    a report's its own name."""
     if name in groups:
         return groups[name]
     kind, repo = looper_repo(name)
-    return {"scan": f"looper-{repo}", "manager": f"looper-{repo}-main"}.get(kind, name)
+    return {"scan": f"looper-{repo}"}.get(kind, name)
 
 
 def share(models, high):
@@ -733,7 +645,7 @@ def collect(until):
            "sources": sources, "projects": {}, "failed_jobs": [], "loopers": {}, "runner_pools": {}, "models": {},
            "longest": {"queues": [], "lands": [], "scans": [], "holds": []}}
     queues, lands, scans, holdl = [], [], [], []
-    passes, managers, vmwait, groups = [], {}, [], {}
+    passes, vmwait, groups = [], [], {}
     control = {name: [] for name in CONTROL}
     uses = {}
 
@@ -756,8 +668,6 @@ def collect(until):
             groups.update(lg["groups"])
             if j.get("name") == "looper-kick":
                 passes.append((j["id"], read_kicker(text)))
-            if looper_repo(j.get("name"))[0] == "manager":
-                lg["manager"] = read_manager(text)
             rows.append((j, lg, c, s, f))
         by_name = {}
         for j, lg, c, s, f in rows:
@@ -829,18 +739,6 @@ def collect(until):
             lp = out["loopers"].setdefault(repo, {"jobs": 0, "plans": [], "holds": {}, "overlaps": {}, "lands": [], "deferred_lands": 0,
                                                   "scans": [], "scan_runs": [], "queued": [], "pools": {}})
             lp["jobs"] += 1
-            if kind == "manager":
-                mg = managers.setdefault(repo, {"jobs": 0, "lands": [], "deferred": [], "builds": [], "urls": [],
-                                                "batches": [], "gates_runs": 0, "bisections": 0, "rounds": 0})
-                mg["jobs"] += 1
-                mg["lands"] += [dict(x, url=url) for x in lg["manager"]["lands"]]
-                mg["deferred"] += lg["manager"]["deferred"]
-                mg["builds"] += lg["manager"]["builds"]
-                mg["batches"] += lg["manager"]["batches"]
-                mg["gates_runs"] += lg["manager"]["gates_runs"]
-                mg["bisections"] += lg["manager"]["bisections"]
-                mg["rounds"] += lg["manager"]["rounds"]
-                mg["urls"].append(url)
             if kind == "scan" and rn is not None:
                 lp["scans"].append(rn)
                 lp["scan_runs"].append((s, f, j.get("name")))
@@ -990,8 +888,7 @@ def collect(until):
                           "evidence": ev[:5]})
 
     out["high_model"] = high_share(out["models"], items)
-    out["managers"] = managers_of(managers, start, until, sources, items)
-    out["concurrency"] = concurrency_of(passes, out["managers"], items, pools)
+    out["concurrency"] = concurrency_of(passes, items, pools)
     out["capacity"] = capacity_of(queues, vmwait, out["runner_pools"], items)
     out["control"] = control_of(control, items)
     out["requests"] = requests_of(uses, items)
@@ -1143,113 +1040,7 @@ def gh_json(*args):
         raise Unreadable(f"gh api {args[-1] if args else ''}: not JSON") from None
 
 
-REVERTS = re.compile(r"^Revert \"|^This reverts commit [0-9a-f]{7,}", re.M)
-
-
-def managers_of(managers, start, until, sources, items):
-    """Each manager's score (looper#72; Jody, 2026-11-03: "If there is a problem
-    we are going to hold that manager responsible"): its report-to-merge time
-    (a land queued to merged), the hours lands waited for it, the conflicts it
-    resolved by regenerating against those it sent back, red gates, the lands
-    it left for the next manager, the work redone (a land of an issue again
-    after it was sent back or red), its builds' queue time apart from their
-    run time (looper#128: a build is the latest line of its pipeline, a later
-    manager's taking it up), the merge train's numbers (looper#86: its batch
-    sizes, its builds per landed change, the build jobs and the gates runs in
-    its job against the lands merged, the target well under 1, and its
-    bisections; the report-to-merge time is a land's queued to landed), and
-    from GitHub its merges' build status (LOOPER_RECAP_BUILD_CONTEXT,
-    tacplus-dev/build: a red main after its merge) and the reverts on its main."""
-    org = ENV.get("LOOPER_ORG", "tacplus-dev")
-    ctx = ENV.get("LOOPER_RECAP_BUILD_CONTEXT", "tacplus-dev/build")
-    out, bad = {}, []
-    for repo, mg in sorted(managers.items()):
-        lands = sorted(mg["lands"], key=lambda x: (x["end"] or x["start"], x["issue"]))
-        merged = [x for x in lands if x["outcome"] == "merged"]
-        by = lambda o: [x for x in lands if x["outcome"] == o]
-        r2m = [secs(x["queued"], x["end"]) for x in merged]
-        waited = sum(max(0, secs(x["queued"], x["start"]) or 0) for x in lands)
-        redone, seen_bad = [], set()
-        for x in lands:
-            if x["issue"] in seen_bad:
-                redone.append(x["issue"])
-            if x["outcome"] in ("sent_back", "red"):
-                seen_bad.add(x["issue"])
-        merges = []
-        for x in merged:
-            st = None
-            try:
-                got = gh_json(f"repos/{org}/{repo}/commits/{x['after']}/status")
-                st = next((y.get("state") for y in got.get("statuses") or [] if y.get("context") == ctx), "none")
-            except (Unreadable, AttributeError) as e:
-                bad.append(f"{repo} {x['after']} ({e})")
-            merges.append({"issue": x["issue"], "after": x["after"], "set": x["set"], "status": st, "url": x["url"]})
-        reverts = None
-        try:
-            got = gh_json("-X", "GET", f"repos/{org}/{repo}/commits", "-f", "sha=main",
-                          "-f", f"since={stamp(start)}", "-f", f"until={stamp(until)}", "-f", "per_page=100")
-            reverts = sorted(({"sha": c["sha"][:12], "title": (c["commit"]["message"].splitlines() or [""])[0][:120], "url": c.get("html_url")}
-                              for c in got if REVERTS.search((c.get("commit") or {}).get("message") or "")), key=lambda c: c["sha"])
-        except (Unreadable, KeyError, TypeError, AttributeError) as e:
-            bad.append(f"{repo} commits ({e})")
-        red_main = [m for m in merges if m["status"] in ("failure", "error")]
-        d = dist(r2m)
-        builds = list({b["url"]: b for b in mg["builds"]}.values())
-        bq, br = dist([b["queue_s"] for b in builds]), dist([b["run_s"] for b in builds])
-        nb = len(builds) + mg.get("gates_runs", 0)
-        bs = dist(mg.get("batches") or [])
-        sc = out[repo] = {
-            "batches": len(mg.get("batches") or []), "batch_size": bs or None,
-            "builds_per_land": whole(round(nb / len(merged), 2)) if merged else None, "bisections": mg.get("bisections", 0),
-            "rounds": mg.get("rounds", 0),
-            "jobs": mg["jobs"], "lands": len(lands), "merged": len(merged), "sent_back": len(by("sent_back")),
-            "resolved": sum(1 for x in lands if x["resolved"]), "red_gates": len(by("red")), "failed": len(by("failed")),
-            "deferred": len(mg["deferred"]), "redone": sorted(redone),
-            "report_to_merge_minutes": d and {k: minutes(v) if k != "n" else v for k, v in d.items()},
-            "waited_hours": hours(waited), "merges": merges, "red_main": [m["after"] for m in red_main],
-            "reverts": reverts, "builds": len(builds),
-            "build_queue_minutes": bq and {k: minutes(v) if k != "n" else v for k, v in bq.items()},
-            "build_run_minutes": br and {k: minutes(v) if k != "n" else v for k, v in br.items()},
-            "builds_not_started": sum(1 for b in builds if b["run_s"] is None)}
-        ev = sorted(set(mg["urls"]))[:5]
-        if red_main:
-            items.append({"key": f"manager/{repo}/red-main", "count": len(red_main), "over": True, "recovered": False,
-                          "summary": f"{repo}: main red after {len(red_main)} of the manager's {len(merged)} merge{'s' * (len(merged) != 1)} "
-                                     f"({', '.join('#%d at %s' % (m['issue'], m['after']) for m in red_main)}; {ctx})",
-                          "evidence": [f"https://github.com/{org}/{repo}/commit/{m['after']}" for m in red_main][:5]})
-        if reverts:
-            items.append({"key": f"manager/{repo}/reverts", "count": len(reverts), "over": True, "recovered": False,
-                          "summary": f"{repo}: {len(reverts)} revert{'s' * (len(reverts) != 1)} on main ({'; '.join(c['title'] for c in reverts)[:200]})",
-                          "evidence": [c["url"] for c in reverts if c["url"]][:5]})
-        if sc["sent_back"]:
-            n = sc["sent_back"]
-            items.append({"key": f"manager/{repo}/sent-back", "count": n, "over": n >= T["count"],
-                          "recovered": all(i in redone for i in {x["issue"] for x in by("sent_back")}),
-                          "summary": f"{repo}: the manager sent {n} branch{'es' * (n != 1)} back on a conflict, resolved {sc['resolved']} by regenerating; "
-                                     f"redone: {', '.join('#%d' % i for i in sc['redone']) or 'none'}",
-                          "evidence": ev})
-        if d and d["p90"] >= T["merge_minutes"] * 60:
-            items.append({"key": f"manager/{repo}/merge-time", "count": d["n"], "over": True, "recovered": False,
-                          "wait_hours": hours(waited),
-                          "summary": f"{repo}: report to merge p90 {minutes(d['p90'])} min over {d['n']} merge{'s' * (d['n'] != 1)} "
-                                     f"(p50 {minutes(d['p50'])}, max {minutes(d['max'])}; threshold {T['merge_minutes']} min); lands waited {hours(waited)} h for the manager",
-                          "evidence": ev})
-    if managers:
-        sources["github-main"] = "ok" if not bad else "partial: " + "; ".join(bad)[:500]
-    return out
-
-
-def build_times(m):
-    """A manager's builds, their queue time apart from their run time (looper#128)."""
-    bq, br = m.get("build_queue_minutes"), m.get("build_run_minutes")
-    if not bq:
-        return ""
-    return (f", {m['builds']} build{'s' * (m['builds'] != 1)} queued p50 {bq['p50']}, p90 {bq['p90']} min"
-            + (f", ran p50 {br['p50']}, p90 {br['p90']} min" if br else "")
-            + (f", {m['builds_not_started']} not started" if m["builds_not_started"] else ""))
-
-
-def concurrency_of(passes, managers, items, pools):
+def concurrency_of(passes, items, pools):
     """How many reports ran at once and how long ready issues waited
     (looper#107; Jody, 2026-11-07: "loopers are never blocked. We start as many
     as we need. If we have a problem we will look to address it."), from the
@@ -1258,10 +1049,8 @@ def concurrency_of(passes, managers, items, pools):
     (created, pending or running) and of them running, their peak and their
     mean over the passes' time; the hours ready issues waited with no report job
     (for the kicker's pass, the plan and its runner), `wait/<repo>` from
-    LOOPER_RECAP_WAIT_HOURS; and per repository its merge backlog (lands queued,
-    a pass), `manager/<repo>/backlog` when its p90 is LOOPER_RECAP_BACKLOG or
-    more, advised after two nights running (the item's `running`). A report's
-    own wait for a VM is the capacity's (capacity_of)."""
+    LOOPER_RECAP_WAIT_HOURS. A report's own wait for a VM is the capacity's
+    (capacity_of)."""
     obs = []
     for _, ps in sorted(passes):
         for k, (t, per) in enumerate(ps):
@@ -1278,19 +1067,16 @@ def concurrency_of(passes, managers, items, pools):
            "running": at_once([(sum(x[1] for x in per.values()), d) for _, d, per in obs]),
            "waiting_hours": hours(sum(d * len(x[2]) for _, d, per in obs for x in per.values())), "repos": {}}
     for repo in sorted({r for _, _, per in obs for r in per}):
-        waits, backlog = {}, []
+        waits = {}
         for _, d, per in obs:
-            k, _, w, l = per.get(repo, (0, 0, [], 0))   # no line for it: nothing at work, queued or ready
-            for n in w:
+            for n in per.get(repo, (0, 0, []))[2]:   # no line for it: nothing at work or ready
                 waits[n] = waits.get(n, 0) + d
-            if l is not None:
-                backlog.append(l)
-        wh, b90 = sum(waits.values()), pct(backlog, 90) or 0
+        wh = sum(waits.values())
         c = out["repos"][repo] = {
             "reports": at_once([(per.get(repo, (0,))[0], d) for _, d, per in obs]),
             "running": at_once([(per.get(repo, (0, 0))[1], d) for _, d, per in obs]),
             "waiting_hours": hours(wh), "waiting": {str(n): hours(v) for n, v in sorted(waits.items())},
-            "pool": pools.get(repo), "backlog": {"p90": b90, "max": max(backlog, default=0)}}
+            "pool": pools.get(repo)}
         busy = (f"{c['reports']['max']} reports at once at most (mean {c['reports']['mean']}), {c['running']['max']} running"
                 f" (mean {c['running']['mean']}) over the kicker's {len(obs)} passes")
         if wh >= T["wait_hours"] * 3600:
@@ -1299,11 +1085,6 @@ def concurrency_of(passes, managers, items, pools):
                                      + ", ".join("#%d %s h" % (n, hours(v)) for n, v in sorted(waits.items()))
                                      + f"): no cap holds them back (looper#107), so the kicker, the plan or its runner did not start them; {busy}"
                                      + f" (threshold {whole(T['wait_hours'])} h)",
-                          "evidence": [f"https://gitlab.com/{ENV.get('LOOPER_ORG', 'tacplus-dev')}/looper/-/jobs"]})
-        if b90 >= T["backlog"]:
-            items.append({"key": f"manager/{repo}/backlog", "count": b90, "over": True, "recovered": False, "running": 2,
-                          "wait_hours": (managers.get(repo) or {}).get("waited_hours", 0),
-                          "summary": f"{repo}: its manager behind: merge backlog p90 {b90}, max {c['backlog']['max']} lands; {busy} (threshold {T['backlog']})",
                           "evidence": [f"https://gitlab.com/{ENV.get('LOOPER_ORG', 'tacplus-dev')}/looper/-/jobs"]})
     return out
 
@@ -1404,9 +1185,8 @@ USE_FLOOR = {"cpu": 25, "memory": 64}
 
 def requests_of(uses, items):
     """The control pods' requests against their use, per kind (looper#165:
-    the normal pool full on paper at 5-15% CPU used): report, manager, scan
-    and control (the plan and the kicker), each its pods' requests (the most
-    common) and their use, the CPU's mean over each pod's run in millicores and
+    the normal pool full on paper at 5-15% CPU used): report, scan and control
+    (the plan and the kicker), each its pods' requests (the most common) and their use, the CPU's mean over each pod's run in millicores and
     its memory's peak in MiB, p50, p90 and max. An item when a kind's p90 is
     over its request by more than LOOPER_RECAP_REQUEST_MARGIN (its pods use more
     than the scheduler holds for them, tacplus-dev/cluster#53) or
@@ -2262,11 +2042,7 @@ def classify(night, history):
                "recovered": it["recovered"], "evidence": it.get("evidence", []), "wait_hours": it.get("wait_hours", 0)}
         if it.get("parallel"):
             row["parallel"] = it["parallel"]
-        if it.get("running"):
-            # Advice only after so many nights running over its threshold (a merge backlog, looper#72).
-            row["running"] = next((k for k in range(1, 7) if (d - dt.timedelta(days=k)).isoformat() not in seen), 7)
-            (out["recurring"] if row["running"] >= it["running"] else out["once"]).append(dict(row, needs=it["running"]))
-        elif len(seen) >= 2 or it["over"]:
+        if len(seen) >= 2 or it["over"]:
             out["recurring"].append(row)
         elif it["recovered"]:
             out["transient"].append(row)
@@ -2381,22 +2157,6 @@ def report(night, classes, sdir, cov):
     waits = [f"{r} {lp['waits']['hours']} h (" + ", ".join(f"{k} {v}" for k, v in sorted(lp["waits"]["by_reason"].items(), key=lambda x: (-x[1], x[0])) if v) + ")"
              for r, lp in sorted(night["loopers"].items(), key=lambda x: (-x[1]["waits"]["hours"], x[0])) if lp.get("waits", {}).get("hours")]
     L.append("Hours ready issues waited: " + ("; ".join(waits) or "none") + ".")
-    mgs = []
-    for r, m in sorted((night.get("managers") or {}).items()):
-        r2m = m["report_to_merge_minutes"]
-        bs = m.get("batch_size")
-        mgs.append(f"{r} {m['merged']} merged" + (f" (queued to landed p50 {r2m['p50']}, p90 {r2m['p90']} min)" if r2m else "")
-                   + (f" in {m['batches']} batch{'es' * (m['batches'] != 1)} (sizes p50 {bs['p50']}, max {bs['max']})" if bs else "")
-                   + (f", {m['builds_per_land']} builds a landed change" if m.get("builds_per_land") is not None else "")
-                   + (f", {m['bisections']} bisection{'s' * (m['bisections'] != 1)}" if m.get("bisections") else "")
-                   + (f", {m['rounds']} red round{'s' * (m['rounds'] != 1)}" if m.get("rounds") else "")
-                   + f", conflicts resolved {m['resolved']} against {m['sent_back']} sent back, red gates {m['red_gates']}"
-                   + f", main red after {len(m['red_main'])}" + (f" ({', '.join(m['red_main'])})" if m["red_main"] else "")
-                   + f", reverts {'?' if m['reverts'] is None else len(m['reverts'])}"
-                   + f", redone {len(m['redone'])}" + (f" ({', '.join('#%d' % i for i in m['redone'])})" if m["redone"] else "")
-                   + (f", {m['deferred']} left for the next" if m["deferred"] else "")
-                   + build_times(m))
-    L.append("Managers: " + ("; ".join(mgs) or "none: they are retired (looper#273)") + ".")
     cc = night.get("concurrency")
     if cc and cc["passes"]:
         L.append(f"Concurrency (no caps, looper#107): over the kicker's {cc['passes']} passes, at most {cc['reports']['max']} reports at once"
@@ -2404,7 +2164,6 @@ def report(night, classes, sdir, cov):
                  f" ready issues waited {cc['waiting_hours']} h with no report job. "
                  + "; ".join(f"{r} at most {c['reports']['max']} (mean {c['reports']['mean']}), {c['running']['max']} running,"
                              f" waited {c['waiting_hours']} h" + (f" ({', '.join('#%s' % n for n in c['waiting'])})" if c["waiting"] else "")
-                             + f", merge backlog p90 {c['backlog']['p90']}"
                              for r, c in sorted(cc["repos"].items())) + ".")
     else:
         L.append("Concurrency: no kicker pass read.")
@@ -2485,7 +2244,7 @@ def report(night, classes, sdir, cov):
     # The release lines' items are the hub's to act on, named in their own lines above: no advice (looper#275).
     rec = [x for x in classes["recurring"] if not x["key"].startswith(HUB_ITEMS)]
     for x in rec:
-        why = (f"{x['running']} nights running" if x.get("needs") else f"{x['nights']} of 7 nights") + (", over its threshold tonight" if x["over"] else "") + \
+        why = f"{x['nights']} of 7 nights" + (", over its threshold tonight" if x["over"] else "") + \
             (f", {x['wait_hours']} h of waiting" if x.get("wait_hours") else "")
         links = [f"[{nm}](../{f})" for nm, f in adv.get(x["key"], [])] + [f"covered by {c}" for c in cv.get(x["key"], [])]
         L.append(f"- `{x['key']}`: {x['summary']} ({why}). " + ("Advice: " + "; ".join(links) if links else "No advice tonight."))
@@ -2494,8 +2253,8 @@ def report(night, classes, sdir, cov):
     L += ["", "## Transient: noted", ""]
     L += [f"- `{x['key']}`: {x['summary']} (once in 7 nights, recovered on retry)." for x in classes["transient"] if not x["key"].startswith(HUB_ITEMS)] or ["None."]
     L += ["", "## Once, not recovered: noted", ""]
-    L += [f"- `{x['key']}`: {x['summary']} (" + (f"{x['running']} night{'s' * (x['running'] != 1)} running; advice after {x['needs']}" if x.get("needs")
-          else "once in 7 nights; recurring if it comes back") + ")." for x in classes["once"] if not x["key"].startswith(HUB_ITEMS)] or ["None."]
+    L += [f"- `{x['key']}`: {x['summary']} (once in 7 nights; recurring if it comes back)." for x in classes["once"]
+          if not x["key"].startswith(HUB_ITEMS)] or ["None."]
     return "\n".join(L) + "\n"
 
 

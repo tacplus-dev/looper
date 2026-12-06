@@ -131,7 +131,7 @@ mr 7 41
 has "$FIX/calls" "merge pulls_7_merge sha=h7 merge_method=merge"
 has "$FIX/calls" "gate gate --repo alpha --branch looper/alpha-41 --sha h7 --dir $FIX/home/looper-merger/clones/alpha"
 has "$FIX/calls" "comment 41 The merger merged #7 (h7, its looper/gates green) into main as merge-o, unbuilt"
-has "$FIX/calls" "edit 41 --remove-label looper:landing --remove-label looper:merge-request"
+has "$FIX/calls" "edit 41 --remove-label looper:merge-request"
 has "$FIX/out" "#7: merged h7 as merge-o, unbuilt (the rolling check's gate: open: 0 merge(s) unchecked"
 pass
 
@@ -142,9 +142,9 @@ jq -c 'map(if .number == 8 then .head.ref = "looper/mr-alpha-81" else .head.ref 
 [[ "$(merger)" == 0 ]] || fail "exit"
 has "$FIX/calls" "merge pulls_8_merge sha=h8"
 has "$FIX/calls" "comment 81 The merger merged #8 (h8"
-has "$FIX/calls" "edit 81 --remove-label looper:landing --remove-label looper:merge-request"
+has "$FIX/calls" "edit 81 --remove-label looper:merge-request"
 has "$FIX/calls" "comment 91 The merger sent back #9"
-has "$FIX/calls" "edit 91 --remove-label looper:landing --remove-label looper:merge-request"
+has "$FIX/calls" "edit 91 --remove-label looper:merge-request"
 pass
 
 # --- only a green status of a trusted login merges -----------------------------
@@ -176,7 +176,7 @@ mr 6 61
 has "$FIX/calls" "comment 5 The merger sent this back: it conflicts with main at h5"
 has "$FIX/calls" "mark 5 <!-- looper-merger: sent back h5 -->"
 has "$FIX/calls" "comment 51 The merger sent back #5: it conflicts with main at h5."
-has "$FIX/calls" "edit 51 --remove-label looper:landing --remove-label looper:merge-request"
+has "$FIX/calls" "edit 51 --remove-label looper:merge-request"
 hasnt "$FIX/calls" "merge pulls_5"
 has "$FIX/calls" "merge pulls_6_merge sha=h6"
 echo '[]' > "$FIX/api/pulls"; mr 5 51 false; : > "$FIX/calls"
@@ -206,7 +206,7 @@ touch "$FIX/refuse-comment-51"
 [[ "$(merger)" == 0 ]] || fail "exit"
 has "$FIX/calls" "mark 5 <!-- looper-merger: sent back h5 -->"
 has "$FIX/out" "#51: could not comment: GraphQL: Resource not accessible by integration (addComment)"
-has "$FIX/calls" "edit 51 --remove-label looper:landing --remove-label looper:merge-request"
+has "$FIX/calls" "edit 51 --remove-label looper:merge-request"
 pass
 
 fixture not-computed

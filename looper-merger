@@ -36,8 +36,8 @@
 #              `looper/NAME-N` or `looper/mr-NAME-N`, else a `Closes #N` in its body), whose next
 #              report resolves it, the agent with the change's context (panel
 #              item 4): a comment on the merge request and on the issue, and the
-#              issue's looper:landing and looper:merge-request (a VM report's
-#              hold, looper#250) removed so it is ready again. Once per
+#              issue's looper:merge-request (a VM report's hold,
+#              looper#250) removed so it is ready again. Once per
 #              head: the merge request's comment carries the head it sent back.
 #              A comment GitHub refuses is said, with its error, and the pass
 #              goes on: its mark unwritten, the next pass tries again (looper#314).
@@ -50,8 +50,8 @@
 #              Refused (or no issue named), it is held: a comment on the merge
 #              request and on the issue, once per head, and the issue
 #              needs-decision for a member. One it cannot tell about waits.
-# A merged one gets "The merger merged" on its issue, and its looper:landing
-# and looper:merge-request removed, so the issue's next run reports and closes it.
+# A merged one gets "The merger merged" on its issue, and its
+# looper:merge-request removed, so the issue's next run reports and closes it.
 #
 # The relock of tacplus main pins (looper#344), from the branch
 # looper/relock-main: a merge request with no issue, one mechanical commit the
@@ -260,7 +260,7 @@ $mark" 2>&1 >/dev/null)" || { log "#$pr: conflicts with main; could not send bac
   if [[ -n "$n" ]]; then
     err="$(forge_issue_comment "$REPO" "$n" "The merger sent back #$pr: it conflicts with main at ${head:0:7}. This issue's next report resolves the conflict (it has the change's context), builds its gates and pushes; the merger merges it once it is clean and green (looper#251)." 2>&1 >/dev/null)" ||
       log "#$n: could not comment: $(tr '\n' ' ' <<<"$err" | sed 's/ *$//')"
-    forge_issue_edit "$REPO" "$n" --remove-label "$LABEL_LANDING" --remove-label "$LABEL_MR" || log "#$n: could not remove $LABEL_LANDING, $LABEL_MR"
+    forge_issue_edit "$REPO" "$n" --remove-label "$LABEL_MR" || log "#$n: could not remove $LABEL_MR"
   fi
   log "#$pr: sent back (conflicts with main)${n:+ to #$n}"
 }
@@ -344,7 +344,7 @@ main_pass() { # prs
     [[ -n "$iss" ]] || continue
     forge_issue_comment "$REPO" "$iss" "The merger merged #$n (${head:0:7}, its $CONTEXT green) into main as ${sha:0:7}, unbuilt: a clean merge, the rolling check's gate open ($GATE_SAYS); the check builds it next (looper#251)." ||
       log "#$iss: could not comment"
-    forge_issue_edit "$REPO" "$iss" --remove-label "$LABEL_LANDING" --remove-label "$LABEL_MR" || log "#$iss: could not remove $LABEL_LANDING, $LABEL_MR"
+    forge_issue_edit "$REPO" "$iss" --remove-label "$LABEL_MR" || log "#$iss: could not remove $LABEL_MR"
   done <<<"$prs"
   [[ -z "$SHADOW" ]] || shadow "${merged[@]}"
 }

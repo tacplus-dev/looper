@@ -413,10 +413,6 @@
   },
   "repos": {
    "alpha": {
-    "backlog": {
-     "max": 0,
-     "p90": 0
-    },
     "pool": "tacplus-dev arm64 autoscaler",
     "reports": {
      "max": 1,
@@ -430,10 +426,6 @@
     "waiting_hours": 0
    },
    "kernel": {
-    "backlog": {
-     "max": 3,
-     "p90": 3
-    },
     "pool": "tacplus-dev arm64 autoscaler",
     "reports": {
      "max": 1,
@@ -447,10 +439,6 @@
     "waiting_hours": 0
    },
    "tacplus": {
-    "backlog": {
-     "max": 2,
-     "p90": 2
-    },
     "pool": "tacplus-dev arm64 autoscale-16",
     "reports": {
      "max": 6,
@@ -834,70 +822,6 @@
    "summary": "tacplus release/2.6: its latest ci.yml run failed (2026-11-01T06:00:00Z); last green 2026-10-25T06:00:00Z"
   },
   {
-   "count": 2,
-   "evidence": [
-    "https://gitlab.com/tacplus-dev/looper/-/jobs/1703"
-   ],
-   "key": "manager/gamma/merge-time",
-   "over": true,
-   "recovered": false,
-   "summary": "gamma: report to merge p90 160 min over 2 merges (p50 150, max 160; threshold 120 min); lands waited 3.68 h for the manager",
-   "wait_hours": 3.68
-  },
-  {
-   "count": 3,
-   "evidence": [
-    "https://gitlab.com/tacplus-dev/looper/-/jobs"
-   ],
-   "key": "manager/kernel/backlog",
-   "over": true,
-   "recovered": false,
-   "running": 2,
-   "summary": "kernel: its manager behind: merge backlog p90 3, max 3 lands; 1 reports at once at most (mean 0.64), 1 running (mean 0.64) over the kicker's 39 passes (threshold 3)",
-   "wait_hours": 0
-  },
-  {
-   "count": 3,
-   "evidence": [
-    "https://gitlab.com/tacplus-dev/looper/-/jobs/1700"
-   ],
-   "key": "manager/tacplus/merge-time",
-   "over": true,
-   "recovered": false,
-   "summary": "tacplus: report to merge p90 240 min over 3 merges (p50 80, max 240; threshold 120 min); lands waited 2.58 h for the manager",
-   "wait_hours": 2.58
-  },
-  {
-   "count": 1,
-   "evidence": [
-    "https://github.com/tacplus-dev/tacplus/commit/3333333"
-   ],
-   "key": "manager/tacplus/red-main",
-   "over": true,
-   "recovered": false,
-   "summary": "tacplus: main red after 1 of the manager's 3 merges (#22 at 3333333; tacplus-dev/build)"
-  },
-  {
-   "count": 1,
-   "evidence": [
-    "https://github.com/tacplus-dev/tacplus/commit/5555555555555555555555555555555555555555"
-   ],
-   "key": "manager/tacplus/reverts",
-   "over": true,
-   "recovered": false,
-   "summary": "tacplus: 1 revert on main (Revert \"codec: frames of any size (#22)\")"
-  },
-  {
-   "count": 1,
-   "evidence": [
-    "https://gitlab.com/tacplus-dev/looper/-/jobs/1700"
-   ],
-   "key": "manager/tacplus/sent-back",
-   "over": false,
-   "recovered": true,
-   "summary": "tacplus: the manager sent 1 branch back on a conflict, resolved 1 by regenerating; redone: #21"
-  },
-  {
    "count": 1,
    "evidence": [
     "https://gitlab.com/tacplus-dev/looper/-/jobs/1310"
@@ -1041,20 +965,7 @@
   "alpha": {
    "deferred_lands": 0,
    "holds": {},
-   "jobs": 13,
-   "lands": {},
-   "scan_minutes": [],
-   "slots": null,
-   "waits": {
-    "by_issue": {},
-    "by_reason": {},
-    "hours": 0
-   }
-  },
-  "gamma": {
-   "deferred_lands": 0,
-   "holds": {},
-   "jobs": 1,
+   "jobs": 12,
    "lands": {},
    "scan_minutes": [],
    "slots": null,
@@ -1121,7 +1032,7 @@
      "total_hours": 7.2
     }
    },
-   "jobs": 4,
+   "jobs": 3,
    "lands": {
     "full": {
      "count": 1,
@@ -1172,183 +1083,6 @@
     },
     "hours": 17.32
    }
-  }
- },
- "managers": {
-  "alpha": {
-   "batch_size": null,
-   "batches": 0,
-   "bisections": 0,
-   "build_queue_minutes": {
-    "max": 20,
-    "n": 1,
-    "p50": 20,
-    "p90": 20
-   },
-   "build_run_minutes": null,
-   "builds": 1,
-   "builds_not_started": 1,
-   "builds_per_land": 1,
-   "deferred": 1,
-   "failed": 0,
-   "jobs": 1,
-   "lands": 1,
-   "merged": 1,
-   "merges": [
-    {
-     "after": "aaaa222",
-     "issue": 5,
-     "set": "docs",
-     "status": "none",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1701"
-    }
-   ],
-   "red_gates": 0,
-   "red_main": [],
-   "redone": [],
-   "report_to_merge_minutes": {
-    "max": 7,
-    "n": 1,
-    "p50": 7,
-    "p90": 7
-   },
-   "resolved": 0,
-   "reverts": [],
-   "rounds": 0,
-   "sent_back": 0,
-   "waited_hours": 0.03
-  },
-  "gamma": {
-   "batch_size": {
-    "max": 3,
-    "n": 2,
-    "p50": 1,
-    "p90": 3
-   },
-   "batches": 2,
-   "bisections": 1,
-   "build_queue_minutes": {
-    "max": 10,
-    "n": 4,
-    "p50": 5,
-    "p90": 10
-   },
-   "build_run_minutes": {
-    "max": 30,
-    "n": 4,
-    "p50": 25,
-    "p90": 30
-   },
-   "builds": 4,
-   "builds_not_started": 0,
-   "builds_per_land": 2,
-   "deferred": 0,
-   "failed": 0,
-   "jobs": 1,
-   "lands": 3,
-   "merged": 2,
-   "merges": [
-    {
-     "after": "7777772",
-     "issue": 30,
-     "set": "full",
-     "status": "success",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1703"
-    },
-    {
-     "after": "7777775",
-     "issue": 32,
-     "set": "full",
-     "status": "success",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1703"
-    }
-   ],
-   "red_gates": 1,
-   "red_main": [],
-   "redone": [],
-   "report_to_merge_minutes": {
-    "max": 160,
-    "n": 2,
-    "p50": 150,
-    "p90": 160
-   },
-   "resolved": 0,
-   "reverts": [],
-   "rounds": 1,
-   "sent_back": 0,
-   "waited_hours": 3.68
-  },
-  "tacplus": {
-   "batch_size": null,
-   "batches": 0,
-   "bisections": 0,
-   "build_queue_minutes": {
-    "max": 120,
-    "n": 3,
-    "p50": 10,
-    "p90": 120
-   },
-   "build_run_minutes": {
-    "max": 50,
-    "n": 3,
-    "p50": 30,
-    "p90": 50
-   },
-   "builds": 3,
-   "builds_not_started": 0,
-   "builds_per_land": 1,
-   "deferred": 1,
-   "failed": 0,
-   "jobs": 1,
-   "lands": 5,
-   "merged": 3,
-   "merges": [
-    {
-     "after": "2222222",
-     "issue": 20,
-     "set": "docs",
-     "status": "success",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1700"
-    },
-    {
-     "after": "3333333",
-     "issue": 22,
-     "set": "full",
-     "status": "failure",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1700"
-    },
-    {
-     "after": "4444444",
-     "issue": 21,
-     "set": "full",
-     "status": "success",
-     "url": "https://gitlab.com/tacplus-dev/looper/-/jobs/1700"
-    }
-   ],
-   "red_gates": 1,
-   "red_main": [
-    "3333333"
-   ],
-   "redone": [
-    21
-   ],
-   "report_to_merge_minutes": {
-    "max": 240,
-    "n": 3,
-    "p50": 80,
-    "p90": 240
-   },
-   "resolved": 1,
-   "reverts": [
-    {
-     "sha": "555555555555",
-     "title": "Revert \"codec: frames of any size (#22)\"",
-     "url": "https://github.com/tacplus-dev/tacplus/commit/5555555555555555555555555555555555555555"
-    }
-   ],
-   "rounds": 0,
-   "sent_back": 1,
-   "waited_hours": 2.58
   }
  },
  "models": {
@@ -1483,27 +1217,6 @@
    },
    "pods": 1
   },
-  "manager": {
-   "cpu": {
-    "requested": 50,
-    "used": {
-     "max": 20,
-     "n": 1,
-     "p50": 20,
-     "p90": 20
-    }
-   },
-   "memory": {
-    "requested": 256,
-    "used": {
-     "max": 90,
-     "n": 1,
-     "p50": 90,
-     "p90": 90
-    }
-   },
-   "pods": 1
-  },
   "report": {
    "cpu": {
     "requested": 100,
@@ -1590,14 +1303,12 @@
   "github-backports": "ok",
   "github-blockers": "ok",
   "github-check": "ok",
-  "github-main": "ok",
   "gitlab:tacplus-dev/build": "ok",
   "gitlab:tacplus-dev/cluster": "unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22",
   "gitlab:tacplus-dev/looper": "ok",
   "image": "ok"
  },
  "thresholds": {
-  "backlog": 3,
   "backport_days": 2.0,
   "blockers_hours": 1.0,
   "build_ratio": 1.1,
@@ -1610,7 +1321,6 @@
   "image_hours": 2.0,
   "land_minutes": 60,
   "line_days": 2.0,
-  "merge_minutes": 120,
   "pr_blocker_days": 1.0,
   "prepare_p90_s": 300,
   "queue_p90_s": 900,

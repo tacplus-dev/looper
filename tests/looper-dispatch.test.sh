@@ -2,11 +2,13 @@
 # Copyright (c) 2026 Jody Scott
 # SPDX-License-Identifier: Apache-2.0
 #
-# looper-dispatch run: it starts the looper pipeline only for a repository with
-# a ready issue and no looper job of its own created, pending, waiting for its
-# resource_group or running (looper#16). A stub `gh` answers from issue JSON
-# files, a stub `curl` (the GitLab API) from the scenario's jobs, filtered by the
-# URL's scope[] parameters as GitLab does, and records the pipelines it starts.
+# looper-dispatch run: it starts the looper VM of a repository with a ready
+# issue and no looper job of its own created, pending, waiting for its
+# resource_group or running (looper#16, looper#241), never the pipeline: the
+# managers were retired (looper#273) and deleted in its step 2, and no report
+# runs outside a looper VM. A stub `gh` answers from issue JSON files, a stub
+# `curl` (the GitLab and Compute APIs) from the scenario's jobs, filtered by
+# the URL's scope[] parameters as GitLab does, and from its VM groups.
 # It runs as the kicker, a scheduled job in the GitLab pipeline (looper#24):
 # `run --for SECONDS` repeats the pass every LOOPER_INTERVAL.
 # Run: tests/looper-dispatch.test.sh
@@ -23,9 +25,6 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 # issue files, null (and exit 1, as gh does) for a missing one;
 # $FIX/rate-limited refuses it.
 mkdir -p "$TMP/bin"
-# The managers' flow (looper#273 retires it; LOOPER_MANAGERS=1 keeps it until
-# step 2 deletes it): every scenario but the retired-* ones at the end.
-export LOOPER_MANAGERS=1
 cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -243,10 +242,20 @@ for r in "$@"; do if [[ -f "$FIX/ruleset-$r" ]]; then cat "$FIX/ruleset-$r"; rc=
 exit "$rc"
 EOF
 export LOOPER_RULESET="$TMP/bin/looper-ruleset"
+# looper-token (looper#83), a stub: the apps only with LOOPER_REPORT_APP_ID;
+# a Google access token for Compute (looper#241) unless $FIX/no-gcp.
+printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in' \
+  '  configured) [[ -n "${LOOPER_REPORT_APP_ID:-}" ]] ;;' \
+  '  gcp-token) [[ ! -e "$FIX/no-gcp" ]] && echo gcp-tok ;;' \
+  '  start) echo "start $2" >> "$FIX/token"; mkdir -p "$3"; echo 0 ;;' \
+  '  *) exit 3 ;;' 'esac' > "$TMP/bin/looper-token-stub"
+chmod +x "$TMP/bin/looper-token-stub"
 chmod +x "$TMP/bin/gh" "$TMP/bin/curl" "$TMP/bin/date" "$TMP/bin/sleep" "$TMP/bin/looper-ruleset"
 
+# Every repository is on the looper VM group looper-vm-pool, off (size 0),
+# unless VMS says otherwise (LOOPER_VM_REPOS; VMS= for none).
 scenario() { # name: alpha has a ready issue #4
-  NAME="$1"; FIX="$TMP/$1"; mkdir -p "$FIX/issues" "$FIX/home"; echo '[]' > "$FIX/jobs.json"
+  NAME="$1"; FIX="$TMP/$1"; mkdir -p "$FIX/issues" "$FIX/home"; echo '[]' > "$FIX/jobs.json"; echo 0 > "$FIX/vm-pool"
   jq -n '{repo: "alpha", number: 4, state: "OPEN", labels: [{name: "approved"}], body: "Fix it.", createdAt: "2026-10-27T00:00:00Z"}' \
     > "$FIX/issues/alpha-4.json"
 }
@@ -254,9 +263,13 @@ jobs() { printf '%s\n' "$@" | jq -R 'split(" ") | {name: .[0], status: .[1]}' | 
 # "name status id"...: jobs with their ids (looper#104).
 id_jobs() { printf '%s\n' "$@" | jq -R 'split(" ") | {name: .[0], status: .[1], id: (.[2] | tonumber)}' | jq -s . > "$FIX/jobs.json"; }
 run_dispatch() {
-  OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u CI_JOB_ID -u CI_JOB_NAME -u LOOPER_TRIGGER_TOKEN ${JOB_ID:+CI_JOB_ID="$JOB_ID" CI_JOB_NAME=looper-kick} ${TRIGGER:+LOOPER_TRIGGER_TOKEN="$TRIGGER"} ${CAPS:+LOOPER_CAPS="$CAPS"} LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN="${TOKEN-tok}" LOOPER_INTERVAL="${INTERVAL:-180}" \
+  OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u CI_JOB_ID -u CI_JOB_NAME -u LOOPER_TRIGGER_TOKEN ${JOB_ID:+CI_JOB_ID="$JOB_ID" CI_JOB_NAME=looper-kick} ${TRIGGER:+LOOPER_TRIGGER_TOKEN="$TRIGGER"} ${CAPS:+LOOPER_CAPS="$CAPS"} LOOPER_VM_REPOS="${VMS-*=pool}" LOOPER_TOKEN="$TMP/bin/looper-token-stub" \
+    LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN="${TOKEN-tok}" LOOPER_INTERVAL="${INTERVAL:-180}" \
     "$ROOT/looper-dispatch" "$@" 2>&1)"
 }
+# The plan, its log in $FIX/err, with the same VMs.
+plan_jobs() { PLAN="$(env -u CI_PIPELINE_SOURCE ${CAPS:+LOOPER_CAPS="$CAPS"} LOOPER_VM_REPOS="${VMS-*=pool}" LOOPER_TOKEN="$TMP/bin/looper-token-stub" \
+  LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"; }
 dispatch() { run_dispatch "$@" || { echo "$OUT"; fail "looper-dispatch exited non-zero"; }; }
 dispatch_fails() { ! run_dispatch "$@" || fail "looper-dispatch $* succeeded: $OUT"; }
 passes() { grep -c ' GET .*/jobs?' "$FIX/gitlab"; }
@@ -265,31 +278,21 @@ issue() { # repo n state body label...: another issue
   jq -n --arg r "$r" --argjson n "$n" --arg st "$st" --arg b "$b" --arg c "2026-10-2${n: -1}T00:00:00Z" '$ARGS.positional as $l |
     {repo: $r, number: $n, state: $st, labels: [$l[] | {name: .}], body: $b, createdAt: $c}' --args "$@" > "$FIX/issues/$r-$n.json"
 }
-started() { [[ -s "$FIX/started" ]]; }
+# A pass started (or found up) a ready issue's looper VM; never a pipeline.
+started() { [[ ! -s "$FIX/started" ]] || fail "a pipeline was started: $(cat "$FIX/started")"; grep -q ' is ready: ' <<<"$OUT"; }
 fail() { echo "FAIL $NAME: $*" >&2; exit 1; }
 pass() { echo "ok $NAME"; }
 labels() { jq -r '[.labels[].name] | join(",")' "$FIX/issues/$1-$2.json"; }
 in_progress() { jq '.labels += [{name: "looper:in-progress"}]' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"; }
 
+# A ready issue starts its repository's looper VM, and GitLab is only read:
+# no pass starts the pipeline (looper#273), with its trigger token or without.
 scenario ready-free
 jobs "looper-alpha-3 success" "looper-beta-7 waiting_for_resource"
-dispatch run
-started || fail "no pipeline started: $OUT"
-grep -qx 'https://gitlab.com/api/v4/projects/tacplus-dev%2Flooper/pipeline ref=main' "$FIX/started" || fail "started: $(cat "$FIX/started")"
-! grep -qv '^PRIVATE-TOKEN ' "$FIX/gitlab" || fail "a request without GITLAB_TOKEN: $(cat "$FIX/gitlab")"
-pass
-
-# With the pipeline's trigger token (LOOPER_TRIGGER_TOKEN, looper#25) it starts
-# the pipeline through the trigger, which can do nothing else, and GITLAB_TOKEN
-# only reads; the trigger token is on no command line.
-scenario ready-trigger
-jobs "looper-alpha-3 success"
 TRIGGER=glptt-secret dispatch run
-grep -qx 'https://gitlab.com/api/v4/projects/tacplus-dev%2Flooper/trigger/pipeline token=glptt-secret&ref=main' "$FIX/started" \
-  || fail "started: $(cat "$FIX/started")"
-grep -qx ' POST https://gitlab.com/api/v4/projects/tacplus-dev%2Flooper/trigger/pipeline' "$FIX/gitlab" || fail "requests: $(cat "$FIX/gitlab")"
-! grep -q '^PRIVATE-TOKEN POST' "$FIX/gitlab" || fail "started with GITLAB_TOKEN: $(cat "$FIX/gitlab")"
-! grep -q glptt-secret "$FIX/argv" || fail "the trigger token on the command line: $(cat "$FIX/argv")"
+started || fail "no VM started: $OUT"
+[[ "$(cat "$FIX/vm-calls" 2>/dev/null)" == "resize pool 1" ]] || fail "the VM was not started: $(cat "$FIX/vm-calls" 2>/dev/null) $OUT"
+! grep -E '^PRIVATE-TOKEN|^ ' "$FIX/gitlab" | grep -qv '^PRIVATE-TOKEN GET ' || fail "GitLab not only read with GITLAB_TOKEN: $(cat "$FIX/gitlab")"
 pass
 
 # The kicker has no gh or glab login: without GITLAB_TOKEN it does nothing.
@@ -332,16 +335,16 @@ grep -q "alpha: ready 4 (busy)" <<<"$OUT" || fail "status: $OUT"
 pass
 
 # A run killed after it labelled its issue (looper#20) leaves looper:in-progress
-# with no job holding it: the pass removes the label, says so on the issue, and
-# starts the pipeline, whose job resumes the issue from its checkpoint.
+# with no job holding it: the pass removes the label and says so on the issue,
+# so its next run resumes it from its checkpoint. A repository on no looper VM
+# (VMS=): a VM's are vm-orphan-*, below.
 scenario orphan-released
 in_progress
 jobs "looper-alpha-4 failed" "looper-beta-7 running"
-dispatch run
+VMS= dispatch run
 [[ "$(labels alpha 4)" == approved ]] || fail "labels $(labels alpha 4)"
 grep -q '^alpha#4 .*no looper job' "$FIX/comments" || fail "comments: $(cat "$FIX/comments" 2>/dev/null)"
-started || fail "no pipeline started: $OUT"
-grep -q "alpha#4" <<<"$OUT" || fail "log: $OUT"
+grep -q "alpha#4: looper:in-progress with no looper job; label removed" <<<"$OUT" || fail "log: $OUT"
 pass
 
 # The issue's own report job (looper#70) created, pending, waiting or running holds the label.
@@ -349,152 +352,95 @@ for st in created pending waiting_for_resource running; do
   scenario "orphan-held-$st"
   in_progress
   jobs "looper-alpha-4 $st"
-  dispatch run
+  VMS= dispatch run
   [[ "$(labels alpha 4)" == approved,looper:in-progress ]] || fail "labels $(labels alpha 4)"
   [[ ! -s "$FIX/comments" ]] || fail "commented: $(cat "$FIX/comments")"
   pass
 done
 
-# Another issue's report, or the manager, does not: one job per issue.
+# Another issue's report, or another job of its repository, does not: one job per issue.
 scenario orphan-released-beside-others
 in_progress
 jobs "looper-alpha-9 running" "looper-alpha-manager running"
-dispatch run
+VMS= dispatch run
 [[ "$(labels alpha 4)" == approved ]] || fail "labels $(labels alpha 4)"
-started || fail "no pipeline started: $OUT"
 pass
 
-# The kicker (looper#70) starts the pipeline for a ready issue with no report
+# The kicker (looper#70) starts the looper VM for a ready issue with no report
 # job of its own, however many reports its repository has (no per-repository
-# cap, looper#107: "loopers are never blocked"); and for commits queued to land
-# (looper:landing) with no manager job.
+# cap, looper#107: "loopers are never blocked").
 scenario kick-no-cap
 issue alpha 5 OPEN "Go." approved
 jobs "looper-alpha-4 running" "looper-alpha-7 running" "looper-alpha-8 pending"
 printf 'default: 1\n' > "$FIX/caps.yaml"
 CAPS="$FIX/caps.yaml" dispatch run
-started || fail "no pipeline started beside 3 reports: $OUT"
+started || fail "no VM started beside 3 reports: $OUT"
 grep -q 'alpha#5 is ready' <<<"$OUT" || fail "log: $OUT"
 # Each pass logs each repository's reports, how many of them run (the rest
-# pending for a VM, looper#92), the ready issues with no report yet and the
-# lands queued: the nightly recap's numbers (looper#72, looper#107).
-grep -q 'capacity: alpha reports=3 running=2 waiting=5 landing=0$' <<<"$OUT" || fail "capacity: $OUT"
-pass
-
-scenario kick-landing
-issue alpha 4 OPEN "Done, its land queued." approved looper:landing
-dispatch run
-started || fail "no pipeline for a queued land without a manager: $OUT"
-grep -q 'queued to land and no manager' <<<"$OUT" || fail "log: $OUT"
-grep -q 'capacity: alpha reports=0 running=0 waiting= landing=1$' <<<"$OUT" || fail "capacity: $OUT"
-rm "$FIX/started"
-jobs "looper-alpha-manager running"
-dispatch run
-! started || fail "started a pipeline while the manager runs: $OUT"
+# pending for a VM, looper#92) and the ready issues with no report yet: the
+# nightly recap's numbers (looper#72, looper#107).
+grep -q 'capacity: alpha reports=3 running=2 waiting=5$' <<<"$OUT" || fail "capacity: $OUT"
+# No caps file is read, nor shipped (looper#107).
+[[ ! -e "$ROOT/caps.yaml" ]] || fail "caps.yaml is still in the repository"
 pass
 
 # The looper's hold (looper#157): a run every model refused by the account's
 # usage limit records the reset time on the hub's hold issue (looper:hold, its
 # body's marker; tests/repo-looper.test.sh: limit-hold). Until then a kick
-# starts nothing, a ready issue or a queued land notwithstanding, and says so
-# in one line; the first kick after it starts the issue again. The plan honours
-# it too: one job that says so, no report and no manager.
+# starts nothing, a ready issue notwithstanding, and says so in one line; the
+# first kick after it starts the issue's VM again. The plan honours it too:
+# one job that says so, and no VM started.
 hold_issue() { # until: the hub's hold issue, as repo-looper leaves it
   jq -n --argjson u "$1" '{repo: "looper", number: 9, state: "OPEN", labels: [{name: "looper:hold"}], createdAt: "2026-11-14T10:07:00Z",
     body: "The looper'"'"'s hold.\n\n<!-- looper-hold until=\($u) -->"}' > "$FIX/issues/looper-9.json"
 }
-plan_held() { PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"; }
+# The plan left a ready issue to its looper VM, started or up (looper#273).
+vm_works() { grep -q "^.*$1 is not planned: [a-z-]*'s looper VM works it" "$FIX/err"; } # repo#n
 scenario hold
-issue alpha 5 OPEN "Done, its land queued." approved looper:landing
 RESET="$(date -u -d 2026-11-15T03:00:00Z +%s)"
 echo "$(( RESET - 75600 ))" > "$FIX/clock"   # 2026-11-14T06:00:00Z
 hold_issue "$RESET"
 dispatch run
 ! started || fail "started a pipeline during the hold: $OUT"
-grep -q "held: the account's usage limit is reached; the looper holds until 2026-11-15T03:00:00Z (https://github.com/tacplus-dev/looper/issues/9): no report and no manager starts before then" <<<"$OUT" \
+grep -q "held: the account's usage limit is reached; the looper holds until 2026-11-15T03:00:00Z (https://github.com/tacplus-dev/looper/issues/9): no report starts before then" <<<"$OUT" \
   || fail "log: $OUT"
 [[ "$(grep -c 'held:' <<<"$OUT")" == 1 ]] || fail "more than one line: $OUT"
 [[ ! -s "$FIX/comments" ]] || fail "commented: $(cat "$FIX/comments")"
-plan_held
-! grep -qE '^looper-alpha-' <<<"$PLAN" || fail "planned during the hold: $PLAN"
+plan_jobs
+[[ "$(grep -E '^looper-' <<<"$PLAN" | paste -sd' ')" == "looper-held:" ]] || fail "planned during the hold: $PLAN"
 grep -q 'the looper holds until 2026-11-15T03:00:00Z' <<<"$PLAN" || fail "the plan's job: $PLAN"
 grep -q 'holds until 2026-11-15T03:00:00Z' "$FIX/err" || fail "the plan's log: $(cat "$FIX/err")"
-# Still held a minute before the reset; the first kick at it starts the pipeline for alpha#4.
+[[ ! -s "$FIX/vm-calls" ]] || fail "a VM started during the hold: $(cat "$FIX/vm-calls")"
+# Still held a minute before the reset; the first kick at it starts alpha#4's VM.
 echo "$(( RESET - 60 ))" > "$FIX/clock"; dispatch run
-! started || fail "started a pipeline a minute before the reset: $OUT"
+! started || fail "started a minute before the reset: $OUT"
 echo "$RESET" > "$FIX/clock"; dispatch run
-started || fail "no pipeline after the reset: $OUT"
+started || fail "no VM after the reset: $OUT"
 grep -q 'alpha#4 is ready' <<<"$OUT" || fail "log: $OUT"
 ! grep -q 'held:' <<<"$OUT" || fail "held after the reset: $OUT"
-plan_held
-grep -q '^looper-alpha-4:' <<<"$PLAN" && grep -q '^looper-alpha-manager:' <<<"$PLAN" || fail "not planned after the reset: $PLAN"
+plan_jobs
+vm_works alpha#4 && grep -qx 'looper-none:' <<<"$PLAN" || fail "not left to its VM after the reset: $PLAN $(cat "$FIX/err")"
 # A hold issue with no marker, or none at all, holds nothing.
-echo "$(( RESET - 75600 ))" > "$FIX/clock"; rm "$FIX/started"
+echo "$(( RESET - 75600 ))" > "$FIX/clock"
 jq '.body = "No marker."' "$FIX/issues/looper-9.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/looper-9.json"
 dispatch run; started || fail "a hold issue without a marker held: $OUT"
-rm "$FIX/started" "$FIX/issues/looper-9.json"
+rm "$FIX/issues/looper-9.json"
 dispatch run; started || fail "no hold issue held: $OUT"
 pass
 
-# The plan (looper#70): a report job per ready issue, in order, every one of
-# them (no per-repository cap, looper#107), none for an issue whose report is
-# active, each one at a time per issue;
-# and the repository's manager, the only job on its main's resource group,
-# unless one already waits to start, ahead of its reports (looper#75): the
-# runner starts a pool's pending jobs in id order, the plan's order, and a
-# manager behind reports it has no VM for left their work unmerged for hours.
-scenario plan-a-report-per-ready-issue
+# The plan (looper#273) plans no report and no manager: each ready issue is
+# its looper VM's, started for it, in order, every one of them (no
+# per-repository cap, looper#107), none for an issue whose report job is
+# active. One job says there is nothing to plan.
+scenario plan-vm-per-ready-issue
 for k in 5 6 7 8; do issue alpha "$k" OPEN "Go." approved; done
-for k in 1 2 3 4 5 6 7 8 9 10; do issue tacplus "$k" OPEN "Go." approved; done
-jobs "looper-alpha-4 running" "looper-alpha-manager running"
-printf '#!/usr/bin/env bash\nexec "%s/repo-looper" "$@"\n' "$ROOT" > "$TMP/bin/repo-looper"; chmod +x "$TMP/bin/repo-looper"
-plan_jobs() { PLAN="$(env -u CI_PIPELINE_SOURCE ${CAPS:+LOOPER_CAPS="$CAPS"} LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"; }
+for k in 1 2 3; do issue tacplus "$k" OPEN "Go." approved; done
+jobs "looper-alpha-4 running"
 plan_jobs
-[[ "$(grep -oE '^looper-alpha-[0-9a-z]+' <<<"$PLAN" | paste -sd' ')" == "looper-alpha-manager looper-alpha-5 looper-alpha-6 looper-alpha-7 looper-alpha-8" ]] \
-  || fail "alpha's jobs: $(grep '^looper-' <<<"$PLAN")"
-# Ten ready issues in one repository plan ten reports.
-[[ "$(grep -oE '^looper-tacplus-[0-9]+' <<<"$PLAN" | sort -V | paste -sd' ')" == "$(printf 'looper-tacplus-%s\n' {1..10} | paste -sd' ')" ]] \
-  || fail "tacplus's reports: $(grep '^looper-' <<<"$PLAN")"
-grep -qx 'looper-tacplus-manager:' <<<"$PLAN" || fail "no tacplus manager: $PLAN"
-# Its reports above its VMs: the manager is ahead of every report of its repository.
-[[ "$(grep -E '^looper-tacplus-' <<<"$PLAN" | head -1)" == 'looper-tacplus-manager:' ]] || fail "tacplus's manager behind its reports: $(grep '^looper-' <<<"$PLAN")"
-# No manager is behind any report.
-[[ "$(grep -E '^looper-' <<<"$PLAN" | awk '/-manager:$/ {if (r) bad=1; next} {r=1} END {print bad+0}')" == 0 ]] \
-  || fail "a manager behind a report: $(grep '^looper-' <<<"$PLAN")"
-! grep -q 'waits' "$FIX/err" || fail "a ready issue waits: $(cat "$FIX/err")"
-group_of() { awk -v j="$1:" '$0 == j {f=1; next} /^[^ ]/ {f=0} f && /^  resource_group:/ {print $2}' <<<"$PLAN"; }
-script_of() { awk -v j="$1:" '$0 == j {f=1; next} /^[^ ]/ {f=0} f && /^    - / {sub(/^    - /, ""); print}' <<<"$PLAN"; }
-[[ "$(group_of looper-alpha-5)" == looper-alpha-5 ]] || fail "alpha-5's group: $(group_of looper-alpha-5)"
-[[ "$(group_of looper-alpha-manager)" == looper-alpha-main ]] || fail "the manager's group: $(group_of looper-alpha-manager)"
-[[ "$(script_of looper-alpha-5)" == "repo-looper --repo alpha --issue 5" ]] || fail "alpha-5's script: $(script_of looper-alpha-5)"
-[[ "$(script_of looper-alpha-manager)" == "repo-looper --repo alpha --manage" ]] || fail "the manager's script: $(script_of looper-alpha-manager)"
-# A manager already waiting to start serves the new reports.
-jobs "looper-alpha-4 running" "looper-alpha-manager waiting_for_resource"
-plan_jobs
-! grep -qx 'looper-alpha-manager:' <<<"$PLAN" || fail "a second manager waits: $PLAN"
-# A report that yielded to its pending manager (looper#75) is planned again,
-# after it: the manager is not planned twice.
-jobs "looper-alpha-4 success" "looper-alpha-manager pending"
-plan_jobs
-grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "the yielded report not planned again: $PLAN"
-! grep -qx 'looper-alpha-manager:' <<<"$PLAN" || fail "a second manager waits: $PLAN"
-jobs "looper-alpha-4 running" "looper-alpha-manager waiting_for_resource"
-# No caps file is read, nor shipped (looper#107): a stale one caps nothing.
-printf 'default: 1\nalpha: 1\n' > "$FIX/caps.yaml"
-CAPS="$FIX/caps.yaml" plan_jobs
-[[ "$(grep -cE '^looper-alpha-[0-9]+:' <<<"$PLAN")" == 4 && "$(grep -cE '^looper-tacplus-[0-9]+:' <<<"$PLAN")" == 10 ]] \
-  || fail "a caps file capped the plan: $(grep '^looper-' <<<"$PLAN")"
-[[ ! -e "$ROOT/caps.yaml" ]] || fail "caps.yaml is still in the repository"
-pass
-
-# A queued land alone (looper:landing, no ready issue) plans the manager alone.
-scenario plan-manager-for-landing
-jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
-PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>/dev/null)" || fail "plan failed"
-[[ "$(grep -E '^looper-' <<<"$PLAN" | paste -sd' ')" == "looper-alpha-manager:" ]] || fail "planned: $(grep '^looper-' <<<"$PLAN")"
+[[ "$(grep -E '^looper-' <<<"$PLAN" | paste -sd' ')" == "looper-none:" ]] || fail "planned: $(grep '^looper-' <<<"$PLAN")"
+for j in alpha#5 alpha#6 alpha#7 alpha#8 tacplus#1 tacplus#2 tacplus#3; do vm_works "$j" || fail "$j not its VM's: $(cat "$FIX/err")"; done
+grep -q 'alpha#4 already has its report job; not planned again' "$FIX/err" || fail "the plan's log: $(cat "$FIX/err")"
+[[ "$(cat "$FIX/vm-calls")" == "resize pool 1" ]] || fail "the VM: $(cat "$FIX/vm-calls")"
 pass
 
 # Only the newest kicker runs (looper#104): three kicks queued (one waiting
@@ -547,8 +493,8 @@ pass
 
 # A pull request in a Blocked-by line (looper#276: registry#9 waited 4 hours,
 # stratum#36 six days, on a merged one) is done once GitHub says it is closed,
-# merged: by number or by its URL. The pass starts the issue and the plan
-# plans its report. An open one holds it as an open issue does.
+# merged: by number or by its URL. The pass and the plan start its VM. An open
+# one holds it as an open issue does.
 pr() { # repo n state [closes: repo n]...
   local r="$1" n="$2" st="$3"; shift 3
   jq -n --arg r "$r" --argjson n "$n" --arg st "$st" '$ARGS.positional as $c |
@@ -560,10 +506,10 @@ issue alpha 4 OPEN $'Fix it.\nBlocked-by: tacplus-dev/beta#7\nBlocked-by: https:
 pr beta 7 MERGED
 pr alpha 6 MERGED
 dispatch run
-started || fail "no pipeline started for an issue whose blockers are merged pull requests: $OUT"
-grep -q 'started the tacplus-dev/looper pipeline (alpha#4 is ready)' <<<"$OUT" || fail "log: $OUT"
+started || fail "no VM started for an issue whose blockers are merged pull requests: $OUT"
+grep -q 'alpha#4 is ready' <<<"$OUT" || fail "log: $OUT"
 plan_jobs
-grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "alpha#4 (its blockers merged pull requests) not planned: $PLAN"
+vm_works alpha#4 || fail "alpha#4 (its blockers merged pull requests) not its VM's: $(cat "$FIX/err")"
 [[ ! -s "$FIX/comments" ]] || fail "commented: $(cat "$FIX/comments")"
 pass
 
@@ -576,13 +522,13 @@ pass
 
 # One closed without merging is done too, but what the issue waited on never
 # landed: the pass says so on the issue, once, and holds it for a member
-# (needs-decision) instead of starting it; the plan plans no report for it.
+# (needs-decision) instead of starting it; the plan starts no VM for it.
 scenario blocked-unmerged-pr
 issue alpha 4 OPEN $'Fix it.\nBlocked-by: tacplus-dev/beta#7\nBlocked-by: #5' approved
 issue alpha 5 CLOSED "Done."
 pr beta 7 CLOSED
 plan_jobs
-! grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "planned a report for an issue whose blocker was closed unmerged: $PLAN"
+! grep -q 'alpha#4' "$FIX/err" && [[ ! -s "$FIX/vm-calls" ]] || fail "started a VM for an issue whose blocker was closed unmerged: $(cat "$FIX/err")"
 dispatch run
 ! started || fail "started a pipeline for an issue whose blocker was closed unmerged: $OUT"
 [[ "$(wc -l < "$FIX/comments")" == 1 ]] || fail "comments: $(cat "$FIX/comments" 2>/dev/null)"
@@ -785,7 +731,7 @@ dispatch run
 echo "ci/build.yml" >> "$FIX/changed"
 dispatch run
 started || fail "a push to a path its Backed-off line names did not restart a backed-off issue: $OUT"
-rm -f "$FIX/started"; backed 86000 600 "" "Dockerfile ci"
+backed 86000 600 "" "Dockerfile ci"
 printf '%s\n' "lib/new.sh Dockerfile" > "$FIX/changed"
 dispatch run
 started || fail "a push renaming a path its Backed-off line names did not restart a backed-off issue: $OUT"
@@ -831,16 +777,16 @@ done
 # still listing it ready (its Waiting-on not in its body there yet, then its
 # looper:landing not in its labels), and each report job found it "no longer
 # ready" in 27 s, with no report job of it active for the next pass to see.
-# Before it starts the pipeline for an issue, the pass reads that issue itself:
+# Before it starts the VM for an issue, the pass reads that issue itself:
 # one the search lists ready that is not starts nothing, and the next ready one
-# does; and a report job of it active still starts nothing. The plan plans no
-# report job for it either.
+# does; and a report job of it active still starts nothing. The plan starts no
+# VM for it either.
 stale() { mkdir -p "$FIX/search"; cp "$FIX/issues/$1-$2.json" "$FIX/search/"; } # repo n: the search keeps the issue as it is now
-scenario stale-landing
+scenario stale-merge-request
 stale alpha 4
-issue alpha 4 OPEN "Fix it." approved looper:landing
+issue alpha 4 OPEN "Fix it." approved looper:merge-request
 dispatch run
-! started || fail "started a pipeline for an issue the search lists ready but that is looper:landing: $OUT"
+! started || fail "started an issue the search lists ready but that is looper:merge-request: $OUT"
 grep -q 'alpha#4 is not ready, read itself (the search lags, looper#175)' <<<"$OUT" || fail "log: $OUT"
 grep -q 'nothing to start' <<<"$OUT" || fail "log: $OUT"
 pass
@@ -858,7 +804,7 @@ stale alpha 4
 issue alpha 4 OPEN "Fix it." approved looper:in-progress
 issue beta 2 OPEN "Go." approved
 dispatch run
-grep -q 'started the .* (beta#2 is ready)' <<<"$OUT" || fail "log: $OUT"
+grep -q 'beta#2 is ready' <<<"$OUT" && ! grep -q 'alpha#4 is ready' <<<"$OUT" || fail "log: $OUT"
 pass
 
 scenario stale-running
@@ -871,12 +817,11 @@ pass
 
 scenario plan-stale
 stale alpha 4
-issue alpha 4 OPEN "Fix it." approved looper:landing
+issue alpha 4 OPEN "Fix it." approved looper:merge-request
 issue beta 2 OPEN "Go." approved
-PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
-! grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "planned a report for an issue that is not ready, read itself: $PLAN"
-grep -qx 'looper-beta-2:' <<<"$PLAN" || fail "beta#2 not planned: $PLAN"
+plan_jobs
+! vm_works alpha#4 || fail "left to its VM an issue that is not ready, read itself: $(cat "$FIX/err")"
+vm_works beta#2 || fail "beta#2 not its VM's: $(cat "$FIX/err")"
 grep -q 'alpha#4 is not ready, read itself (the search lags, looper#175); not planned' "$FIX/err" || fail "log: $(cat "$FIX/err")"
 pass
 
@@ -894,16 +839,17 @@ pass
 # the issues (a request per issue and per blocker came to about 270 a pass,
 # past GitHub's 5000 an hour at one every 3 minutes; looper#24): the orphans'
 # search, the hold (one list of the hub's, looper#157), the ready issues'
-# search and their blockers' states, the lands' search, and the issue it starts
-# the pipeline for, read itself (looper#175).
+# search and their blockers' states, the merge requests'
+# two (looper#250, looper#344), and the issue it starts the VM for, read
+# itself (looper#175).
 scenario cost
 for r in alpha beta gamma; do
   for n in 1 2 3 5 6 7; do issue "$r" "$n" OPEN "Blocked-by: #$((n + 1))" approved; done
 done
 issue gamma 8 OPEN "Not approved."
 dispatch run
-[[ "$(wc -l < "$FIX/gh")" -le 6 ]] || fail "$(wc -l < "$FIX/gh") GitHub calls: $(sort "$FIX/gh" | uniq -c)"
-grep -q 'started the .* (alpha#4 is ready)' <<<"$OUT" || fail "log: $OUT"
+[[ "$(wc -l < "$FIX/gh")" -le 7 ]] || fail "$(wc -l < "$FIX/gh") GitHub calls: $(sort "$FIX/gh" | uniq -c)"
+grep -q 'alpha#4 is ready' <<<"$OUT" || fail "log: $OUT"
 pass
 
 scenario status-oldest
@@ -919,7 +865,7 @@ pass
 # ready issue is priority:high comes before the others, then those whose next
 # is unlabelled, then priority:low; oldest first within each. A blocked
 # priority:high issue makes nothing urgent. `ready` lists them so (the plan's
-# order), `status` too, and a pass names the first free one.
+# order), `status` too, and a pass takes them so.
 scenario priority-order
 rm "$FIX/issues/alpha-4.json"
 issue alpha 2 OPEN "Unlabelled, oldest." approved
@@ -936,14 +882,14 @@ dispatch ready
 dispatch status
 [[ "$(grep ': ready' <<<"$OUT" | paste -sd' ')" == "beta: ready 8 delta: ready 9 alpha: ready 2 eps: ready 5 gamma: ready 1" ]] || fail "status: $OUT"
 dispatch run
-grep -q 'started the .* (beta#[0-9]* is ready)' <<<"$OUT" || fail "log: $OUT"
+[[ "$(grep -oE '[a-z]+#[0-9]+ is ready' <<<"$OUT" | head -1)" == "beta#8 is ready" ]] || fail "log: $OUT"
 pass
 
 scenario priority-busy
 issue beta 8 OPEN "High." approved priority:high
 jobs "looper-beta-8 running"
 dispatch run
-grep -q 'started the .* (alpha#[0-9]* is ready)' <<<"$OUT" || fail "log: $OUT"
+grep -q 'alpha#4 is ready' <<<"$OUT" && ! grep -q 'beta#8 is ready' <<<"$OUT" || fail "log: $OUT"
 pass
 
 # The kicker (looper#24): an hourly scheduled job, since gitlab.com schedules
@@ -1053,55 +999,38 @@ INTERVAL=3 dispatch run --for 6
 started || fail "no pipeline started: $OUT"
 pass
 
-# Per-repository runner tags (looper#55), in a project without the build
-# trigger (an instance of its own): a repository's report takes
-# LOOPER_JOB_TAGS_<repo> (`-` as `_`), else LOOPER_JOB_TAGS, else the control
-# runner's, never a VM pool's (looper#274). Its manager and its scan
-# (looper#91) take LOOPER_MANAGER_TAGS_<repo> and LOOPER_SCAN_TAGS_<repo>,
-# else LOOPER_JOB_TAGS, else the control runner's, never the reports' override.
+# Per-repository runner tags (looper#91), in a project without the build
+# trigger (an instance of its own): a repository's scan takes
+# LOOPER_SCAN_TAGS_<repo> (`-` as `_`), else LOOPER_JOB_TAGS, else the control
+# runner's, never a VM pool's (looper#274). The reports' LOOPER_JOB_TAGS_<repo>
+# (looper#55) went with them (looper#273): no override of theirs is read.
 scenario plan-tags
-issue tacplus 5 OPEN "Go." approved
-issue fleet-lab 6 OPEN "Go." approved
 tags_of() { awk -v j="looper-$1:" '$0 == j {f=1; next} /^[^ ]/ {f=0} f && /^  tags:/ {sub(/^  tags: /, ""); print}' <<<"$PLAN"; }
 plan_with() { PLAN="$(env -u CI_PIPELINE_SOURCE -u BUILD_TRIGGER_TOKEN "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" plan 2>/dev/null)" || fail "plan failed"; }
-plan_with -u LOOPER_JOB_TAGS LOOPER_JOB_TAGS_tacplus="arm64, big"
-[[ "$(tags_of tacplus-5)" == "[arm64, big]" ]] || fail "tacplus: $(tags_of tacplus-5): $PLAN"
-[[ "$(tags_of alpha-4)" == "[arm64, control]" ]] || fail "alpha: $(tags_of alpha-4)"
-[[ "$(tags_of fleet-lab-6)" == "[arm64, control]" ]] || fail "fleet-lab: $(tags_of fleet-lab-6)"
-plan_with LOOPER_JOB_TAGS="arm64, other" LOOPER_JOB_TAGS_fleet_lab="arm64, lab"
-[[ "$(tags_of fleet-lab-6)" == "[arm64, lab]" ]] || fail "fleet-lab's override: $(tags_of fleet-lab-6)"
-[[ "$(tags_of tacplus-5)" == "[arm64, other]" ]] || fail "tacplus without its override: $(tags_of tacplus-5)"
-[[ "$(tags_of alpha-4)" == "[arm64, other]" ]] || fail "alpha: $(tags_of alpha-4)"
-plan_with -u LOOPER_JOB_TAGS LOOPER_JOB_TAGS_tacplus="arm64, big"
-[[ "$(tags_of tacplus-manager)" == "[arm64, control]" ]] || fail "tacplus's manager: $(tags_of tacplus-manager): $PLAN"
-plan_with LOOPER_JOB_TAGS="arm64, other" LOOPER_JOB_TAGS_tacplus="arm64, big" LOOPER_MANAGER_TAGS_fleet_lab="arm64, lab"
-[[ "$(tags_of tacplus-manager)" == "[arm64, other]" ]] || fail "tacplus's manager: $(tags_of tacplus-manager)"
-[[ "$(tags_of fleet-lab-manager)" == "[arm64, lab]" ]] || fail "fleet-lab's manager: $(tags_of fleet-lab-manager)"
-[[ "$(tags_of fleet-lab-6)" == "[arm64, other]" ]] || fail "fleet-lab's report took its manager's tags: $(tags_of fleet-lab-6)"
 printf '%s\n' alpha fleet-lab tacplus > "$FIX/repos"
 plan_with -u LOOPER_JOB_TAGS LOOPER_JOB_TAGS_tacplus="arm64, big" LOOPER_SCAN_TAGS_fleet_lab="arm64, lab" CI_PIPELINE_SOURCE=schedule
 [[ "$(tags_of scan-tacplus)" == "[arm64, control]" ]] || fail "tacplus's scan: $(tags_of scan-tacplus): $PLAN"
 [[ "$(tags_of scan-fleet-lab)" == "[arm64, lab]" ]] || fail "fleet-lab's scan: $(tags_of scan-fleet-lab): $PLAN"
 [[ "$(tags_of scan-alpha)" == "[arm64, control]" ]] || fail "alpha's scan: $(tags_of scan-alpha)"
+plan_with LOOPER_JOB_TAGS="arm64, other" LOOPER_SCAN_TAGS_fleet_lab="arm64, lab" CI_PIPELINE_SOURCE=schedule
+[[ "$(tags_of scan-fleet-lab)" == "[arm64, lab]" && "$(tags_of scan-alpha)" == "[arm64, other]" ]] || fail "LOOPER_JOB_TAGS: $(tags_of scan-fleet-lab) $(tags_of scan-alpha)"
 # The plan's log names each job's tags and resource group: the recap counts a
-# report queued behind a scan as held by it only when they share one (looper#92).
-PLANLOG="$(env -u CI_PIPELINE_SOURCE -u BUILD_TRIGGER_TOKEN -u LOOPER_JOB_TAGS LOOPER_JOB_TAGS_tacplus="arm64, big" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
+# job queued behind a scan as held by it only when they share one (looper#92).
+PLANLOG="$(env -u BUILD_TRIGGER_TOKEN -u LOOPER_JOB_TAGS CI_PIPELINE_SOURCE=schedule LOOPER_SCAN_TAGS_tacplus="arm64, big" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" plan 2>&1 >/dev/null)" || fail "plan failed"
-grep -qF 'planned looper-tacplus-5 (5h, tags arm64, big, resource_group looper-tacplus-5)' <<<"$PLANLOG" || fail "the plan's log: $PLANLOG"
-grep -qF 'planned looper-tacplus-manager (' <<<"$PLANLOG" && grep -qF ', resource_group looper-tacplus-main)' <<<"$PLANLOG" || fail "the plan's log: $PLANLOG"
+grep -qF 'planned looper-scan-tacplus (5h, tags arm64, big, resource_group looper-tacplus)' <<<"$PLANLOG" || fail "the plan's log: $PLANLOG"
 pass
 
 # tacplus-dev's pipeline (looper#56): ci/tacplus-dev.gitlab-ci.yml's
 # looper-plan runs `looper-dispatch plan` with its job's variables, and plans
 # what the hub's inline script (tests/tacplus-dev-plan.inline.sh) planned for
-# the same org: on a schedule a scan job per repository, otherwise a job per
-# repository with a ready issue, each with its timeout, tags, resource_group,
-# retry, artifacts, LOOPER_WORK and the git identity, but for where it runs:
-# the control runner, with its kind's requests, where the inline plan named the
-# VM pools (looper#84, looper#274). The fixture's ready issues are in the same
-# order both ways (oldest first is alphabetical here; the plan puts
-# priority:high first, looper#31).
+# the same org on a schedule: a scan job per repository, each with its
+# timeout, tags, resource_group, retry, artifacts, LOOPER_WORK and the git
+# identity, but for where it runs: the control runner, with its kind's
+# requests, where the inline plan named the VM pools (looper#84, looper#274).
+# Otherwise the inline plan's report per ready issue is gone (looper#273): the
+# one job that says there is nothing to plan.
 scenario tacplus-dev-plan
 issue beta 2 OPEN $'Blocked.\nBlocked-by: #3' approved
 issue beta 3 OPEN "Not approved."
@@ -1123,31 +1052,23 @@ grep -qx '    - looper-dispatch plan > looper-jobs.yml' "$ROOT/ci/tacplus-dev.gi
 unplaced() { grep -vE '^  tags: |^    KUBERNETES_'; }
 CLEAN=(-u CI_API_V4_URL -u CI_PROJECT_ID -u CI_JOB_ID -u LOOPER_RUNNING_COPY -u LOOPER_SELF -u LOOPER_JOB_TAGS -u LOOPER_JOB_IMAGE
        -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL)
+mkdir -p "$FIX/inline-schedule"
+(cd "$FIX/inline-schedule" && env "${CLEAN[@]}" -u LOOPER_JOB_TAGS_tacplus LOOPER_ORG=tacplus-dev CI_PIPELINE_SOURCE=schedule \
+   LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" bash "$ROOT/tests/tacplus-dev-plan.inline.sh" >/dev/null 2>&1) \
+  || fail "the inline plan failed"
 for source in schedule api; do
-  mkdir -p "$FIX/inline-$source"
-  (cd "$FIX/inline-$source" && env "${CLEAN[@]}" -u LOOPER_JOB_TAGS_tacplus LOOPER_ORG=tacplus-dev CI_PIPELINE_SOURCE="$source" \
-     LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" bash "$ROOT/tests/tacplus-dev-plan.inline.sh" >/dev/null 2>&1) \
-    || fail "the inline plan failed ($source)"
   got="$(env "${CLEAN[@]}" "${plan_vars[@]}" CI_PIPELINE_SOURCE="$source" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" \
            HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>/dev/null)" || fail "plan failed ($source)"
-  # The scan is as it was; the rest is a report per issue and a manager per repository (looper#70).
-  # The jobs' image by digest (looper#115), where the inline plan named the tag.
-  # Where it runs aside (looper#274): its tags and requests, checked below.
-  sed -i "s|image: ghcr.io/tacplus-dev/looper:main\$|image: ghcr.io/tacplus-dev/looper@sha256:$(printf 'd%.0s' {1..64})|" "$FIX/inline-$source/looper-jobs.yml"
-  [[ "$source" != schedule ]] || diff -u <(unplaced < "$FIX/inline-$source/looper-jobs.yml") <(printf '%s\n' "$got" | unplaced) >&2 || fail "the plan ($source) is not the inline one's"
   [[ "$(sed -n 's/^  tags: //p' <<<"$got" | sort -u)" == "[arm64, control]" ]] || fail "the plan's tags ($source): $(grep '^  tags:' <<<"$got" | sort -u)"
+  [[ "$source" == schedule ]] || continue
+  # The scan is as it was. The jobs' image by digest (looper#115), where the
+  # inline plan named the tag. Where it runs aside (looper#274): its tags and
+  # requests, checked here and below.
+  sed -i "s|image: ghcr.io/tacplus-dev/looper:main\$|image: ghcr.io/tacplus-dev/looper@sha256:$(printf 'd%.0s' {1..64})|" "$FIX/inline-schedule/looper-jobs.yml"
+  diff -u <(unplaced < "$FIX/inline-schedule/looper-jobs.yml") <(printf '%s\n' "$got" | unplaced) >&2 || fail "the plan ($source) is not the inline one's"
 done
 [[ "$(grep -c '^looper-scan-' "$FIX/inline-schedule/looper-jobs.yml")" == 5 ]] || fail "scheduled: $(cat "$FIX/inline-schedule/looper-jobs.yml")"
-[[ "$(grep -E '^looper-' "$FIX/inline-api/looper-jobs.yml" | paste -sd' ')" == "looper-alpha-4: looper-fleet-lab-8: looper-tacplus-9:" ]] \
-  || fail "kicked: $(cat "$FIX/inline-api/looper-jobs.yml")"
-[[ "$(grep -E '^looper-' <<<"$got" | paste -sd' ')" == "looper-alpha-manager: looper-fleet-lab-manager: looper-tacplus-manager: looper-alpha-4: looper-fleet-lab-8: looper-tacplus-9:" ]] \
-  || fail "planned: $(grep -E '^looper-' <<<"$got")"
-# Each report's job is the inline one's but for its resource group, its issue's own.
-for j in alpha-4 fleet-lab-8 tacplus-9; do
-  job_of() { awk -v j="looper-$j:" '$0 == j {f=1; print; next} /^[^ ]/ {f=0} f' "$@"; }
-  diff -u <(job_of "$FIX/inline-api/looper-jobs.yml" | sed "s/resource_group: looper-.*/resource_group: looper-$j/" | unplaced) <(printf '%s\n' "$got" | job_of | unplaced) >&2 \
-    || fail "looper-$j is not the inline one's"
-done
+[[ "$(grep -E '^looper-' <<<"$got" | paste -sd' ')" == "looper-none:" ]] || fail "planned: $(grep -E '^looper-' <<<"$got")"
 pass
 
 # The image the plan's jobs run (looper#115): ghcr.io/tacplus-dev/looper by
@@ -1183,13 +1104,12 @@ for f in "$ROOT"/ci/*.yml; do
 done
 pass
 
-# The plan when GitLab's jobs cannot be read: every repository with a ready
-# issue, as before looper#16, not none.
+# The plan when GitLab's jobs cannot be read: every ready issue is taken as
+# free, as before looper#16, and its VM started.
 scenario plan-gitlab-down
 rm "$FIX/jobs.json"
-PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
-grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "alpha not planned: $PLAN"
+plan_jobs
+vm_works alpha#4 || fail "alpha#4 not its VM's: $(cat "$FIX/err")"
 grep -q 'could not read' "$FIX/err" || fail "log: $(cat "$FIX/err")"
 pass
 
@@ -1209,8 +1129,8 @@ rm "$FIX/repos"
 pass
 
 # A private repository's issues are no report's (looper#83): main's ruleset
-# needs GitHub Team there. Its ready issue starts nothing and is planned for
-# no report, unless LOOPER_PRIVATE_REPORTS=1 (Jody's call).
+# needs GitHub Team there. Its ready issue starts nothing, in a pass or a plan,
+# unless LOOPER_PRIVATE_REPORTS=1 (Jody's call).
 scenario private-skipped
 rm "$FIX/issues/alpha-4.json"
 issue fleet 2 OPEN "Private." approved
@@ -1218,9 +1138,8 @@ issue beta 3 OPEN "Public." approved
 echo fleet > "$FIX/private"
 dispatch ready
 [[ "$(paste -sd' ' <<<"$OUT")" == "beta 3" ]] || fail "ready: $(paste -sd' ' <<<"$OUT")"
-PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>/dev/null)" || fail "plan failed"
-grep -qx 'looper-beta-3:' <<<"$PLAN" && ! grep -q 'looper-fleet' <<<"$PLAN" || fail "plan: $PLAN"
+plan_jobs
+vm_works beta#3 && ! grep -q 'fleet#' "$FIX/err" || fail "plan: $(cat "$FIX/err")"
 rm "$FIX/issues/beta-3.json"
 dispatch run
 ! started || fail "started a pipeline for a private repository's issue: $OUT"
@@ -1229,65 +1148,52 @@ OUT="$(env LOOPER_PRIVATE_REPORTS=1 LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/
 pass
 
 # The apps (looper#83): the kicker and the plan hold the report app's token
-# (looper-token, here a stub), never a personal one; each planned job gets
-# its id_token and the environment GCP's binding of each app's key names.
-printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in' \
-  '  configured) [[ -n "${LOOPER_REPORT_APP_ID:-}" ]] ;;' \
-  '  gcp-token) [[ ! -e "$FIX/no-gcp" ]] && echo gcp-tok ;;' \
-  '  start) echo "start $2" >> "$FIX/token"; mkdir -p "$3"; echo 0 ;;' \
-  '  *) exit 3 ;;' 'esac' > "$TMP/bin/looper-token-stub"
-chmod +x "$TMP/bin/looper-token-stub"
+# (looper-token, here a stub), never a personal one; each planned scan gets
+# its id_token and the environment GCP's binding of its app's key names.
 APPS=(LOOPER_TOKEN="$TMP/bin/looper-token-stub" LOOPER_REPORT_APP_ID=7 GCP_WIF_PROVIDER=projects/1/locations/global/workloadIdentityPools/p/providers/r)
 scenario apps-plan
-issue alpha 6 OPEN "Land it." looper:landing
 PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN "${APPS[@]}" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
 [[ "$(cat "$FIX/token")" == "start report" ]] || fail "the plan's token: $(cat "$FIX/token" 2>/dev/null)"
-for j in looper-alpha-4:looper-report looper-alpha-manager:looper-manager; do
-  awk -v j="${j%%:*}:" '$0 == j { on = 1; next } /^[a-z]/ { on = 0 } on' <<<"$PLAN" > "$FIX/job"
-  grep -qx '      aud: https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/r' "$FIX/job" &&
-    grep -qx '  id_tokens:' "$FIX/job" && grep -qx "  environment: {name: ${j#*:}, action: prepare}" "$FIX/job" || fail "${j%%:*}: $(cat "$FIX/job")"
-done
 echo alpha > "$FIX/repos"
 PLAN="$(env -u GH_TOKEN CI_PIPELINE_SOURCE=schedule "${APPS[@]}" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" plan 2>/dev/null)" || fail "the scheduled plan failed"
-grep -qx '  environment: {name: looper-scan, action: prepare}' <<<"$PLAN" || fail "scan: $PLAN"
+awk '$0 == "looper-scan-alpha:" { on = 1; next } /^[a-z]/ { on = 0 } on' <<<"$PLAN" > "$FIX/job"
+grep -qx '      aud: https://iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/r' "$FIX/job" &&
+  grep -qx '  id_tokens:' "$FIX/job" && grep -qx '  environment: {name: looper-scan, action: prepare}' "$FIX/job" || fail "scan: $(cat "$FIX/job")"
 # Without the apps, no id_token and no environment, as before.
-PLAN="$(env -u CI_PIPELINE_SOURCE LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>/dev/null)"
-! grep -qE 'id_tokens|environment' <<<"$PLAN" || fail "without the apps: $PLAN"
+PLAN="$(env -u GH_TOKEN CI_PIPELINE_SOURCE=schedule LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>/dev/null)"
+grep -qx 'looper-scan-alpha:' <<<"$PLAN" && ! grep -qE 'id_tokens|environment' <<<"$PLAN" || fail "without the apps: $PLAN"
 pass
 
 # Main's ruleset before a report (looper#233): with the apps a report holds
 # the report app's token, which only main's ruleset keeps off main, so the
-# kicker starts no pipeline, and the plan plans no report, for a public
-# repository whose `looper-ruleset check` fails (missing, differing, or a
-# check that cannot run), and says why, naming the hub's command; the
-# repository's manager is still planned, and another repository's report
+# kicker and the plan start no VM for an issue of a public repository whose
+# `looper-ruleset check` fails (missing, differing, or a check that cannot
+# run), and say why, naming the hub's command; another repository's issue
 # still starts. Without the apps nothing is checked.
 scenario apps-ruleset
 echo "alpha missing" > "$FIX/ruleset-alpha"
-APPS_RUN=(env -u CI_PIPELINE_SOURCE -u GH_TOKEN "${APPS[@]}" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok)
+APPS_RUN=(env -u CI_PIPELINE_SOURCE -u GH_TOKEN "${APPS[@]}" LOOPER_VM_REPOS='*=pool' LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok)
 OUT="$("${APPS_RUN[@]}" "$ROOT/looper-dispatch" run 2>&1)" || fail "run failed: $OUT"
-! started || fail "started a pipeline for a repository with no ruleset: $OUT"
+! started || fail "started a VM for a repository with no ruleset: $OUT"
 grep -qF "alpha#4 is not started: alpha's main fails looper-ruleset check (alpha missing): a report's token could write it past the gates; the hub runs looper-ruleset apply alpha (looper#233)" <<<"$OUT" || fail "log: $OUT"
 [[ "$(cat "$FIX/ruleset")" == "check alpha" ]] || fail "checks: $(cat "$FIX/ruleset")"
-issue alpha 6 OPEN "Land it." looper:landing
 PLAN="$("${APPS_RUN[@]}" "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
-! grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "planned a report for a repository with no ruleset: $PLAN"
-grep -qx 'looper-alpha-manager:' <<<"$PLAN" || fail "alpha's manager not planned: $(grep '^looper-' <<<"$PLAN")"
+! vm_works alpha#4 && [[ ! -s "$FIX/vm-calls" ]] || fail "started a VM for a repository with no ruleset: $(cat "$FIX/err")"
 grep -qF "alpha#4 is not planned: alpha's main fails looper-ruleset check (alpha missing)" "$FIX/err" || fail "plan log: $(cat "$FIX/err")"
-# Another repository's report starts; two of alpha's ready issues, one check a pass.
+# Another repository's issue starts; two of alpha's ready issues, one check a pass.
 issue alpha 5 OPEN "Fix it too." approved
 issue beta 9 OPEN "Fix it." approved
 : > "$FIX/ruleset"
 OUT="$("${APPS_RUN[@]}" "$ROOT/looper-dispatch" run 2>&1)" || fail "run failed: $OUT"
-started || fail "beta's report not started: $OUT"
-grep -q 'started the tacplus-dev/looper pipeline (beta#9 is ready)' <<<"$OUT" || fail "log: $OUT"
+started || fail "beta's VM not started: $OUT"
+grep -q 'beta#9 is ready' <<<"$OUT" && ! grep -q 'alpha#[45] is ready' <<<"$OUT" || fail "log: $OUT"
 [[ "$(cat "$FIX/ruleset")" == $'check alpha\ncheck beta' ]] || fail "checks: $(cat "$FIX/ruleset")"
 PLAN="$("${APPS_RUN[@]}" "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
-grep -qx 'looper-beta-9:' <<<"$PLAN" && ! grep -qE '^looper-alpha-[0-9]+:' <<<"$PLAN" || fail "plan: $(grep '^looper-' <<<"$PLAN")"
+vm_works beta#9 && ! vm_works 'alpha#[0-9]*' || fail "plan: $(cat "$FIX/err")"
 # A check that cannot run (GitHub down, say) refuses too: never a report on a main it could not read.
-rm "$FIX/started" "$FIX/ruleset-alpha" "$FIX/issues/beta-9.json" "$FIX/issues/alpha-6.json"
+rm "$FIX/ruleset-alpha" "$FIX/issues/beta-9.json"
 printf '#!/usr/bin/env bash\necho "[t] FATAL tacplus-dev/alpha: could not list its rulesets" >&2; exit 2\n' > "$FIX/ruleset-fails"; chmod +x "$FIX/ruleset-fails"
 OUT="$("${APPS_RUN[@]}" LOOPER_RULESET="$FIX/ruleset-fails" "$ROOT/looper-dispatch" run 2>&1)" || fail "run failed: $OUT"
 ! started || fail "started with a check that could not run: $OUT"
@@ -1299,117 +1205,45 @@ started || fail "without the apps, not started: $OUT"
 [[ ! -s "$FIX/ruleset" ]] || fail "checked without the apps: $(cat "$FIX/ruleset")"
 pass
 
-# The manager split in two (looper#90): with the apps, a repository whose
-# gates do not run as build jobs gets two jobs for its batch, ahead of its
-# reports: looper-<repo>-verdict (looper-report: the gates, staging) and
-# looper-<repo>-manager (looper-manager: main), which needs the verdict's
-# artifacts; both on main's resource group. A pinned repository, when the
-# project has the build trigger, keeps the one manager (looper#71). A pair
-# already active is not planned again: the kicker starts the next batch.
-scenario apps-plan-split
-issue alpha 6 OPEN "Land it." looper:landing
-issue beta 2 OPEN "Land it." looper:landing
-split_plan() { PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN "${APPS[@]}" "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"; }
-job_of() { awk -v j="$1:" '$0 == j { on = 1; next } /^[a-z]/ { on = 0 } on' <<<"$PLAN"; }
-split_plan
-[[ "$(grep -oE '^looper-alpha-[0-9a-z]+' <<<"$PLAN" | paste -sd' ')" == "looper-alpha-verdict looper-alpha-manager looper-alpha-4" ]] \
-  || fail "alpha's jobs: $(grep '^looper-' <<<"$PLAN")"
-v="$(job_of looper-alpha-verdict)"; m="$(job_of looper-alpha-manager)"
-grep -qx '  environment: {name: looper-report, action: prepare}' <<<"$v" || fail "the verdict's environment: $v"
-grep -qx '    - repo-looper --repo alpha --verdict looper-verdict' <<<"$v" || fail "the verdict's script: $v"
-grep -qx '    paths: \[looper-runs/, looper-verdict/\]' <<<"$v" || fail "the verdict's artifacts: $v"
-grep -qx '  resource_group: looper-alpha-main' <<<"$v" || fail "the verdict's group: $v"
-grep -qx '  environment: {name: looper-manager, action: prepare}' <<<"$m" || fail "the manager's environment: $m"
-grep -qx '    - repo-looper --repo alpha --merge looper-verdict' <<<"$m" || fail "the manager's script: $m"
-grep -qx '  needs: \[{job: looper-alpha-verdict, artifacts: true}\]' <<<"$m" || fail "the manager's needs: $m"
-grep -qx '  resource_group: looper-alpha-main' <<<"$m" || fail "the manager's group: $m"
-grep -qx 'looper-beta-verdict:' <<<"$PLAN" && grep -qx 'looper-beta-manager:' <<<"$PLAN" || fail "beta: $(grep '^looper-' <<<"$PLAN")"
-# A pinned repository with the build trigger: its one manager, as before.
-mkdir -p "$FIX/contents"; echo "build: x" > "$FIX/contents/alpha-build.lock"
-split_plan BUILD_TRIGGER_TOKEN=glptt-x
-grep -qx 'looper-alpha-verdict:' <<<"$PLAN" && fail "a pinned repository split: $(grep '^looper-' <<<"$PLAN")"
-grep -qx '    - repo-looper --repo alpha --manage' <<<"$(job_of looper-alpha-manager)" || fail "alpha's manager: $(job_of looper-alpha-manager)"
-grep -qx 'looper-beta-verdict:' <<<"$PLAN" || fail "beta, unpinned, not split: $(grep '^looper-' <<<"$PLAN")"
-# Pinned, but no trigger: its gates would run in a job, so split.
-split_plan
-grep -qx 'looper-alpha-verdict:' <<<"$PLAN" || fail "pinned without the trigger, not split: $(grep '^looper-' <<<"$PLAN")"
-# A batch under way, its verdict running or its manager waiting: no second pair.
-for j in "looper-alpha-verdict running" "looper-alpha-manager created"; do
-  jobs "$j"; split_plan
-  ! grep -qE '^looper-alpha-(verdict|manager):' <<<"$PLAN" || fail "a second batch beside $j: $(grep '^looper-' <<<"$PLAN")"
-  grep -qx 'looper-alpha-4:' <<<"$PLAN" || fail "no report beside $j"
-done
-pass
-
 # The in-cluster runners (looper#84; tacplus-dev/roadmap decisions/only-vms-are-k8s-nodes-2026-11-04.md): once the
-# project has the trigger and the apps, every job of every repository runs on the control runner, `arm64, control`,
-# each pod with its kind's requests and limits (GitLab's KUBERNETES_* variables, within that runner's ceilings),
-# but its managers (a manager, a split batch's verdict and merge) on the manager runner, `arm64, manager` (looper#236,
-# tacplus-dev/cluster#60: never queued behind reports), and no per-repository tag override is read: none of them
-# runs Docker. A pinned repository's gates are build jobs; an unpinned one's report, land and verdict stop at once and say to pin it first (looper#73), and its scan has no
-# container runtime: nothing of it stays on the VM pools (looper#274). Without the trigger, a job takes its tags
-# (above), else the control runner's. A control job's retry: is as before: it resumes from its checkpoint.
+# project has the trigger and the apps, every scan of every repository runs on the control runner, `arm64, control`,
+# each pod with a scan's requests and limits (GitLab's KUBERNETES_* variables, within that runner's ceilings), and no
+# per-repository tag override is read: its model has no container runtime (looper#73), and nothing of it stays on the
+# VM pools (looper#274). Without the trigger, a scan takes its tags (above), else the control runner's. A control
+# job's retry is as before: it resumes from its checkpoint. No manager runner (looper#236) any more: the managers
+# went (looper#273), and no planned job carries `manager`.
 scenario plan-control
-issue tacplus 5 OPEN "Go." approved
-issue alpha 6 OPEN "Land it." looper:landing
 mkdir -p "$FIX/contents"; echo "build: x" > "$FIX/contents/alpha-build.lock"
-control_plan() { PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN -u LOOPER_JOB_TAGS -u BUILD_TRIGGER_TOKEN "${APPS[@]}" LOOPER_JOB_TAGS_tacplus="arm64, big" "$@" \
+printf '%s\n' alpha tacplus > "$FIX/repos"
+control_plan() { PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN -u LOOPER_JOB_TAGS -u BUILD_TRIGGER_TOKEN "${APPS[@]}" "$@" \
   LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
   sed -n 's/^  tags: \[\(.*\)\]$/\1/p' <<<"$PLAN" >> "$FIX/plan-tags"; }
 vars_of() { awk -v j="$1:" '$0 == j {f=1; next} /^[^ ]/ {f=0} f && /^  variables:/ {v=1; next} f && /^  [a-z]/ {v=0} f && v {sub(/^    /, ""); print}' <<<"$PLAN" | paste -sd' '; }
-REPORT_REQ='KUBERNETES_CPU_REQUEST: 150m KUBERNETES_MEMORY_REQUEST: 512Mi KUBERNETES_CPU_LIMIT: 1500m KUBERNETES_MEMORY_LIMIT: 4Gi'
-MANAGER_REQ='KUBERNETES_CPU_REQUEST: 250m KUBERNETES_MEMORY_REQUEST: 256Mi KUBERNETES_CPU_LIMIT: 1 KUBERNETES_MEMORY_LIMIT: 2Gi'
-control_plan BUILD_TRIGGER_TOKEN=glptt-x
-[[ "$(tags_of alpha-4)" == "[arm64, control]" ]] || fail "alpha's report: $(tags_of alpha-4): $PLAN"
-[[ "$(vars_of looper-alpha-4)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $REPORT_REQ" ]] || fail "alpha's report's requests: $(vars_of looper-alpha-4)"
-[[ "$(tags_of alpha-manager)" == "[arm64, manager]" ]] || fail "alpha's manager: $(tags_of alpha-manager)"
-[[ "$(vars_of looper-alpha-manager)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $MANAGER_REQ" ]] || fail "alpha's manager's requests: $(vars_of looper-alpha-manager)"
-grep -qx '    - repo-looper --repo alpha --manage' <<<"$(job_of looper-alpha-manager)" || fail "alpha's manager: $(job_of looper-alpha-manager)"
-# tacplus, unpinned: its report on the control runner, its override unread, and its split batch's verdict and merge
-# on the manager runner, with a manager's requests (its verdict stops at once: it pins nothing, looper#73).
-[[ "$(tags_of tacplus-5)" == "[arm64, control]" ]] || fail "tacplus's report: $(tags_of tacplus-5)"
-[[ "$(vars_of looper-tacplus-5)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $REPORT_REQ" ]] || fail "tacplus's report's requests: $(vars_of looper-tacplus-5)"
-[[ "$(tags_of tacplus-verdict)" == "[arm64, manager]" && "$(tags_of tacplus-manager)" == "[arm64, manager]" ]] || fail "tacplus's batch: $(tags_of tacplus-verdict) $(tags_of tacplus-manager)"
-[[ "$(vars_of looper-tacplus-verdict)" == *"$MANAGER_REQ" && "$(vars_of looper-tacplus-manager)" == *"$MANAGER_REQ" ]] \
-  || fail "tacplus's batch's requests: $(vars_of looper-tacplus-verdict) / $(vars_of looper-tacplus-manager)"
-# A control job's retry is a control job's: it resumes from its checkpoint; no job asks for a VM tag it is not given.
-grep -qx '    when: \[runner_system_failure, scheduler_failure, unknown_failure\]' <<<"$(job_of looper-alpha-4)" || fail "alpha's retry: $(job_of looper-alpha-4)"
-! grep -q stuck_or_timeout <<<"$PLAN" || fail "a control job retried on its own timeout: $PLAN"
-grep -qF 'planned looper-alpha-4 (5h, tags arm64, control, resource_group looper-alpha-4)' "$FIX/err" || fail "the plan's log: $(cat "$FIX/err")"
-# tacplus pinned: its batch is one manager, on the manager runner.
-echo "tacplus: x" > "$FIX/contents/tacplus-tacplus.lock"
-control_plan BUILD_TRIGGER_TOKEN=glptt-x
-[[ "$(tags_of tacplus-5)" == "[arm64, control]" && "$(tags_of tacplus-manager)" == "[arm64, manager]" ]] || fail "tacplus pinned: $(tags_of tacplus-5) $(tags_of tacplus-manager)"
-! grep -q 'looper-tacplus-verdict:' <<<"$PLAN" || fail "tacplus pinned, still split: $(grep '^looper-' <<<"$PLAN")"
-rm "$FIX/contents/tacplus-tacplus.lock"
-# The control and manager tags and a kind's requests are the instance's to set; with the trigger, LOOPER_JOB_TAGS is not read.
-control_plan BUILD_TRIGGER_TOKEN=glptt-x LOOPER_CONTROL_TAGS="arm64, ctl" LOOPER_REQUESTS_report="1 2Gi 1500m 4Gi" LOOPER_JOB_TAGS="arm64, other"
-[[ "$(tags_of alpha-4)" == "[arm64, ctl]" && "$(tags_of alpha-manager)" == "[arm64, manager]" && "$(tags_of tacplus-5)" == "[arm64, ctl]" ]] || fail "LOOPER_CONTROL_TAGS: $(tags_of alpha-4) $(tags_of tacplus-5)"
-[[ "$(vars_of looper-alpha-4)" == *'KUBERNETES_CPU_REQUEST: 1 KUBERNETES_MEMORY_REQUEST: 2Gi KUBERNETES_CPU_LIMIT: 1500m KUBERNETES_MEMORY_LIMIT: 4Gi' ]] || fail "LOOPER_REQUESTS_report: $(vars_of looper-alpha-4)"
-control_plan BUILD_TRIGGER_TOKEN=glptt-x LOOPER_MANAGER_RUNNER_TAGS="arm64, mgr"
-[[ "$(tags_of alpha-4)" == "[arm64, control]" && "$(tags_of alpha-manager)" == "[arm64, mgr]" ]] || fail "LOOPER_MANAGER_RUNNER_TAGS: $(tags_of alpha-4) $(tags_of alpha-manager)"
-# Without the trigger a pinned repository's jobs have no build jobs (looper#71): its tags, else the control runner's.
-control_plan
-[[ "$(tags_of alpha-4)" == "[arm64, control]" && "$(tags_of alpha-manager)" == "[arm64, control]" ]] || fail "without the trigger: $(tags_of alpha-4) $(tags_of alpha-manager)"
-[[ "$(vars_of looper-alpha-4)" == *"$REPORT_REQ" ]] || fail "without the trigger, on the control runner without requests: $(vars_of looper-alpha-4)"
-[[ "$(tags_of tacplus-5)" == "[arm64, big]" ]] || fail "without the trigger, tacplus's override unread: $(tags_of tacplus-5)"
-! grep -q KUBERNETES_ <<<"$(job_of looper-tacplus-5)" || fail "requests off the control runner: $(job_of looper-tacplus-5)"
-# Every scan on the control runner with a model's requests (a report's), pinned or not (an unpinned one's model has
-# no container runtime either, looper#73), its override unread.
-printf '%s\n' alpha tacplus > "$FIX/repos"
+job_of() { awk -v j="$1:" '$0 == j { on = 1; next } /^[a-z]/ { on = 0 } on' <<<"$PLAN"; }
+SCAN_REQ='KUBERNETES_CPU_REQUEST: 150m KUBERNETES_MEMORY_REQUEST: 512Mi KUBERNETES_CPU_LIMIT: 1500m KUBERNETES_MEMORY_LIMIT: 4Gi'
+# Every scan on the control runner with a model's requests, pinned or not (an unpinned one's model has no container
+# runtime either, looper#73), its override unread.
 control_plan BUILD_TRIGGER_TOKEN=glptt-x CI_PIPELINE_SOURCE=schedule LOOPER_SCAN_TAGS_alpha="arm64, lab"
 [[ "$(tags_of scan-alpha)" == "[arm64, control]" ]] || fail "alpha's scan: $(tags_of scan-alpha): $PLAN"
-[[ "$(vars_of looper-scan-alpha)" == *"$REPORT_REQ" ]] || fail "alpha's scan's requests: $(vars_of looper-scan-alpha)"
+[[ "$(vars_of looper-scan-alpha)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $SCAN_REQ" ]] || fail "alpha's scan's requests: $(vars_of looper-scan-alpha)"
 [[ "$(tags_of scan-tacplus)" == "[arm64, control]" ]] || fail "tacplus's scan: $(tags_of scan-tacplus)"
-[[ "$(vars_of looper-scan-tacplus)" == *"$REPORT_REQ" ]] || fail "tacplus's scan's requests: $(vars_of looper-scan-tacplus)"
-control_plan BUILD_TRIGGER_TOKEN=glptt-x CI_PIPELINE_SOURCE=schedule LOOPER_REQUESTS_scan="1 2Gi 1500m 4Gi"
+[[ "$(vars_of looper-scan-tacplus)" == *"$SCAN_REQ" ]] || fail "tacplus's scan's requests: $(vars_of looper-scan-tacplus)"
+# A control job's retry is a control job's: it resumes from its checkpoint; no job asks for a VM tag it is not given.
+grep -qx '    when: \[runner_system_failure, scheduler_failure, unknown_failure\]' <<<"$(job_of looper-scan-alpha)" || fail "alpha's retry: $(job_of looper-scan-alpha)"
+! grep -q stuck_or_timeout <<<"$PLAN" || fail "a control job retried on its own timeout: $PLAN"
+grep -qF 'planned looper-scan-alpha (5h, tags arm64, control, resource_group looper-alpha)' "$FIX/err" || fail "the plan's log: $(cat "$FIX/err")"
+# The control tags and a kind's requests are the instance's to set; with the trigger, LOOPER_JOB_TAGS is not read.
+control_plan BUILD_TRIGGER_TOKEN=glptt-x CI_PIPELINE_SOURCE=schedule LOOPER_CONTROL_TAGS="arm64, ctl" LOOPER_REQUESTS_scan="1 2Gi 1500m 4Gi" LOOPER_JOB_TAGS="arm64, other"
+[[ "$(tags_of scan-alpha)" == "[arm64, ctl]" && "$(tags_of scan-tacplus)" == "[arm64, ctl]" ]] || fail "LOOPER_CONTROL_TAGS: $(tags_of scan-alpha) $(tags_of scan-tacplus)"
 [[ "$(vars_of looper-scan-alpha)" == *'KUBERNETES_CPU_REQUEST: 1 KUBERNETES_MEMORY_REQUEST: 2Gi KUBERNETES_CPU_LIMIT: 1500m KUBERNETES_MEMORY_LIMIT: 4Gi' ]] \
   || fail "LOOPER_REQUESTS_scan: $(vars_of looper-scan-alpha)"
-control_plan CI_PIPELINE_SOURCE=schedule
+# Without the trigger: its override, else the control runner's, with its requests there, none off it.
+control_plan CI_PIPELINE_SOURCE=schedule LOOPER_SCAN_TAGS_tacplus="arm64, big"
 [[ "$(tags_of scan-alpha)" == "[arm64, control]" ]] || fail "alpha's scan without the trigger: $(tags_of scan-alpha)"
+[[ "$(vars_of looper-scan-alpha)" == *"$SCAN_REQ" ]] || fail "without the trigger, on the control runner without requests: $(vars_of looper-scan-alpha)"
+[[ "$(tags_of scan-tacplus)" == "[arm64, big]" ]] || fail "without the trigger, tacplus's override unread: $(tags_of scan-tacplus)"
+! grep -q KUBERNETES_ <<<"$(job_of looper-scan-tacplus)" || fail "requests off the control runner: $(job_of looper-scan-tacplus)"
 # Nothing to plan: the one job that says so runs on the control runner, with the trigger or without.
-rm "$FIX/issues/tacplus-5.json" "$FIX/issues/alpha-6.json"; jobs "looper-alpha-4 running"
 control_plan BUILD_TRIGGER_TOKEN=glptt-x LOOPER_JOB_TAGS="arm64, other"
 [[ "$(tags_of none)" == "[arm64, control]" ]] || fail "looper-none: $(tags_of none): $PLAN"
 control_plan
@@ -1417,64 +1251,38 @@ control_plan
 control_plan LOOPER_JOB_TAGS="arm64, other"
 [[ "$(tags_of none)" == "[arm64, other]" ]] || fail "looper-none, the instance's tags: $(tags_of none)"
 # The kicker and the plan never share a runner with what the plan starts (looper#222): GitLab gives a job to any
-# runner holding all its tags, so neither the kick jobs' tag set nor any planned job's (a report, manager, scan,
-# verdict or looper-none, each placement above) holds the other: a full control runner never holds a kick back.
+# runner holding all its tags, so neither the kick jobs' tag set nor any planned job's (a scan or looper-none, each
+# placement above) holds the other: a full control runner never holds a kick back.
 kick="$(sed -n '/^\.kick:$/,/^[^ ]/s/^  tags: \[\(.*\)\]$/\1/p' "$ROOT/ci/tacplus-dev.gitlab-ci.yml")"
 [[ -n "$kick" ]] || fail "no .kick tags in ci/tacplus-dev.gitlab-ci.yml"
 holds() { local t; for t in ${2//,/ }; do [[ " ${1//,/ } " == *" $t "* ]] || return 1; done; }   # set $1 holds every tag of $2
 [[ -s "$FIX/plan-tags" ]] || fail "no planned job's tags"
 while read -r t; do
   ! holds "$t" "$kick" && ! holds "$kick" "$t" || fail "the kick jobs' tags [$kick] and a planned job's [$t] share a runner"
+  [[ " ${t//,/ } " != *" manager "* ]] || fail "a planned job carries manager: [$t]"
 done < <(sort -u "$FIX/plan-tags")
-# A build-jobs repository's manager carries `manager`, the tags of ci/tacplus-dev.gitlab-ci.yml's .manager, with
-# its requests (looper#236, tacplus-dev/cluster#60); a report, a scan and looper-none never carry it, so a manager
-# never waits behind a report for a slot.
-manager="$(sed -n '/^\.manager:$/,/^[^ ]/s/^  tags: \[\(.*\)\]$/\1/p' "$ROOT/ci/tacplus-dev.gitlab-ci.yml")"
-[[ "$manager" == "arm64, manager" ]] || fail "ci/tacplus-dev.gitlab-ci.yml's .manager tags: [$manager]"
-mreq="$(awk '$0 == ".manager:" {f=1; next} /^[^ ]/ {f=0} f && /^    KUBERNETES_/ {sub(/^    /, ""); print}' "$ROOT/ci/tacplus-dev.gitlab-ci.yml" | paste -sd' ')"
-only_managers() { # every planned job whose tags hold `manager` is a manager (or a split batch's verdict)
-  local j; for j in $(grep -oE '^looper-[a-z0-9-]+' <<<"$PLAN"); do
-    [[ " $(tags_of "${j#looper-}" | tr -d '[],') " != *" manager "* || "$j" == *-manager || "$j" == *-verdict ]] || fail "$j carries manager: $(tags_of "${j#looper-}")"
-  done; }
-jobs; issue alpha 7 OPEN "Go." approved; issue alpha 6 OPEN "Land it." looper:landing
-control_plan BUILD_TRIGGER_TOKEN=glptt-x
-[[ "$(tags_of alpha-manager)" == "[$manager]" ]] || fail "alpha's manager not on .manager's tags: $(tags_of alpha-manager): $PLAN"
-[[ "$(vars_of looper-alpha-manager)" == "LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs $mreq" ]] || fail "alpha's manager's requests not .manager's [$mreq]: $(vars_of looper-alpha-manager)"
-[[ "$(tags_of alpha-7)" == "[arm64, control]" ]] || fail "alpha's report: $(tags_of alpha-7): $PLAN"
-only_managers
-control_plan BUILD_TRIGGER_TOKEN=glptt-x CI_PIPELINE_SOURCE=schedule
-[[ "$(tags_of scan-alpha)" == "[arm64, control]" ]] || fail "alpha's scan: $(tags_of scan-alpha)"
-only_managers
+! grep -qx '\.manager:' "$ROOT/ci/tacplus-dev.gitlab-ci.yml" || fail "ci/tacplus-dev.gitlab-ci.yml still has .manager"
 pass
 
 # No looper job on the VM pools (looper#274; tacplus-dev/cloud#113 retires them): with tacplus-dev's looper-plan
 # variables, the apps and the trigger, the plan of every repository of the org, pinned (tacplus.lock, build.lock)
-# or not (roadmap), names no `autoscale` tag: its reports, managers, a split batch's verdict and merge, its scans,
-# looper-none and looper-held. Nor does the pipeline file, nor looper-dispatch, name one outside a comment.
+# or not (roadmap), names no `autoscale` tag: its scans, looper-none and looper-held. Nor does the pipeline file,
+# nor looper-dispatch, name one outside a comment.
 scenario plan-no-pool
 rm "$FIX/issues/alpha-4.json"
 issue roadmap 3 OPEN "Go." approved
-issue roadmap 4 OPEN "Land it." looper:landing
 issue fleetbox 5 OPEN "Go." approved
-issue fleetbox 6 OPEN "Land it." looper:landing
-issue tacplus 7 OPEN "Go." approved
-issue looper 8 OPEN "Land it." looper:landing
 mkdir -p "$FIX/contents"; echo "build: x" > "$FIX/contents/fleetbox-build.lock"; echo "build: x" > "$FIX/contents/looper-build.lock"
 echo "tacplus: x" > "$FIX/contents/tacplus-tacplus.lock"
 printf '%s\n' roadmap fleetbox tacplus looper > "$FIX/repos"
 org_plan() { PLAN="$(env -u CI_PIPELINE_SOURCE -u GH_TOKEN -u LOOPER_JOB_TAGS "${CLEAN[@]}" "${plan_vars[@]}" "${APPS[@]}" BUILD_TRIGGER_TOKEN=glptt-x "$@" \
   LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok "$ROOT/looper-dispatch" plan 2>"$FIX/err")" || fail "plan failed: $(cat "$FIX/err")"
   ! grep -n autoscale <<<"$PLAN" || fail "a job on a VM pool ($*): $PLAN"
-  [[ "$(sed -n 's/^  tags: //p' <<<"$PLAN" | sort -u | grep -vx '\[arm64, manager\]')" == "[arm64, control]" ]] \
-    || fail "off the control and manager runners ($*): $(grep '^  tags:' <<<"$PLAN" | sort -u)"; }
+  [[ "$(sed -n 's/^  tags: //p' <<<"$PLAN" | sort -u)" == "[arm64, control]" ]] || fail "off the control runner ($*): $(grep '^  tags:' <<<"$PLAN" | sort -u)"; }
 org_plan
-for j in roadmap-3 roadmap-verdict roadmap-manager fleetbox-5 fleetbox-manager tacplus-7 tacplus-manager looper-manager; do
-  grep -qx "looper-$j:" <<<"$PLAN" || fail "looper-$j not planned: $(grep '^looper-' <<<"$PLAN")"
-done
+grep -qx 'looper-none:' <<<"$PLAN" || fail "nothing to plan: $PLAN"
 org_plan CI_PIPELINE_SOURCE=schedule
 [[ "$(grep -c '^looper-scan-' <<<"$PLAN")" == 4 ]] || fail "the scans: $(grep '^looper-' <<<"$PLAN")"
-find "$FIX/issues" -name '*.json' ! -name roadmap-3.json -delete; jobs "looper-roadmap-3 running"; org_plan
-grep -qx 'looper-none:' <<<"$PLAN" || fail "nothing to plan: $PLAN"
 RESET="$(date -u -d 2026-11-15T03:00:00Z +%s)"; echo "$(( RESET - 75600 ))" > "$FIX/clock"; hold_issue "$RESET"; org_plan
 grep -qx 'looper-held:' <<<"$PLAN" || fail "held: $PLAN"
 ! grep -v '^ *#' "$ROOT/ci/tacplus-dev.gitlab-ci.yml" "$ROOT/looper-dispatch" | grep -n autoscale || fail "a VM pool's tag outside a comment"
@@ -1525,11 +1333,13 @@ pass
 
 # A project on its own looper VM (looper#241): its ready issue starts its VM
 # (its group sized 0 -> 1), and neither the kicker nor the plan gives it a
-# report job here; its lands still get their manager. A VM that cannot be read
-# or started never stalls the repository: its reports run here, as before.
+# report job here (looper#273). A VM that cannot be
+# read or started leaves its issues waiting for it, said (vm-down, below).
 VMENV=(LOOPER_VM_REPOS=alpha LOOPER_TOKEN="$TMP/bin/looper-token-stub" LOOPER_REPORT_APP_ID=7 GCP_WIF_PROVIDER=projects/1/locations/global/workloadIdentityPools/p/providers/r)
 vm_plan() { env -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
   "$ROOT/looper-dispatch" plan 2>"$FIX/err"; }
+vm_kick() { OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
+  "$ROOT/looper-dispatch" run 2>&1)" || fail "the kick failed: $OUT"; }
 scenario vm-kick
 echo 0 > "$FIX/vm-alpha"
 OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
@@ -1584,19 +1394,24 @@ OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" LOOP
 pass
 scenario vm-plan
 echo 1 > "$FIX/vm-alpha"
-issue alpha 6 OPEN "Land it." looper:landing
 PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-grep -q '^looper-alpha-4:' <<<"$PLAN" && fail "a report job was planned for a VM project: $PLAN"
-grep -q '^looper-alpha-manager:' <<<"$PLAN" || fail "the VM project's lands got no manager: $PLAN"
+[[ "$(grep -E '^looper-' <<<"$PLAN" | paste -sd' ')" == "looper-none:" ]] || fail "a report or a manager planned: $PLAN"
+vm_works alpha#4 || fail "alpha#4 not its VM's: $(cat "$FIX/err")"
 [[ ! -s "$FIX/vm-calls" ]] || fail "a running VM was resized: $(cat "$FIX/vm-calls")"
 pass
-scenario vm-fallback
+# Its VM not started (no group, no Google token): no report here, where it
+# could not land (looper#273); the issue waits for its VM, said.
+scenario vm-down
 PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-grep -q '^looper-alpha-4:' <<<"$PLAN" || fail "no VM group, and no report planned: $PLAN"
-grep -qF "alpha's looper VM did not start" "$FIX/err" || fail "the fallback is not logged: $(cat "$FIX/err")"
+! grep -q '^looper-alpha-4:' <<<"$PLAN" && grep -qx 'looper-none:' <<<"$PLAN" || fail "a report planned with its VM down: $PLAN"
+grep -qF "alpha#4 is not planned: alpha's looper VM did not start (" "$FIX/err" && grep -qF "cannot land since the managers are retired (looper#273): the issue waits for its VM" "$FIX/err" ||
+  fail "the log: $(cat "$FIX/err")"
 touch "$FIX/no-gcp"; echo 0 > "$FIX/vm-alpha"
 PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-grep -q '^looper-alpha-4:' <<<"$PLAN" && grep -qF 'no Google access token' "$FIX/err" || fail "no token, and no fallback: $PLAN $(cat "$FIX/err")"
+! grep -q '^looper-alpha-4:' <<<"$PLAN" && grep -qF "did not start (no Google access token" "$FIX/err" || fail "no token: $PLAN $(cat "$FIX/err")"
+vm_kick
+! started || fail "started with its VM down: $OUT"
+grep -qF "alpha#4 is not started: alpha's looper VM did not start (no Google access token" <<<"$OUT" && grep -qF "the issue waits for its VM" <<<"$OUT" || fail "the log: $OUT"
 pass
 
 # A VM report's merge request (looper#250): each pass, one open gets its build
@@ -1612,8 +1427,6 @@ pull() { # k head-branch state sha body
       state: (if $st == "open" then "open" else "closed" end), merged_at: (if $st == "merged" then "2026-11-26T00:00:00Z" else null end),
       merge_commit_sha: (if $st == "merged" then $s else null end)}' > "$FIX/pulls/alpha-$1.json"
 }
-vm_kick() { OUT="$(env -u CI_API_V4_URL -u CI_PIPELINE_SOURCE -u GH_TOKEN "${VMENV[@]}" "$@" LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" HOME="$FIX/home" FIX="$FIX" GITLAB_TOKEN=tok \
-  "$ROOT/looper-dispatch" run 2>&1)" || fail "the kick failed: $OUT"; }
 # A group with a stopped VM (looper#339: a manual standby group, which keeps
 # its VM's cache disk) has that VM started, never a resize, which would make a
 # second VM from the template on an empty disk; the plan does the same. A
@@ -1707,53 +1520,22 @@ pass
 # Without a VM no pass reads merge requests.
 scenario no-vm-no-mr
 issue alpha 5 OPEN "Fix it too." approved looper:merge-request
-dispatch run
+VMS= dispatch run
 ! grep -q 'looper:merge-request\|pulls' "$FIX/gh" || fail "read merge requests with no VM: $(cat "$FIX/gh")"
 pass
-# A VM project's report planned here (its VM did not start) claims its issue (looper#250).
-scenario vm-fallback-claims
-PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-grep -A40 '^looper-alpha-4:' <<<"$PLAN" | grep -q '    LOOPER_CLAIM: "1"' || fail "the fallback report does not claim: $PLAN"
-pass
 
-# The managers retired (looper#273): without LOOPER_MANAGERS=1 the plan gives no
-# repository a manager (nor a verdict and merge pair), and no report runs here:
-# one outside a looper VM cannot land. A VM project's issue whose VM did not
-# start waits for it; a repository on no VM is not planned. The kicker starts no
-# pipeline for either, nor for commits queued to land.
-unset LOOPER_MANAGERS
-scenario retired-plan-vm-up
-echo 1 > "$FIX/vm-alpha"
-issue alpha 6 OPEN "Land it." looper:landing
-issue beta 2 OPEN "Land it." looper:landing
-PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-! grep -qE '^looper-[a-z]+-(4|manager|verdict):' <<<"$PLAN" || fail "a report or a manager planned with the managers retired: $PLAN"
-grep -q '^looper-none:' <<<"$PLAN" || fail "nothing to plan, and no job says so: $PLAN"
-pass
-scenario retired-plan-vm-down
-PLAN="$(vm_plan)" || fail "plan failed: $(cat "$FIX/err")"
-! grep -q '^looper-alpha-4:' <<<"$PLAN" || fail "a report planned here with the managers retired: $PLAN"
-grep -qF "alpha#4 is not planned: alpha's looper VM did not start (" "$FIX/err" && grep -qF "cannot land since the managers are retired (looper#273): the issue waits for its VM" "$FIX/err" ||
-  fail "the log: $(cat "$FIX/err")"
-pass
-scenario retired-plan-no-vm
-plan_jobs
-! grep -q '^looper-alpha-' <<<"$PLAN" || fail "a repository on no VM planned with the managers retired: $PLAN"
+# A repository on no looper VM (looper#273): no report runs here, where it
+# could not land, so neither the plan nor the kicker starts anything for its
+# ready issue, and both say why.
+scenario no-vm
+VMS= plan_jobs
+[[ "$(grep -E '^looper-' <<<"$PLAN" | paste -sd' ')" == "looper-none:" ]] || fail "a repository on no VM planned: $PLAN"
 grep -qF "alpha#4 is not planned: alpha is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" "$FIX/err" ||
   fail "the log: $(cat "$FIX/err")"
-pass
-scenario retired-kick
-dispatch run
-! started || fail "started a pipeline for a repository on no VM: $OUT"
+VMS= dispatch run
+! started || fail "started for a repository on no VM: $OUT"
 grep -qF "alpha#4 is not started: alpha is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" <<<"$OUT" || fail "the log: $OUT"
-rm "$FIX/issues/alpha-4.json"; issue beta 2 OPEN "Land it." looper:landing
-dispatch run
-! started || fail "started a pipeline for commits queued to land: $OUT"
-pass
-scenario retired-kick-vm-down
-vm_kick
-! started || fail "started a pipeline for a VM project whose VM did not start: $OUT"
-grep -qF "alpha#4 is not started: alpha's looper VM did not start (" <<<"$OUT" && grep -qF "the issue waits for its VM" <<<"$OUT" || fail "the log: $OUT"
+grep -q 'nothing to start' <<<"$OUT" || fail "the log: $OUT"
 pass
 
 echo "looper-dispatch: all scenarios pass"

@@ -146,7 +146,7 @@ J="$TMP/recap.json"
 q() { jq -r "$1" "$J"; }
 [[ "$(q .window.from) $(q .window.until) $(q .night)" == "2026-11-01T03:00:00Z 2026-11-02T03:00:00Z 2026-11-02" ]] || fail "window: $(q .window)"
 # LOOPER_SUGGEST_PROJECTS' default plus tacplus-dev/cluster, which cannot be read: named, not guessed.
-[[ "$(q '.sources | to_entries | map("\(.key)=\(.value)") | join(" ")')" == "github-actions=ok github-backports=ok github-blockers=ok github-check=ok github-main=ok gitlab:tacplus-dev/build=ok gitlab:tacplus-dev/cluster=unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22 gitlab:tacplus-dev/looper=ok image=ok" ]] ||
+[[ "$(q '.sources | to_entries | map("\(.key)=\(.value)") | join(" ")')" == "github-actions=ok github-backports=ok github-blockers=ok github-check=ok gitlab:tacplus-dev/build=ok gitlab:tacplus-dev/cluster=unavailable: GET projects/tacplus-dev%2Fcluster/jobs: curl exit 22 gitlab:tacplus-dev/looper=ok image=ok" ]] ||
   fail "sources: $(q .sources)"
 [[ "$(q '.projects["tacplus-dev/looper"] | "\(.jobs) \(.status.failed) \(.failures.image_pull) \(.failures.runner_system_failure) \(.failures.timeout)"')" == "25 8 6 1 1" ]] ||
   fail "looper's jobs: $(q '.projects["tacplus-dev/looper"]')"
@@ -230,50 +230,23 @@ unset 'ENVS[-1]'; ENVS+=(LOOPER_MODEL_HIGH=claude-haiku-5-5); recap collect --un
 unset 'ENVS[-1]'
 pass
 
-# The managers, the concurrency and the capacity (looper#72, looper#107), from the managers' logs (looper#70), the
-# kicker's capacity lines and GitHub: tacplus's manager merged #20, #22 (its Cargo.lock conflict
-# regenerated) and #21 (sent back once: redone), red gates on #23, #24 left for the next manager;
-# main red after #22's merge, and reverted. Its builds' queue time apart from their run time
-# (looper#128): queued 10, 120 and 5 minutes, ran 30, 50 and 25; alpha's one build left
-# queued, not started, 20 minutes.
-NAME=collect-managers-concurrency-capacity
-[[ "$(q '.managers.tacplus | "\(.lands) \(.merged) \(.resolved) \(.sent_back) \(.red_gates) \(.deferred) \(.redone) \(.red_main)"')" == '5 3 1 1 1 1 [21] ["3333333"]' ]] ||
-  fail "tacplus's manager: $(q .managers.tacplus)"
-# Report to merge: queued to merged, 75, 240 and 80 minutes; the lands waited 155 minutes for it.
-[[ "$(q '.managers.tacplus | "\(.report_to_merge_minutes.p50) \(.report_to_merge_minutes.p90) \(.waited_hours)"')" == "80 240 2.58" ]] || fail "merge time: $(q .managers.tacplus)"
-[[ "$(q '.managers.tacplus | "\(.builds) \(.build_queue_minutes.p50) \(.build_queue_minutes.p90) \(.build_run_minutes.p50) \(.build_run_minutes.p90) \(.builds_not_started)"')" == "3 10 120 30 50 0" ]] ||
-  fail "tacplus's builds: $(q .managers.tacplus)"
-[[ "$(q '.managers.alpha | "\(.builds) \(.build_queue_minutes.p90) \(.build_run_minutes) \(.builds_not_started) \(.deferred)"')" == "1 20 null 1 1" ]] || fail "alpha's builds: $(q .managers.alpha)"
-[[ "$(q '[.managers.tacplus.merges[] | "#\(.issue) \(.after) \(.set) \(.status)"] | join(", ")')" == "#20 2222222 docs success, #22 3333333 full failure, #21 4444444 full success" ]] ||
-  fail "merges: $(q .managers.tacplus.merges)"
-# A revert is a commit that says so; a message only mentioning one is not.
-[[ "$(q '[.managers.tacplus.reverts[].sha] | join(",")')" == 555555555555 ]] || fail "reverts: $(q .managers.tacplus.reverts)"
-# No build status on alpha's merge: none, not red.
-[[ "$(q '.managers.alpha | "\(.merged) \(.merges[0].status) \(.red_main) \(.reverts)"')" == "1 none [] []" ]] || fail "alpha's manager: $(q .managers.alpha)"
-for k in manager/tacplus/red-main manager/tacplus/reverts manager/tacplus/merge-time; do
-  [[ "$(q ".items[] | select(.key == \"$k\") | .over")" == true ]] || fail "$k: $(q .items)"
-done
-has "$(q '.items[] | select(.key == "manager/tacplus/sent-back") | "\(.over) \(.recovered) \(.summary)"')" "false true tacplus: the manager sent 1 branch back on a conflict, resolved 1 by regenerating; redone: #21"
-lacks "$(q '.items[].key')" "manager/alpha"
-# The merge train's numbers (looper#86): gamma's manager landed 2 of 3 lands in 2 batches (of 3, then 1),
-# red on the first, its round (looper#205) with no land built on its own, bisected (2 builds) to #31,
-# sent back; 4 builds for 2 landed changes.
-[[ "$(q '.managers.gamma | "\(.batches) \(.batch_size.p50) \(.batch_size.max) \(.bisections) \(.rounds) \(.builds) \(.merged) \(.builds_per_land) \(.red_gates) \(.report_to_merge_minutes.p50)"')" == "2 1 3 1 1 4 2 2 1 150" ]] ||
-  fail "gamma's train: $(q .managers.gamma)"
-[[ "$(q '.managers.tacplus | "\(.batches) \(.batch_size) \(.bisections) \(.rounds) \(.builds_per_land)"')" == "0 null 0 0 1" ]] || fail "tacplus's train numbers: $(q .managers.tacplus)"
+# The concurrency and the capacity (looper#72, looper#107), from the kicker's capacity lines; the
+# managers' logs still among the jobs (looper#70) read for nothing: the managers are retired (looper#273).
+NAME=collect-concurrency-capacity
+[[ "$(q 'has("managers")')" == false ]] || fail "managers: $(q .managers)"
+lacks "$(q '.items[].key')" "manager/"
 # The concurrency (looper#107: no caps), from the kicker's 39 passes, 3 minutes each: trace-1500's
 # 25 (the kicker's before looper#107, its cap= not read), tacplus's 6 reports with 6 running in 20 and
 # 2 in 5, alpha's and kernel's 1; trace-1501's 14 (pre-looper#92: no running=, every report running),
-# tacplus's 5. #25 waited 1 h with no report job, #26 1.25 h: wait/tacplus. Kernel's manager 3 lands
-# behind: its backlog, advised after two nights running.
+# tacplus's 5. #25 waited 1 h with no report job, #26 1.25 h: wait/tacplus. Its landing= (the managers'
+# queue) is not read.
 [[ "$(q '.concurrency | "\(.passes) \(.hours) \(.reports.max) \(.reports.mean) \(.running.max) \(.running.mean) \(.waiting_hours)"')" == "39 1.95 8 6.92 8 6.41 2.25" ]] ||
   fail "the concurrency: $(q .concurrency)"
-[[ "$(q '.concurrency.repos.tacplus | "\(.reports.max) \(.reports.mean) \(.running.max) \(.running.mean) \(.waiting_hours) \(.waiting["25"]) \(.waiting["26"]) \(.pool) \(.backlog.p90)"')" == "6 5.64 6 5.13 2.25 1 1.25 tacplus-dev arm64 autoscale-16 2" ]] ||
+[[ "$(q '.concurrency.repos.tacplus | "\(.reports.max) \(.reports.mean) \(.running.max) \(.running.mean) \(.waiting_hours) \(.waiting["25"]) \(.waiting["26"]) \(.pool) \(.backlog)"')" == "6 5.64 6 5.13 2.25 1 1.25 tacplus-dev arm64 autoscale-16 null" ]] ||
   fail "tacplus's concurrency: $(q .concurrency.repos.tacplus)"
-[[ "$(q '.concurrency.repos.alpha | "\(.reports.max) \(.reports.mean) \(.waiting_hours) \(.backlog.p90)"')" == "1 0.64 0 0" ]] || fail "alpha's: $(q .concurrency.repos.alpha)"
+[[ "$(q '.concurrency.repos.alpha | "\(.reports.max) \(.reports.mean) \(.waiting_hours)"')" == "1 0.64 0" ]] || fail "alpha's: $(q .concurrency.repos.alpha)"
 has "$(q '.items[] | select(.key == "wait/tacplus") | "\(.over) \(.wait_hours) \(.running) \(.summary)"')" "true 2.25 null tacplus: ready issues waited 2.25 h with no report job (#25 1 h, #26 1.25 h): no cap holds them back (looper#107), so the kicker, the plan or its runner did not start them; 6 reports at once at most (mean 5.64), 6 running (mean 5.13) over the kicker's 39 passes (threshold 1 h)"
-has "$(q '.items[] | select(.key == "manager/kernel/backlog") | "\(.running) \(.summary)"')" "2 kernel: its manager behind: merge backlog p90 3, max 3 lands; 1 reports at once at most (mean 0.64), 1 running (mean 0.64) over the kicker's 39 passes (threshold 3)"
-lacks "$(q '.items[].key')" "cap/"; lacks "$(q '.items[].key')" "wait/alpha"; lacks "$(q '.items[].key')" "manager/alpha/backlog"
+lacks "$(q '.items[].key')" "cap/"; lacks "$(q '.items[].key')" "wait/alpha"
 lacks "$(q '.items[].evidence[]')" "caps.yaml"
 # Capacity: the queue p90 of every job, the issues whose report waited for room (looper#84): for a VM
 # (tacplus#16 97 minutes, the scan holding nothing; kernel#4 50) or, on the in-cluster control runner, for the
@@ -294,7 +267,7 @@ has "$(q '.items[] | select(.key == "capacity/pods") | "\(.over) \(.summary)"')"
 lacks "$(q '.items[].key')" "capacity/tacplus-dev"
 # The control pods' requests against their use, per kind (looper#165): each pod's CPU mean and memory peak
 # as it logged them at its end; no drift at tonight's requests.
-[[ "$(q '[.requests | to_entries[] | "\(.key) \(.value.pods) \(.value.cpu.requested)/\(.value.cpu.used.p90) \(.value.memory.requested)/\(.value.memory.used.p90)"] | join(", ")')" == "control 1 50/6 256/70, manager 1 50/20 256/90, report 1 100/12 512/340" ]] ||
+[[ "$(q '[.requests | to_entries[] | "\(.key) \(.value.pods) \(.value.cpu.requested)/\(.value.cpu.used.p90) \(.value.memory.requested)/\(.value.memory.used.p90)"] | join(", ")')" == "control 1 50/6 256/70, report 1 100/12 512/340" ]] ||
   fail "the requests: $(q .requests)"
 lacks "$(q '.items[].key')" "requests/"
 [[ "$(LOOPER_RECAP_VM_USD_HOUR=1.5 LOOPER_RECAP_VM_MACHINE=t2a-standard-16 LOOPER_RECAP_NODE_USD_HOUR=0.2 LOOPER_RECAP_NODE_MACHINE=c4a-standard-4 recap collect --until "$UNTIL" 2>/dev/null | jq -r '.capacity | "\(.one_more_vm.machine) \(.one_more_vm.usd_day) \(.one_more_node.machine) \(.one_more_node.usd_day)"')" == "t2a-standard-16 36 c4a-standard-4 4.8" ]] ||
@@ -312,22 +285,14 @@ for k in failures/tacplus-dev/looper/image_pull held/tacplus/limit_outlasts_job 
   has "$(c '.recurring[].key')" "$k"
 done
 # Seen once (the 10-25 night is older than 7), recovered on retry: transient, no advice.
-# The send-back its report redid too.
 # A model the account refused once (looper#136) is transient too: its runs fell back.
-[[ "$(c '.transient | map(.key) | join(" ")')" == "actions/tacplus/nightly failures/tacplus-dev/looper/timeout manager/tacplus/sent-back model_refused/claude-fable-5-1" ]] || fail "transient: $(c .transient)"
+[[ "$(c '.transient | map(.key) | join(" ")')" == "actions/tacplus/nightly failures/tacplus-dev/looper/timeout model_refused/claude-fable-5-1" ]] || fail "transient: $(c .transient)"
 # Seen once, not recovered: noted, no advice (the pod that waited for room under its threshold too, looper#84).
-[[ "$(c '.once | map(.key) | join(" ")')" == "capacity/pods failures/tacplus-dev/build/gate_failure manager/kernel/backlog" ]] || fail "once: $(c .once)"
+[[ "$(c '.once | map(.key) | join(" ")')" == "capacity/pods failures/tacplus-dev/build/gate_failure" ]] || fail "once: $(c .once)"
 lacks "$(c '.recurring[].key')" "timeout"
-# A merge backlog is advised after two nights running over its threshold (looper#72): not kernel's,
-# over tonight and the night before last only; a wait with no report job tonight (looper#107).
-[[ "$(c '.once[] | select(.key == "manager/kernel/backlog") | "\(.running) \(.needs) \(.nights)"')" == "1 2 2" ]] || fail "$(c .once)"
+# A wait with no report job tonight (looper#107).
 [[ "$(c '.recurring[] | select(.key == "wait/tacplus") | "\(.nights) \(.over)"')" == "2 true" ]] || fail "$(c .recurring)"
-for k in manager/tacplus/red-main manager/tacplus/reverts manager/tacplus/merge-time capacity/vm; do has "$(c '.recurring[].key')" "$k"; done
-# Over last night too (three nights running): kernel's backlog is advised.
-mkdir -p "$TMP/h"; cp "$FX"/history/*.json "$TMP/h/"
-jq '.items += [{key: "manager/kernel/backlog", count: 3, over: true, recovered: false, running: 2, summary: "x"}]' "$FX/history/2026-11-01.json" > "$TMP/h/2026-11-01.json"
-[[ "$(recap classify "$J" --history "$TMP/h" | jq -r '.recurring[] | select(.key == "manager/kernel/backlog") | "\(.running) \(.needs)"')" == "3 2" ]] ||
-  fail "kernel's backlog two nights running: $(recap classify "$J" --history "$TMP/h" | jq -c .once)"
+has "$(c '.recurring[].key')" capacity/vm
 pass
 
 # The runs and tokens per model per day (looper#162), the nights before from
@@ -371,17 +336,15 @@ has "$R" "Not read: gitlab:tacplus-dev/cluster"
 # Builds a commit, against the nights before (looper#134): falling.
 [[ "$(c '[.builds_per_commit[] | "\(.night) \(.per_commit)"] | join(", ")')" == "2026-10-31 2.5, 2026-11-01 1.8, 2026-11-02 1" ]] || fail "trend: $(c .builds_per_commit)"
 has "$R" "Builds (looper#134): 1 of 1 commits, 1 a commit (0 built a commit again); the nights before: 2026-11-01 1.8, 2026-10-31 2.5: falling."
-# The managers' scores, the concurrency and the capacity numbers (looper#72, looper#107).
-has "$R" "Managers: alpha 1 merged (queued to landed p50 7, p90 7 min), 1 builds a landed change, conflicts resolved 0 against 0 sent back, red gates 0, main red after 0, reverts 0, redone 0, 1 left for the next, 1 build queued p50 20, p90 20 min, 1 not started; gamma 2 merged (queued to landed p50 150, p90 160 min) in 2 batches (sizes p50 1, max 3), 2 builds a landed change, 1 bisection, 1 red round, conflicts resolved 0 against 0 sent back, red gates 1, main red after 0, reverts 0, redone 0, 4 builds queued p50 5, p90 10 min, ran p50 25, p90 30 min; tacplus 3 merged (queued to landed p50 80, p90 240 min), 1 builds a landed change, conflicts resolved 1 against 1 sent back, red gates 1, main red after 1 (3333333), reverts 1, redone 1 (#21), 1 left for the next, 3 builds queued p50 10, p90 120 min, ran p50 30, p90 50 min."
-has "$R" "Concurrency (no caps, looper#107): over the kicker's 39 passes, at most 8 reports at once (mean 6.92), 8 running (mean 6.41); ready issues waited 2.25 h with no report job. alpha at most 1 (mean 0.64), 1 running, waited 0 h, merge backlog p90 0; kernel at most 1 (mean 0.64), 1 running, waited 0 h, merge backlog p90 3; tacplus at most 6 (mean 5.64), 6 running, waited 2.25 h (#25, #26), merge backlog p90 2."
+# The concurrency and the capacity numbers (looper#72, looper#107); no managers' line (looper#273).
+lacks "$R" "Managers:"; lacks "$R" "backlog"
+has "$R" "Concurrency (no caps, looper#107): over the kicker's 39 passes, at most 8 reports at once (mean 6.92), 8 running (mean 6.41); ready issues waited 2.25 h with no report job. alpha at most 1 (mean 0.64), 1 running, waited 0 h; kernel at most 1 (mean 0.64), 1 running, waited 0 h; tacplus at most 6 (mean 5.64), 6 running, waited 2.25 h (#25, #26)."
 lacks "$R" "Caps:"; lacks "$R" "caps.yaml"
 # The runs and tokens per model (looper#136), the most runs first.
 has "$R" "Models by day (looper#162; claude-fable-5-1's share of the tokens, over 25% named): 2026-11-02 claude-fable-5-1 34.3%, over (1 of 3 runs); 2026-11-01 claude-fable-5-1 75%, over (4 of 6 runs)."
 has "$R" "Models: claude-opus-5-5 2 runs, 3,657,700 tokens (input 1,700, output 46,000, cache read 3,400,000, cache write 210,000); claude-fable-5-1 1 run, 1,911,800 tokens (input 800, output 21,000, cache read 1,800,000, cache write 90,000), refused 1; claude-haiku-5-5 0 runs, 1,200 tokens"
-has "$R" "Capacity: queue p90 20 min over 26 jobs; 4 issues waited 3.13 h for room ([tacplus#16](https://gitlab.com/tacplus-dev/looper/-/jobs/1310) 97 min for a VM, [kernel#4](https://gitlab.com/tacplus-dev/looper/-/jobs/1702) 50 min for a VM, [kernel#5](https://gitlab.com/tacplus-dev/looper/-/jobs/1800) 21 min (20 pending); by repository: kernel 1.18 h, tacplus 1.95 h); the normal pool was full for 1 of 1 pods (1 waited pending); one more t2a-standard-8 VM is about \$7.39 a day (\$0.308 an hour), one more c4a-standard-2 node about \$2.14 a day (\$0.089 an hour). Requests against use (looper#165): control CPU 50m asked, used p50 6, p90 6, max 6m, memory 256Mi asked, used p50 70, p90 70, max 70Mi (1 pod); manager CPU 50m asked, used p50 20, p90 20, max 20m, memory 256Mi asked, used p50 90, p90 90, max 90Mi (1 pod); report CPU 100m asked, used p50 12, p90 12, max 12m, memory 512Mi asked, used p50 340, p90 340, max 340Mi (1 pod)."
+has "$R" "Capacity: queue p90 20 min over 26 jobs; 4 issues waited 3.13 h for room ([tacplus#16](https://gitlab.com/tacplus-dev/looper/-/jobs/1310) 97 min for a VM, [kernel#4](https://gitlab.com/tacplus-dev/looper/-/jobs/1702) 50 min for a VM, [kernel#5](https://gitlab.com/tacplus-dev/looper/-/jobs/1800) 21 min (20 pending); by repository: kernel 1.18 h, tacplus 1.95 h); the normal pool was full for 1 of 1 pods (1 waited pending); one more t2a-standard-8 VM is about \$7.39 a day (\$0.308 an hour), one more c4a-standard-2 node about \$2.14 a day (\$0.089 an hour). Requests against use (looper#165): control CPU 50m asked, used p50 6, p90 6, max 6m, memory 256Mi asked, used p50 70, p90 70, max 70Mi (1 pod); report CPU 100m asked, used p50 12, p90 12, max 12m, memory 512Mi asked, used p50 340, p90 340, max 340Mi (1 pod)."
 has "$R" "- \`wait/tacplus\`: tacplus: ready issues waited 2.25 h with no report job "; has "$R" "(2 of 7 nights, over its threshold tonight, 2.25 h of waiting). No advice tonight."
-has "$(sed -n '/^## Once/,$p' <<<"$R")" "- \`manager/kernel/backlog\`: kernel: its manager behind: "
-has "$(sed -n '/^## Once/,$p' <<<"$R")" "(1 night running; advice after 2)."
 has "$R" "- \`failures/tacplus-dev/looper/image_pull\`: gitlab.com/tacplus-dev/looper: 6 jobs failed with image_pull, 6 recovered on retry (2 of 7 nights, over its threshold tonight, 0.3 h of waiting). Advice: [Fresh VM image](../2026-11-02-fresh-vm-image.md)"
 has "$R" "- \`held/tacplus/limit_outlasts_job\`: "; has "$R" "Advice: covered by tacplus-dev/looper#33: the job sizing"
 has "$R" "- \`scan/tacplus\`: tacplus: its nightly scan held the repository 125 min (threshold 60 min) (1 of 7 nights, over its threshold tonight). No advice tonight."
@@ -597,12 +560,10 @@ has "$(v '.items[] | select(.key == "control-queue/looper-plan") | "\(.over) \(.
 has "$(v '.items[] | select(.key == "control-queue/looper-kick") | "\(.wait_hours) \(.summary)"')" "5.01 looper-kick queued up to 300 min (p90 300, over 2 jobs;"
 pass
 
-# A drift of a kind's requests from its use (looper#165): the request LOOPER_RECAP_REQUEST_RATIO times its
-# pods' p90 or more (#84's 250m and 512Mi for a manager that used 20m and 90Mi: the pool full on paper,
-# idle in fact), or the p90 over the request; a use under the floor (25m, 64Mi) counts as the floor.
+# A drift of a kind's requests from its use (looper#165): the p90 over the request, or the request
+# LOOPER_RECAP_REQUEST_RATIO times its pods' p90 or more (the pool full on paper, idle in fact); a use under
+# the floor (25m, 64Mi) counts as the floor.
 NAME=requests-drift
-variant 1703 's/requested cpu 50m, memory 256Mi$/requested cpu 250m, memory 512Mi/'
-has "$(v '.items[] | select(.key == "requests/manager") | "\(.over) \(.summary)"')" "true manager pods (1): cpu requested 250m, used p50 20m, p90 20m, max 20m: the request 12.5 times the p90, the pool full on paper and idle in fact; memory requested 512Mi, used p50 90Mi, p90 90Mi, max 90Mi: the request 5.7 times the p90"
 variant 1800 's/cpu 12m mean/cpu 180m mean/'
 has "$(v '.items[] | select(.key == "requests/report") | .summary')" "report pods (1): cpu requested 100m, used p50 180m, p90 180m, max 180m: the p90 over the request by more than 10%, the scheduler holding less than the pods use (threshold 5 times, margin 10%;"
 lacks "$(v '.items[] | select(.key == "requests/report") | .summary')" "memory"

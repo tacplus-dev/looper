@@ -12,18 +12,18 @@
 # The deployment is the project's CI variables, masked and protected, never
 # another org's: LOOPER_FORGE (gitlab), LOOPER_ORG (seabeam),
 # LOOPER_FORGE_TOKEN (the seabeam bot's: issues and pushes), GITLAB_TOKEN
-# (read_api: this project's jobs), LOOPER_TRIGGER_TOKEN (environment kicker:
-# this project's trigger), CLAUDE_CODE_OAUTH_TOKEN (the model),
+# (read_api: this project's jobs), CLAUDE_CODE_OAUTH_TOKEN (the model),
 # GIT_AUTHOR_NAME/EMAIL and GIT_COMMITTER_NAME/EMAIL, LOOPER_SCAN_REPOS (the
 # repositories the nightly scan reads) and LOOPER_RUNNER_TAG (the instance's
 # own runner).
 #
 #   schedule "kicker" (hourly)  looper-kick: looper-dispatch run --for 3420, a pass every 3
-#                               minutes; when a repository has a ready issue and no looper job
-#                               of its own, it starts this pipeline through its trigger
-#   trigger, web or api         looper-plan writes a report job per ready issue, up to each
-#                               repository's cap, and its manager (looper-dispatch plan, looper#70),
-#                               and looper-run runs them as a child pipeline
+#                               minutes; it clears looper:in-progress from issues no looper job
+#                               holds, and starts no pipeline: no report runs outside a looper VM
+#                               (LOOPER_VM_REPOS; looper#273: the reports and managers here were
+#                               retired, and deleted in its step 2)
+#   trigger, web or api         looper-plan (looper-dispatch plan) writes no job but the one that
+#                               says so, and looper-run runs it as a child pipeline
 #   schedule "nightly"          looper-scan: repo-looper --scan of each of LOOPER_SCAN_REPOS
 workflow:
   rules:

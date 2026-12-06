@@ -12,8 +12,8 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   of the interim VM runners for a job that still needs Docker (see [Infrastructure](#infrastructure)).
 - **The kicker** (`looper-dispatch`) does no work itself: every 3 minutes, when a ready issue has no report
   job of its own created, pending, waiting for its `resource_group` or running (however many reports its
-  repository has: there are no caps, looper#107), or commits are queued to land and the repository has no manager job, it starts that pipeline
-  ([Managers and direct reports](#managers-and-direct-reports)). It is the pipeline's kicker schedule (description containing `kicker`), hourly,
+  repository has: there are no caps, looper#107), it starts that issue's looper VM
+  ([Reports, and the managers retired](#reports-and-the-managers-retired), [The looper VM](#the-looper-vm)). It is the pipeline's kicker schedule (description containing `kicker`), hourly,
   since gitlab.com runs this group's schedules at most once an hour (Free tier): its job, `looper-kick`,
   runs `looper-dispatch run --for 3420`, a pass every `LOOPER_INTERVAL` (180 seconds) for 57 minutes, and
   fails at the end only if every pass failed: a pass that fails is logged and skipped (looper#178). A
@@ -29,14 +29,11 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   running (`a newer kick (job N) is queued; this one stops`), so kicks that waited for a runner no longer run their
   hours back to back. Nothing else runs when there is no ready issue. During [the looper's hold](#the-usage-limits-hold)
   (the account's usage limit reached, looper#157) a pass starts nothing and says so in one line (`held: the account's
-  usage limit is reached; the looper holds until T (issue): no report and no manager starts before then`), and so
+  usage limit is reached; the looper holds until T (issue): no report starts before then`), and so
   does the plan; the first pass after the reset starts the ready issues again.
-- **The pipeline** plans one job per ready issue (`looper-<repo>-<issue>`, its report), in
-  [priority](#priority) order, every one of them (no per-repository cap, looper#107), and each such repository's manager
-  (`looper-<repo>-manager`), the only job that merges to its main
-  ([Managers and direct reports](#managers-and-direct-reports), looper#70). An issue whose report is
-  created, pending, waiting or running in the project gets no other one, and the plan's log says so (it reads
-  the project's jobs with `GITLAB_TOKEN`; looper#16).
+- **The pipeline** plans the nightly scan of every repository; its reports run on their looper VMs, and it plans
+  no report job and no manager since the managers were retired
+  ([Reports, and the managers retired](#reports-and-the-managers-retired), looper#273).
 - **A run killed outright** (its runner VM gone mid-job, looper#20) never removes `looper:in-progress`.
   The job for that issue (GitLab's automatic retry, say) takes it as a resume, from its checkpoint, when
   no *other* report job of that issue is created, pending, waiting or running: the label is that
@@ -52,11 +49,11 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   A run that cannot read GitLab keeps going: GitLab being down is not the job being gone.
   Its schedules run the kicker and the nightly scan of every repository (told apart by the
   schedule's description, `CI_PIPELINE_SCHEDULE_DESCRIPTION`: the group forbids pipeline variables).
-- **`repo-looper`** is the looper of one repository: a report's job works one issue (`--issue N`; nothing if
-  it is no longer ready), and its manager's (`--manage`) merges the reports' work
-  ([Managers and direct reports](#managers-and-direct-reports)). Each report works its issue in its own clone
-  at origin/main; Claude may run sub-agents in that clone; only the report's top-level run commits, and the
-  manager alone merges, always on main (pre-production; a protected release line with review comes later).
+- **`repo-looper`** is the looper of one repository: a report works one issue (`--issue N`; nothing if
+  it is no longer ready), and its merge request is the merger's to merge
+  ([Reports, and the managers retired](#reports-and-the-managers-retired)). Each report works its issue in its own clone
+  at origin/main-green; Claude may run sub-agents in that clone; only the report's top-level run commits, and the
+  merger alone merges, always on main (pre-production; a protected release line with review comes later).
   Bug fixes on repositories with release branches are also offered as backport pull requests.
   Each run's record (`prompt.md`, `claude.log`) is uploaded as the job's artifacts (`looper-runs/`,
   kept 30 days, also when the job fails): the runner VM is gone after the job, so the issue comments
@@ -65,8 +62,8 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   gates failing on main, a STATE.md `Blocked on` that names a closed
   issue, main's ruleset failing `looper-ruleset check`: looper#233); never a floor move nor a relock of tacplus's own pins,
   which follow tacplus main's build (looper#342). A base image behind its tag's digest, and its model's fixes of the CI tools'
-  advisories, are one `bug` whose land the looper queues for the manager, which lands it on the gates (looper#212,
-  looper#226). Mechanical fixes are filed `approved`,
+  advisories, are one `bug` whose merge request the looper opens, which the merger merges on its gates (looper#212,
+  looper#226, looper#273). Mechanical fixes are filed `approved`,
   the rest `needs-decision`; ideas for new behaviour go to PROPOSALS.md (see [Bug or feature](#bug-or-feature)).
   The platform roadmap's own nightly scan is instead the suggestion pass for the whole platform: up to 5 evidenced
   suggestions a night in tacplus-dev/roadmap `suggestions/`, for Jody's daily review. See [Suggestions](#suggestions).
@@ -446,173 +443,53 @@ tests/repo-looper.test.sh      # scan-pin-from: a release Dockerfile's floating 
 tests/repo-looper.test.sh      # scan-maintenance: build.lock's CI image and a FROM of the tacplus build image at a release line never moved (#342), a dated FROM no release branch holds main's, unread with main-green (#344); the model's CI tool fixes (a bump, an exception) landed as one land on one issue naming the advisories, its other changes left out; at work already, the model told and nothing pushed (#226)
 ```
 
-### Managers and direct reports
+### Reports, and the managers retired
 
-**The managers are retired** (looper#273; step 6 of `tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`,
-Jody, 2026-11-30: "yes to both"). A looper VM's report opens a merge request ([The merge request](#the-merge-request)),
-[the merger](#the-merger) merges it and [the rolling check](#the-rolling-check-of-main) checks main, so nothing queues
-with a manager any more, and this section is the old flow, kept whole behind `LOOPER_MANAGERS=1` (the hub's rollback,
-and the tests') until step 2 of looper#273 deletes it with the merge train:
+**The managers and the merge train are gone** (looper#273; step 6 of
+`tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`, Jody, 2026-11-30: "yes to both"). Step 1 stopped them
+(2026-12-01, 246ce26), behind `LOOPER_MANAGERS=1` as the hub's rollback; after five days with no manager job, step 2
+deleted them: `--manage`, `--verdict` and `--merge` are unknown arguments, `--land --wait` and `LOOPER_MANAGERS` are
+gone, and so are the train (batches, red rounds, bisects, the pre-land gate, the job-image watch, `looper:landing`) and
+the plan's manager jobs (`.manager`, the manager runner's tags). A looper VM's report opens a merge request
+([The merge request](#the-merge-request)), [the merger](#the-merger) merges it, and
+[the rolling check](#the-rolling-check-of-main) checks main:
 
-- **The plan and the kicker** start no manager (nor a verdict and manager pair), and run no report in a GitLab job: a
-  repository on no looper VM gets none, and one whose VM did not start waits for it, the log says why (a report there
-  could not land). The nightly scan's pipeline is unchanged.
-- **`--land`** on a looper VM opens the merge request; anywhere else it queues nothing and says so (exit 1). A
-  proposal's run (an unroadmapped feature's design) lands its `PROPOSALS.md` entry the same way, by a merge request.
-- **What only the managers did**, each moved or dropped on purpose: a closed issue's `HISTORY.md` line waits on its
-  branch (`.looper/history`, no land, no `looper:landing`), and the nightly scan commits the day's lines on main, with
-  each new release's (a `vX.Y.Z` tag `HISTORY.md` does not name, made in the last `LOOPER_RELEASE_DAYS`, 7) and the
-  missing planning files ([Planning files](#planning-files)); the scan's relock and maintenance are a merge request on
-  the bug's `looper/mr-NAME-N`, labelled `looper:merge-request` for the kicker's `looper/gates` build; the ROADMAP.md
-  check at merge is the merger's; a stale `looper:landing` needs no clearing, since nothing sets it (the hub sweeps the
-  last ones at the cut-over); the train's regeneration of generated files, its union of `HISTORY.md` and `PROPOSALS.md`
-  and its dropping of a `STATE.md`-only commit go: the merger sends a conflict back to the report. `looper-gatemiss`
-  and the recap say the managers are retired where their output was.
-- **`--manage`, `--verdict` and `--merge`** say they are retired and exit 0, touching nothing, so a job an old CI file
-  still plans ends quietly. The `tacplus-manager` app stays: the scan commits to main with it, `looper-check` signs as
-  it, and it is a ruleset bypass actor.
+- **The plan and the kicker** start no manager and run no report in a GitLab job: a repository on no looper VM gets
+  none, and one whose VM did not start waits for it, the log says why (a report there could not land). The nightly
+  scan's pipeline is unchanged.
+- **`--land`** on a looper VM opens the merge request; anywhere else it queues nothing and says so (exit 1): the
+  commits wait on the issue's branch for its next run on a VM, which the prompt's rules 5 and 8 say. A proposal's run
+  (an unroadmapped feature's design) lands its `PROPOSALS.md` entry the same way, by a merge request.
+- **What only the managers did**, each moved or dropped on purpose (step 1): a closed issue's `HISTORY.md` line waits
+  on its branch (`.looper/history`), and the nightly scan commits the day's lines on main, with each new release's (a
+  `vX.Y.Z` tag `HISTORY.md` does not name, made in the last `LOOPER_RELEASE_DAYS`, 7) and the missing planning files
+  ([Planning files](#planning-files)); the scan's relock and maintenance are a merge request on the bug's
+  `looper/mr-NAME-N`, labelled `looper:merge-request` for the kicker's `looper/gates` build; the ROADMAP.md check at
+  merge is the merger's (`--roadmap-allowed`); a merge request's rebase onto `main-green` still regenerates the
+  generated files `generated.yaml` maps, unions `HISTORY.md` and `PROPOSALS.md` and drops a `STATE.md`-only commit
+  that conflicts (`rebase_on_main`); a conflict on main is the merger's to send back. `looper-gatemiss` files nothing
+  (the managers' land verdicts named each land's gate set), and the recap has no manager section.
+- **Stays:** the `tacplus-manager` app. The scan commits `HISTORY.md` and the planning files to main and pushes its
+  relock with it, `looper-check` signs as it until `tacplus-check` is configured, and it is a ruleset bypass actor. Its
+  `looper-manager` GitLab environment and variables are the hub's to remove; `looper-token`'s `signers` still names it
+  for the key's binding (tacplus-dev/cloud's).
+- **Where the build pipeline runs** (the GitLab land builds were the managers'; the build pipeline stays for a
+  report's `--build` off a VM, the kicker's `looper/gates`, the releases and the nightlies): wherever its tags'
+  runners are. `tacplus-dev/cloud#130` moves those runners out of the cluster onto VMs with the same tag sets, so
+  no job definition here changes; once it has, `tacplus-dev/cloud#114` and `tacplus-dev/cluster#74` remove the
+  in-cluster `build`, `build-light`, `build-report` and `manager` runners and the spot pool.
 
-**One GitLab job per issue, a manager per repository that owns main** (Jody, 2026-11-03, looper#70;
-`tacplus-dev/roadmap:decisions/looper-job-per-issue-2026-11-03.md`). It replaces the parent and its in-job
-children (looper#32): the area plan and its conflict holds, the time-left holds, the worktrees and the in-job
-lander are gone. One job per issue needs none of them.
-
-- **The planner** (`looper-dispatch plan`) writes the child pipeline with **one job per ready issue**, its
-  *direct report*, `looper-<repo>-<n>` running `repo-looper --repo <repo> --issue <n>`, in
-  [priority](#priority) order, **every ready issue**: there are **no per-repository caps** (looper#107; Jody,
-  2026-11-07: "loopers are never blocked. We start as many as we need. If we have a problem we will look to address
-  it."; `tacplus-dev/roadmap:decisions/only-vms-are-k8s-nodes-2026-11-04.md`, addendum). `caps.yaml`, which capped
-  each repository at 3 reports (tacplus 6), is gone, and nothing reads one. What still serializes: one report per
-  issue (`resource_group: looper-<repo>-<n>`: an issue whose report is created, pending, waiting or running gets no
-  other, and the plan's log says so), and a repository's merges (its manager, or its verdict and manager, on
-  `looper-<repo>-main`). The kicker starts the pipeline when a ready issue has no report, or when commits are queued
-  to land and the repository has no manager job. Each pass logs a `capacity:` line, for the recap: every repository's
-  active reports, how many of them are running (the rest created or pending, waiting for a VM, looper#92), its ready
-  issues with no report job yet and its lands queued (`alpha reports=3 running=2 waiting=5 landing=1; ...`); the
-  [Nightly recap](#nightly-recap) turns them into how many reports ran at once and how long ready issues waited, so a
-  real problem shows up as a number. Kicker and planner keep their roles; they are the control jobs, pods on the
-  in-cluster control runner with the reports and managers of every pinned repository ([Infrastructure](#infrastructure),
-  looper#84).
-- **A report** works its issue alone, in its own clone (`LOOPER_WORK/<repo>/issues/<n>`) on its own branch
-  (`looper/<repo>-<n>`), as its own unprivileged user (looper#68), with the per-issue flow below unchanged:
-  checkpoints and resume, time limit, idle and done, outcomes. **It never touches main**: a push to main from its
-  clone is refused (its pre-push hook). Its job's timeout is its issue's limit and an hour
-  (`repo-looper --job-timeout N`), and its limit is capped at the job's deadline (looper#35). **Its model has no
-  container runtime** (looper#73): it builds with build jobs, or a looper VM's local builds ([Build jobs](#build-jobs),
-  looper#71, [The looper VM](#the-looper-vm)). A report in a repository that pins no build image runs no model: it
-  holds its issue `looper:stuck` and says to pin it first.
-- **Landing is queuing.** The model's `repo-looper --repo R --issue N --land` (`--gates CMD` where the repository
-  has no `gates.yaml` and no justfile) pushes a checkpoint whose `.looper/land` names the land (its id, gates and
-  when it was queued), then labels the issue `looper:landing` (a hold: no other report takes it) and **returns at
-  once**: reports queue their branch and end, and never wait for, or run, a build (looper#86, the merge train:
-  the decision's "Reports don't wait for builds"; a report pod waiting hours for a build held a slot). The run
-  ends `land-pending` ([Outcomes](#outcomes)): the issue stays `looper:landing` until the manager's verdict, then
-  its next report closes it, or fixes what the manager sent back. With `--wait` (the tests, a run by hand) it
-  waits for the verdict instead, prints it and exits with its code: 0 merged, 3 sent back, 4 red. A land still
-  queued when the report's time runs out is the manager's all the same; the report says so on the issue.
-- **The manager**, one job per repository with work to merge (`looper-<repo>-manager`, `repo-looper --repo R
-  --manage`, `resource_group: looper-<repo>-main`), is **the only merger** of the repository's main. The planner
-  adds it beside the reports it starts (unless one already waits to start) and for any queued land, **ahead of
-  every report** in the plan (looper#75): a pool's runner starts its pending jobs in id order, the plan's, and a
-  manager written after its reports waited for every one of them to get a VM (tacplus, 6 reports on one 16-CPU
-  VM: 5h+) while their finished work stayed unmerged and the later ones started from a stale main. The plan orders
-  only its own jobs: a report pending from an earlier pipeline has a lower id still. So a report that starts while
-  its manager waits for a runner (created or pending, not waiting for main's resource behind a manager that merges)
-  **yields** at once: it takes nothing and leaves its issue ready, its slot goes to the manager, and the kicker
-  plans the issue again, after it. It lands **in batches: a merge train** (looper#86;
-  `tacplus-dev/roadmap:decisions/merge-train-2026-11-04.md`; Jody: "changes and builds are different things. If 5
-  loopers are working in parallel then I think 5 builds is a waste"). It takes every queued branch at once, by
-  [priority](#priority), then oldest first (looper#121), and rebases each in that order onto a **candidate** (the
-  staging ref `refs/looper/staging`, fresh from main; never main): one build of the candidate, on the gate set the
-  batch's combined diff since main calls for ([Gates scaled to the diff](#gates-scaled-to-the-diff)), a **build job's
-  verdict** in a repository that pins its build image ([Build jobs](#build-jobs), looper#71), the gates in the
-  manager's job in any other. **Green:** main fast-forwards to the candidate (nothing reaches main without a green
-  build of exactly that commit, but for the planning files below), each land gets its verdict (naming the batch), its branch is deleted and its
-  HISTORY.md line added. **Red**, a batch of n > 1 lands whose builds are build jobs is **judged in one round**
-  (looper#205: tacplus's red batch of 20, an OOM or a timing flake, was bisected one hour-long full build after
-  another while the pool had room, and its job died mid-bisection, nothing merged): each land's commits alone,
-  rebased onto main, get a build job of the gate set their own diff calls for (not the `pre-land` set: each land's
-  was green on this main before the batch), **all started at once**, then their verdicts; each land red on its own
-  is **sent back with its own failure** (its issue stays `approved`, the branch stays, and its next report fixes
-  it), and the rest (green, or with no verdict on their own) are staged again from main as **one batch**, one build
-  more. A batch of 5 with one bad change is 1 + 5 + 1 builds, the 5 at once, in about three builds' time. A round
-  that sends nothing back (two lands that break only together, a flake), a batch of more than `LOOPER_RED_ROUND`
-  lands (40; 0 for none, a pool with no room), the gates in the manager's job, and a batch staged again after its
-  round that is red again are **bisected** on their prefixes (the candidate after its first half is built: green,
-  the breaking change is in the second half, red, in the first; about log2(n) builds, one after another): a green
-  prefix lands **at once**, as a batch of its own, and the next candidate is built on the main it made (looper#208:
-  tacplus's green first 7 of 15 waited on another hour-long build, on the old main); the land that breaks it is
-  sent back with the failure, and the lands after it stay queued: the next batch, from the new main, takes them. A batch of one that is red is just
-  sent back. A batch of 5 green lands is 1 build; one with one bad change, bisected, lands 4, sends 1 back and
-  builds at most 1 + 2·log2(5) times. Each candidate, the batch's and each bisection's, is built on **the main of
-  its build** (looper#215: tacplus's manager built a batch of 16 and three bisection rounds, 8 h, on the main it
-  started with, which a HISTORY.md line had moved a minute after, and its green candidate could not fast-forward:
-  no code landed in 27 h): main is fetched again before each build; moved by planning files alone (`HISTORY.md`,
-  `STATE.md`, `PROPOSALS.md`, `ROADMAP.md`, `roadmap/`), which no gate reads, the candidate is rebased onto it, and
-  by anything else its lands are staged again on it. A green candidate main moved under during its build, by
-  planning files alone, is rebased onto it and merged, a land's STATE.md commit that conflicts with main's STATE.md
-  dropped as a land's rebase drops it (looper#131, looper#230: fleet-seatrials' green candidate was thrown away, a
-  build more and a slot's wait, for a STATE.md commit pushed to main during its build); moved otherwise, or a
-  rebase that conflicts otherwise, its lands stay queued and the next batch builds them on the new main. A closed
-  issue's HISTORY.md line queued among the lands is added once the batch is done, never under its build. The candidate's
-  build runs on the build pool like any other, so a batch whose build would outlast the manager's job, or has no
-  verdict by its end, leaves its lands queued for the next manager, which takes a build left running up by its tree.
-  A candidate **nothing could be built of** is no red and is never bisected (looper#194: tacplus's first batch of 40
-  was called red in seconds and bisected, origin having refused its build branch's push). When origin refused the
-  push for a change under `.github/workflows/` (the token lacks the `workflows` permission, `LOOPER_MANAGER_WORKFLOWS`
-  below), each land that changes one is sent back at once with origin's words, `needs-decision` (a person grants the
-  permission, or the land leaves the workflow out), and the rest go on as the next batch; for any other reason the
-  lands stay queued with no verdict, each issue told once (`nothing built: <why>`), and the manager stops. A verdict
-  job's land as a build job is judged the same, the verdict job stopping where the manager would.
-  - **Conflicts are its call.** A rebase that conflicts only in files the repository's `generated.yaml` maps
-    (lock files, generated code: the gate map's format, each set the command that regenerates its paths) it
-    resolves itself, never by a hand merge: main's side of each, then the set's command, then the rebase goes on
-    and the gates judge the result. A conflict in the batch drops only that branch: it is sent back at once, with
-    no build of it, and the rest of the batch goes on. `PROPOSALS.md` and `HISTORY.md`, the append-only logs loopers write, it
-    resolves with git's union merge (main's lines, then the branch's; from attributes of its own, so no repository
-    carries a `.gitattributes`, looper#105): the nightly scan's append on main never blocks a land. A report's last
-    commit, touching `STATE.md` alone (its `--land` makes the
-    branch so: commits since main that change `STATE.md` and other files made again without it, and a last commit
-    of the `STATE.md` change), whose only conflict is `STATE.md` it **drops** (looper#131): main's `STATE.md` is
-    kept, the rest lands on its gates, and the verdict quotes the dropped diff; the branch stays and the issue stays
-    `approved` for a docs-only land of that change again on main's text, after which it closes. A branch that is
-    only that commit is sent back. Any other conflict it **sends back** to the report, the conflicting files
-    named: the report's `--land` says so, and if the report has ended, the issue (no longer `looper:landing`) gets
-    a new report job, which resumes from the branch with the conflicts marked.
-  - **Logged:** every merge (its main range, gate set and why: green; any files it regenerated), send-back and red
-    verdict (the gates' end) is a comment on the issue, with the land's id as a marker line the report reads.
-    The merge comment quotes the report's last checkpoint, for the issue's next report when its own run had ended.
-  - It adds the planning files from their templates, `HISTORY.md`'s line for each closed issue (its report queues
-    the line as `.looper/history` on its branch) and for each release.
-  - It runs while a report job of the repository is running, or any issue of it is `looper:landing` with a land
-    queued (a closed one's `HISTORY.md` line too), and `LOOPER_MANAGER_LINGER` (300 seconds) after. A label alone
-    holds no manager (looper#93: tacplus#259's, its land unqueued by a blocked run, held tacplus's manager on its one
-    VM for ten hours): an issue `looper:landing` with no land queued (no `looper/<repo>-<n>` branch carrying one
-    without a verdict) loses the label, logged, and so does each the split manager's job finds so. Held, the manager
-    logs what holds it every `LOOPER_MANAGER_SAY` (300 seconds): the issues, the report jobs running. A report job created or pending does not
-    hold it (looper#82): on a one-VM pool that report waits for the VM the manager holds, and the land it queues once
-    it runs gets a new manager from the kicker. Outside GitLab, or when GitLab cannot be read, an open issue
-    `looper:in-progress` holds it instead (a closed one too, for as long as its report may take to end).
-    It polls every `LOOPER_MANAGER_POLL` (30). A land that would not finish before its job ends (looper#38: its estimate, by gate set, as before) is left queued, and the manager
-    ends: the kicker starts the next one.
-  - **It ends between lands once its image is stale** (looper#153). A job keeps the image it started on for its
-    whole life, up to 11 h, while a fix to `repo-looper` or `looper-build` on main publishes a new one, so a fixed
-    fault kept turning lands red until the manager happened to end (#118's fix, on main from 01:08Z, reached no
-    land until 06:30Z, and the stale manager refused #115, #138 and #130 on the fault it fixed). In the looper
-    image (`LOOPER_IMAGE`, the Dockerfile's), a manager or verdict job reads at its start the digest its jobs'
-    image tag names (`LOOPER_JOB_IMAGE`, the plan's, default `ghcr.io/tacplus-dev/looper:main`: the registry's
-    manifest HEAD, anonymous) and reads it again before each batch (a verdict job, before each batch member):
-    another digest, and it starts no further batch and ends, exit 0, its log naming both (`<image> is now <new>;
-    this job started on <old>`); the kicker starts the next job, which pulls the new image, and what is queued is
-    its. Never mid-batch, never a land sent back or left red. An image the plan pinned by digest is not watched
-    (it moves nowhere), nor is anything outside the looper image (a manager run by hand), and a registry it
-    cannot read is no change: the job says so once and goes on as it is. The digest read at the start stands
-    for the image the runner pulled moments before; one published between the two is missed, and that job runs
-    it out (PROPOSALS.md: the revision baked into the image would tell).
+**A report** works its issue alone, in its own clone (`LOOPER_WORK/<repo>/issues/<n>`) on its own branch
+(`looper/<repo>-<n>`), as its own unprivileged user (looper#68): checkpoints and resume, time limit, idle and done,
+outcomes. **It never touches main**: a push to main from its clone is refused (its pre-push hook). Its limit is capped
+at its job's deadline (looper#35). **Its model has no container runtime** (looper#73): it builds with a looper VM's
+local builds, or build jobs ([Build jobs](#build-jobs), looper#71, [The looper VM](#the-looper-vm)). A report in a
+repository that pins no build image runs no model: it holds its issue `looper:stuck` and says to pin it first. There
+are **no per-repository caps** (looper#107; Jody, 2026-11-07: "loopers are never blocked").
 
 ```sh
-tests/looper-dispatch.test.sh   # plan-a-report-per-ready-issue, plan-manager-for-landing, kick-*: a report per ready issue, no cap (#107), the manager on main's group and ahead of every report, the pass's capacity line; plan-control, ci-control (#84): with the trigger, every repository's reports and scan on `arm64, control`, its manager and split batch on `arm64, manager` (`.manager`'s tags and requests; no report, scan or looper-none carries `manager`, #236), with their kind's requests, pinned or not, its override unread (#73, #274); plan-no-pool: no `autoscale` tag in the plan of any repository of the org, with tacplus-dev's variables (#274); the pipeline file's probes on `.control`, its kicker and plan on `.kick` (`arm64, kick`), whose tags never hold or are held by a planned job's (#222); plan-image: every job in the looper image by digest, main's attested build (#115), main's head or the newest built, none fails the plan, LOOPER_JOB_IMAGE by digest alone, and ci/'s files name it by digest; hold: a kick before the reset starts nothing (one line) and plans nothing, the first after it starts the issue again (#157)
-tests/repo-looper.test.sh       # reports-in-parallel, report-yields-to-manager-*, report-beside-manager-*, manager-order, manager-sends-back, manager-regenerates-lock, manager-drops-state-md, manager-state-md-sent-back, manager-red, land-after-report-ended, blocked-land-pending, no-land-*-unlabels, manager-stale-landing, manager-says-why, manager-job-short, manager-new-image, manager-image-pinned, manager-image-not-in-image, manager-image-unread, verdict-new-image (#153), manager-report-pending, manager-report-running; the merge train (#86): train-five-green (a batch of 5 green lands, 1 build, main's every value green-built), train-red-round (#205: one bad change of 5, each land built on its own, the 5 at once: 1 sent back with its own failure, 4 land in one build more, no bisection), train-red-round-none (each green on its own, red together: bisected after the round), train-bisects (`LOOPER_RED_ROUND=0`: one bad change of 5: 4 land, 1 sent back with the failure, at most 1 + 2·log2(5) builds), train-bisect-lands-green (#208: each green prefix lands before the next candidate is built, on the main it made), train-history-request-after-batch, train-green-after-history-on-main, train-green-after-state-md-on-main, train-green-after-code-on-main, train-bisect-on-latest-main (#215: a closed issue's HISTORY.md line queued among the lands is added after the batch, one build; a green candidate main moved under by a HISTORY.md line is rebased onto it and merged, one build; by a STATE.md commit conflicting with a land's, that land's STATE.md commit dropped and the rest merged, one build (#230); by code, built again on the new main; a bisection's candidate is built on the main of its build), train-one-red (just sent back), train-conflict-drops-one (only that branch), train-unbuilt-workflows, train-unbuilt and verdict-unbuilt (#194: a candidate whose build branch origin refuses is not bisected; a land changing .github/workflows/ sent back needs-decision, the rest landed in one build; any other refusal leaves the lands queued, each issue told once)
+tests/looper-dispatch.test.sh   # no manager, verdict or merge job planned; no report planned off a looper VM (#273)
+tests/repo-looper.test.sh       # --land off a VM refuses and queues nothing; --manage is an unknown argument (#273)
 ```
 
 ### Build jobs
@@ -786,7 +663,7 @@ read from that tree.
   the set, and its `gate-sets` the reasons.
 - **Budgeted by the set** (looper#38): the manager chooses the set from the branch's diff before it starts the
   land, and starts it only when the land's estimate on that set fits in its job's time left; else it leaves the
-  land queued for the next manager ([Managers and direct reports](#managers-and-direct-reports)).
+  land queued for the next manager ([Reports, and the managers retired](#reports-and-the-managers-retired)).
 - **Nothing goes unchecked for more than a day, nothing is released on partial gates:** the nightly scan runs the
   repository's full gates on main (its prompt names the map's full; a pinned repository's are the nightly build's,
   whose verdict it reads, looper#73), every release (the patch rule's tag, and the
@@ -797,83 +674,27 @@ read from that tree.
 
 A partial set is safe only if something notices the change it let through (looper#253; tacplus-dev/roadmap
 `decisions/agentic-dev-flow-2026-11-25.md`, the panel's item 11: "record every miss the rolling check finds; never
-let a red check rewrite the map by itself"). The full check of main is that net: when it is red, every land since
-its last green full check that ran a set other than full is a **possible miss**, and its **culprit**, when one is
-found, is a **miss** if it landed on a partial set: the failing gate was not in the sets its diff chose.
-`looper-gatemiss file DIR OWNER/REPO CLONE` records it, from the full check's record (the nightly's
-`gates-<repo>/latest`, which the scan of a pinned repository reads before its model; the rolling check's,
-looper#249, with its bisect's `culprit`) and the manager's verdicts on the lands since (the `looper-land` marker of a
-comment by `LOOPER_GATEMISS_TRUSTED`, default `tacplus-manager[bot]`: its range and set, and its text's reasons):
+let a red check rewrite the map by itself"). The full check of main is that net. `looper-gatemiss file DIR
+OWNER/REPO CLONE` reads the full check's record (the nightly's `gates-<repo>/latest`, which the scan of a pinned
+repository reads before its model; the rolling check's, looper#249, with its bisect's `culprit`): a check red once
+only (a flake until it is red again), not red, or with no green to count from is said so; a red held since green
+logs each merge since (first-parent commits of main, one changing `HISTORY.md` or `PROPOSALS.md` alone left out) as
+a possible miss, and the bisect's culprit when the record names one. **It files nothing since the managers were
+retired** (looper#273): the gate set a land ran was their land verdict's, and the merger's merges record none it
+reads yet (PROPOSALS.md, looper#253's open part); a red's culprit is the rolling check's to bisect, revert and file
+(looper#249). **The map is never edited by a red check.**
 
-- **The culprit** is the commit the record's `culprit` names (a bisect's), else the only land since the last green
-  (commits changing `HISTORY.md` or `PROPOSALS.md` alone are the looper's own record, no land's). Several lands and
-  no bisect is no single culprit: nothing is filed, and each possible miss is logged; the red's own issue lists them.
-- **Nothing is filed** for a check red once only (`reds` 1: a flake until it is red again; green when run again, it
-  never is), a culprit that ran full, a record with no `green`, or no verdict (`none`).
-- **A miss** is one `bug` issue, approved, `gate map miss: <paths> ran <sets>, <gate> broke`: the land (its issue
-  and range), its changed paths, the sets chosen and why, each set's `run` and full's (gates.yaml at the land), the
-  repository's own account of the sets' legs when the check gives one (`audit` beside the record: tacplus's
-  `just gate-audit BASE HEAD`, which is repository code and runs where gates run, never in the scan's job), and the
-  failing gate's log. Its marker (the land's last commit) files it once; a comment on the land's issue links it.
-- **The map is never edited by a red check**: the issue is fixed like any bug, and its change to `gates.yaml` runs
-  full.
+A repository's map may still name a set **`pre-land`** with no `paths`: the managers' pre-land gate ran it before a
+land queued or a batch was staged (looper#196), and is gone with them; nothing calls for that set now.
 
 ```sh
-looper-gatemiss file DIR OWNER/REPO CLONE  # the scan's filing, of the full check's record read into DIR
-tests/looper-gatemiss.test.sh              # a red after a land on a partial set, red again, files one miss (its land, paths, sets and why, the legs, the failing gate) and tells the land's issue; read again nothing; the audit quoted; a flake none; a land on full none; several lands no bisect none, a bisect's culprit its own; another login's verdict no land; no green none (stub gh)
-tests/repo-looper.test.sh                  # scan-gatemiss: the scan of a pinned repository files the miss before its model, red once nothing
-```
-
-#### The pre-land gate
-
-A land written against an older main can break only under a check that landed on main after it (tacplus,
-2026-11-19, looper#196: three such lands turned two batches of 18 and 20 red in their unit tests, an hour's build
-each and a bisect, where the unit tests, ~3.5 minutes on the main of the moment, would have caught each). A
-repository's map may name its fast unit gate, the set **`pre-land`**, with no `paths` (no path calls for it):
-
-```yaml
-pre-land:
-  run: just test
-  minutes: 5
-```
-
-A land on **full** (the expensive build a red batch wastes) runs it on its commits **rebased onto current main**
-before it reaches a batch, twice at most:
-
-- **At the report's `--land`, before it queues:** a build job of the rebased commit in a pinned repository (the
-  report's looper starts it, as `--build`'s, from the branch `looper/pre-land-<repo>-<issue>`, deleted after), else
-  in the report's job. **Red queues nothing:** `--land` exits 4 with the failure, and the model fixes it at once.
-  Green, the land records the main it was green on (`.looper/land`'s `pre-land=`). The prompt's rule 5 says so when
-  main's map names one.
-- **At the manager, before it stages a batch** (the merge train), for each land whose report's was not green on the
-  main the batch starts from: started all at once, a build each, then their verdicts, read together; a red one is
-  **sent back with the failure** (its verdict, exit 4) before any batch, and the rest are staged. **A gate is waited
-  on only while its verdict is about to arrive** (looper#231: tacplus's manager held 15 green lands 3h, silently, on
-  gates queued behind 22 report jobs): its `gates` job running or run (read with `GITLAB_TOKEN`; without it, its
-  build started), or triggered within `LOOPER_PRE_LAND_GRACE` (5 minutes). A land whose gate is still queued
-  (`waiting_for_resource` on the report slots, say) is **held**: left queued, out of this batch, which is built at
-  once from the rest, its build recorded on `looper/pre-land-<repo>-<issue>` for the next batch to take up; a land
-  held on an earlier main is not held again: the batch's build judges it. Queued gates are waited on too when no
-  other land would be staged. While it waits it says on what, every `LOOPER_BUILD_SAY`. A verdict job
-  ([the manager split in two](#managers-and-direct-reports)) judges each land on its own gates already, and runs none.
-
-None runs when main's map has no `pre-land`, the rebase conflicts (the manager's verdict says what comes of it), the
-land is not on full, or the manager would run it beside its token; one with no verdict (no runner, past its wait,
-red in its infrastructure alone) lets the land go on: the batch's build judges it, as before.
-
-**A report's `--build`** in a pinned repository, on a diff that calls for full, builds the `pre-land` set instead
-(looper#204): every such land's full gates are its batch's build, which sends it back with the failure, so a
-report's own full build (about 55 minutes of a build slot) would only tell its run early. Its `--land`'s pre-land
-gate, on the same commit and main (main not moved since), reuses that build. A map without a `pre-land` builds full, as before; the
-prompt's rule 4 says which.
-
-```sh
-tests/repo-looper.test.sh   # pre-land-*: the report's red queues nothing and says why, its green on the same main is not run again; as a build job of the rebased commit, its branch deleted, asked for with `report: true` as the red round's are, a batch's never (looper#209); pre-land-report-build-set: a pinned report's `--build` on full builds pre-land, its `--land` reuses it, the batch builds full once (looper#204), build-job-report-full: without a pre-land it builds full; the manager's for lands not green on its main, the red one sent back before the batch; pre-land-train-held: a land whose gate's `gates` job is `waiting_for_resource` is held, the batch of the rest built at once, and the next batch, on the new main, takes it in; pre-land-train-running: a running gate is waited on, said; pre-land-train-all-queued: with no other land, a queued gate is waited on (looper#231); the map's pre-land takes no paths
+looper-gatemiss file DIR OWNER/REPO CLONE  # the scan's read of the full check's record in DIR
+tests/looper-gatemiss.test.sh              # the merges since green logged, nothing filed and why; HISTORY.md skipped; a bisect's culprit named; a flake, green and no green said
 ```
 
 This repository's own map is [`gates.yaml`](gates.yaml): the planning files check for `*.md`, each script's own
 test for the scripts no other test drives, and full for `repo-looper`, `looper-lib.sh` and the rest.
-Its gates run in looper jobs (a land, the nightly scan), whose environment holds the apps, the job tags, gh's
+Its gates run in looper jobs and builds (a merge request's, the nightly scan), whose environment holds the apps, the job tags, gh's
 configuration and a git credential helper: the tests those would change (forge, repo-looper, looper-dispatch,
 tacplus) source `tests/hermetic.sh` first, which runs them again under `env -i` with only `PATH`, `USER`, the
 locale, `TMPDIR` and a `HOME` of their own (looper#103).
@@ -1160,33 +981,18 @@ anything sensitive, the project gets a read-only token of its own (option A), re
 login; a secret it cannot read is named in `sources` and the project is not read. Cloud Build is not read: nothing builds there
 (`tacplus-dev/roadmap:decisions/only-vms-are-k8s-nodes-2026-11-04.md`).
 
-**Managers, concurrency and capacity** (looper#72, looper#107; `tacplus-dev/roadmap:decisions/looper-job-per-issue-2026-11-03.md`; Jody:
-"recap should let us know if we need to adjust", "if builds are backing up somebody tells me"):
+**Concurrency and capacity** (looper#72, looper#107; `tacplus-dev/roadmap:decisions/looper-job-per-issue-2026-11-03.md`; Jody:
+"recap should let us know if we need to adjust", "if builds are backing up somebody tells me"). The managers' scores
+(report to merge, the merge train's batches, bisections and red rounds, the merge backlog) went with them (looper#273).
 
-- **Per manager** (`managers`, from its job's log, [Managers and direct reports](#managers-and-direct-reports)):
-  report-to-merge time (a land queued to merged, by `merging #N (..., queued T)` and its verdict line), the hours lands
-  waited for it, the conflicts it resolved by regenerating (`#N: resolved its conflicts by regenerating: ...`)
-  against those it sent back, red gates, lands left for the next manager, redone work (a land of an issue again after
-  a send-back or red), and from GitHub each merge's build status (`LOOPER_RECAP_BUILD_CONTEXT`, `tacplus-dev/build`:
-  failure or error is a red main after it) and the reverts on main (`Revert "...`, `This reverts commit ...`). The
-  [merge train](#managers-and-direct-reports)'s numbers (looper#86), from its log: the **batch sizes** (`batches`,
-  `batch_size`: `a batch of K lands (...)`), the **builds per landed change** (`builds_per_land`: its build jobs,
-  `batch: its build <url>: queued S s, ran S s`, and the gates runs in its job, `the batch's gates ran S s`,
-  against the lands merged; the target is well under 1), the **bisections** (`bisections`: `the batch is red:
-  bisecting the batch of K`), the **red rounds** (`rounds`, looper#205: `the batch is red: judging each of its K lands
-  on its own`) and the time from **queued to landed** (`report_to_merge_minutes`, a land's `merging
-  #N (..., queued T)` to its `landed on main` line). Items:
-  a red main and a revert always; a queued-to-landed p90 over `LOOPER_RECAP_MERGE_MINUTES` (120); 3 send-backs.
 - **Concurrency** (`concurrency`, looper#107, from the kicker's `capacity:` lines, each standing for the time to the
   next pass of its job, `LOOPER_RECAP_PASS` 180 seconds for the last). There is no cap to adjust (`caps.yaml` is
   gone: loopers are never blocked), so the recap reports what a real problem would show up as: in all and per
   repository, **how many reports ran at once** (active, created, pending or running, and of them running: the peak
   and the mean over the passes' time), **how long ready issues waited** with no report job (by issue: for the
-  kicker's pass, the plan and its runner), and each repository's merge backlog (lands queued, p90 and max over the
-  passes). Items: `wait/<repo>` when its ready issues waited `LOOPER_RECAP_WAIT_HOURS` (1) with no report job (the
-  kicker, the plan or its runner did not start them); `manager/<repo>/backlog` when its backlog's p90 is
-  `LOOPER_RECAP_BACKLOG` (3) or more, the manager behind, advised only after **two nights running** over it
-  (classify's `running`). A report's own wait for a VM is the capacity's, below. A kicker's line from before looper#107
+  kicker's pass, the plan and its runner). Items: `wait/<repo>` when its ready issues waited `LOOPER_RECAP_WAIT_HOURS`
+  (1) with no report job (the kicker, the plan or its runner did not start them); a kicker line's `landing=`, from
+  before the retirement, is read and left out. A report's own wait for a VM is the capacity's, below. A kicker's line from before looper#107
   (its `cap=`, its `waiting=` only the issues at that cap) is read with the cap left out.
 - **Capacity** (`capacity`), the numbers the hub brings Jody for a manual scale-up: the queue p90 of every job; the
   issues whose report **waited for room** (`waiting_for_room`: in all, per repository and each, with its pool), on
@@ -1204,7 +1010,7 @@ login; a secret it cannot read is named in `sources` and the project is not read
   (`runner_pools`, each with its `executor`, `pods_pending` and `pool_full`). Capacity is manual: the advice is a
   scale-up for Jody to decide, never an autoscaling change.
 - **Requests against use** (`requests`, looper#165: the normal pool refused a report `Insufficient cpu` at 5-15% CPU
-  used, full on paper and idle in fact): per kind of control pod (`report`, `manager`, `scan`, `control`: the plan
+  used, full on paper and idle in fact): per kind of control pod (`report`, `scan`, `control`: the plan
   and the kicker), its requests (the most common of its pods') against what its pods used, as each logs at its end
   (`pod use at the end: cpu Nm mean over S s, memory NMi peak; requested cpu C, memory M`: its cgroup's CPU from the
   job's start, a mean in millicores, and its memory's peak; a job with no `KUBERNETES_CPU_REQUEST`, a VM's, logs
@@ -1271,13 +1077,13 @@ the model names the issue instead.
 
 **The recap file**, `suggestions/recap/<YYYY-MM-DD>.md` (`looper-recap report`), committed with the night's
 suggestions and its `.json`: the one-screen summary (jobs, failures by class, slot use, the hours waited and why, the
-longest queues, lands and holds, the managers, the concurrency, the capacity, the backports ready to merge with their
+longest queues, lands and holds, the concurrency, the capacity, the backports ready to merge with their
 age, oldest first, the lines with unreleased merges and the supported lines' CI, the image, the runs and tokens per model), the recurring items with links to their advice or the issue that covers
 them, and the transient list. The hub reads it into Jody's daily report. A night already recorded is left as it is.
 
 ```sh
 looper-recap collect [--until TIME] [--out FILE] | classify NIGHT.json [--history DIR] | report NIGHT.json CLASSES.json [--suggestions DIR] [--covered FILE] | act NIGHT.json
-tests/looper-recap.test.sh   # against recorded API fixtures (tests/recap/): tacplus-dev/build's jobs counted, read with its own token from Secret Manager, and no Cloud Build call; a byte-identical recap.json whatever the clock, zone and locale; the seed cases of 2026-11-02 found (fresh-VM image pulls, an issue held by its limit with one tacplus child, a 2-hour scan, a 150-minute full-gate land); the hours waited by reason and issue; a stale image; a once-only recovered failure transient, a 3-night recurrence advice; the report's ranking and links; the managers (merges, queued to landed, a conflict regenerated and one sent back and redone, red gates, a red main and a revert from GitHub; the merge train's batches, builds per landed change and bisections from a train manager's log, #86), the concurrency from the kicker's passes, no cap (#107: reports at once in all and per repository, the hours ready issues waited with no report job, a kicker's line from before it read without its cap, a merge backlog advised two nights running only) and the capacity (waits for room: for a VM, and a control runner's pod Pending for a node with room, the pool full, one more VM's and one more node's cost, #84); the runs and tokens per model, a refused model transient (#136); the high model's share of the day's tokens, an item over LOOPER_RECAP_HIGH_SHARE, and the runs and tokens per model per day beside the nights before (#162); the image check compares :main's digest with main-<sha7>'s of main's head (#115); the gate builds by hour, summed over the nights, the quietest hours for the nightly and the busiest (#185); every repository whose nightly published no report named, and why: a runner lost three times, only a summary saying it left no findings, its nightly never run, a pipeline not read, still running (#220); the release lines and backports (#275: ready only CLEAN, green and its main issue closed, an UNKNOWN merge state asked again, oldest first, a pull request against main none; the newest patch tag, the unreleased merges, a line's .0 too old unsupported, a supported line red since its last green, stale with no run; act labelling a backport ready over 2 days and unlabelling a red one, filing one issue per red line and none twice, closing it once green, dispatching each supported line's CI, a refused write named and the rest done; each line's own pin, a supported one with none an item and the report's "unpinned, skipped", its relock filed once, labelled bug and approved, none for an unsupported line, closed once pinned, a pin unreadable the repository left out, #282; a line main's release-lines.yaml retires unsupported, its decision named, nothing filed nor dispatched, a malformed file the repository left out, #292); the rolling check's lag per repository with a main-green, a pending none, a verdict after the window none, a second parent no head, an item over 30 minutes (#295)
+tests/looper-recap.test.sh   # against recorded API fixtures (tests/recap/): tacplus-dev/build's jobs counted, read with its own token from Secret Manager, and no Cloud Build call; a byte-identical recap.json whatever the clock, zone and locale; the seed cases of 2026-11-02 found (fresh-VM image pulls, an issue held by its limit with one tacplus child, a 2-hour scan, a 150-minute full-gate land); the hours waited by reason and issue; a stale image; a once-only recovered failure transient, a 3-night recurrence advice; the report's ranking and links; no managers' section, nor backlog (#273); the concurrency from the kicker's passes, no cap (#107: reports at once in all and per repository, the hours ready issues waited with no report job, a kicker's line from before it read without its cap) and the capacity (waits for room: for a VM, and a control runner's pod Pending for a node with room, the pool full, one more VM's and one more node's cost, #84); the runs and tokens per model, a refused model transient (#136); the high model's share of the day's tokens, an item over LOOPER_RECAP_HIGH_SHARE, and the runs and tokens per model per day beside the nights before (#162); the image check compares :main's digest with main-<sha7>'s of main's head (#115); the gate builds by hour, summed over the nights, the quietest hours for the nightly and the busiest (#185); every repository whose nightly published no report named, and why: a runner lost three times, only a summary saying it left no findings, its nightly never run, a pipeline not read, still running (#220); the release lines and backports (#275: ready only CLEAN, green and its main issue closed, an UNKNOWN merge state asked again, oldest first, a pull request against main none; the newest patch tag, the unreleased merges, a line's .0 too old unsupported, a supported line red since its last green, stale with no run; act labelling a backport ready over 2 days and unlabelling a red one, filing one issue per red line and none twice, closing it once green, dispatching each supported line's CI, a refused write named and the rest done; each line's own pin, a supported one with none an item and the report's "unpinned, skipped", its relock filed once, labelled bug and approved, none for an unsupported line, closed once pinned, a pin unreadable the repository left out, #282; a line main's release-lines.yaml retires unsupported, its decision named, nothing filed nor dispatched, a malformed file the repository left out, #292); the rolling check's lag per repository with a main-green, a pending none, a verdict after the window none, a second parent no head, an item over 30 minutes (#295)
 ```
 
 ## Build pipeline
@@ -1288,13 +1094,11 @@ release it also publishes the image. It never changes the repository. It is the 
 gitlab.com/tacplus-dev/build, whose `.gitlab-ci.yml` is `ci/build.gitlab-ci.yml` here, copied there as is; its
 jobs run `looper-build`, from this image.
 
-- **Started** from the API or the web with **inputs** `repo`, `sha` and, for a release, `tag`; a manager's merge
-  and a report's `--build` ([Build jobs](#build-jobs), looper#71) add `gates` (the commit's `gates.yaml` sets,
+- **Started** from the API or the web with **inputs** `repo`, `sha` and, for a release, `tag`; a report's `--build` ([Build jobs](#build-jobs), looper#71) add `gates` (the commit's `gates.yaml` sets,
   joined by `+`; none: its full, or `just gates` without a `gates.yaml`), `base` (their `LOOPER_GATES_BASE`) and
   `wait` (the seconds they wait for its verdict, the gate set's wait, at least `LOOPER_BUILD_WAIT`, looper#158,
   once the project's CI file declares it, looper#130; a nightly, a release and a verify run pass none); a report's
-  `--build` adds `report: true` (looper#195, below), and so does every build but a manager's land: a pre-land gate's
-  and a red round's (looper#209). The kicker's build of a looper VM's merge request adds `context: looper/gates`
+  `--build` adds `report: true` (looper#195, below): since the managers were retired (looper#273) no build is a land's. The kicker's build of a looper VM's merge request adds `context: looper/gates`
   (looper#285, [The merge request](#the-merge-request)): its commit status is that context, the merger's, instead of
   `tacplus-dev/build`; the input takes no other value, and the workflow refuses it with `report`, a tag, a nightly, a
   verify run, a release, the smoke or the runner image, or without a `sha` and a `base`. The project forbids
@@ -1335,32 +1139,13 @@ jobs run `looper-build`, from this image.
 - **A job whose runner is lost runs again** (looper#148): the build's VMs are spot, and a preempted one ends its job
   `runner_system_failure`. Every job, the child pipeline's too (the parent's `default:` does not reach it), is
   retried twice on `runner_system_failure`, `scheduler_failure` and `unknown_failure`, so the build's verdict
-  stays pending through the retry and the manager keeps waiting on it; never on `stuck_or_timeout_failure`: the
+  stays pending through the retry and its requester keeps waiting on it; never on `stuck_or_timeout_failure`: the
   gates' 11h timeout is their own failure. So is a job whose image its node could not pull
   (`runner_external_dependency_failure`: tacplus#340's land lost a green 3.5h build to its security jobs' pull,
   looper#173) or that GitLab's API failed (`api_failure`).
-- **A build red in its infrastructure alone is built again** (looper#173): when a land's build is red and its gates
-  passed, the manager builds it again, once, rather than send the land back. It knows from the verdict: the
-  security job's `no security verdict: ...`, which it sets on green gates alone, or a release's `report-fail`'s `the
-  build failed`, no job's reason, once the pipeline's jobs and its child's, read with `GITLAB_TOKEN` (`read_api`),
-  show its `gates` job passed and every job that failed failed but in its script. Its verdict comment says so. Its
-  token cannot retry the failed jobs alone (a trigger token, and `read_api`): the gates run again too.
-- **A land's build cancelled before a verdict is built again** (looper#209: tacplus's batch build, given no pod while
-  the pool was full, was cancelled by the hub as an orphan, and the next manager judged the batch red on it and built
-  each of its 17 lands on its own). A land's build (a batch's, a bisection's) whose pipeline is `canceled` with no
-  verdict, read with `GITLAB_TOKEN`, is no red: it is built again, once, and the land judged on that build. Cancelled
-  again, nothing is built: the lands stay queued with no verdict, each issue told once, for the next manager. In a
-  red batch's round (looper#205) a land's own build cancelled is no verdict on its own: the land stays in the batch.
-  A report's `--build` cancelled is still red (looper#198, above): its model builds again if it will.
-- **A land's build whose gates the build pool had no room for is built again** (looper#214: tacplus's batch of 18,
-  its `gates` pod `Unschedulable` for 15 min on each of GitLab's three tries, `runner_system_failure`, no gate run,
-  was judged red and fanned out into 18 builds on a 2-node pool). A land's build (a batch's, a bisection's) whose
-  verdict is the security job's `no gates verdict` (or a release's `report-fail`'s `the build failed`) and whose `gates` job, read
-  with `GITLAB_TOKEN`, failed `runner_system_failure` or `scheduler_failure` is no red: it is built again as it was,
-  once, a batch as one batch, never judged land by land, and waits for room as any land's build does (looper#209).
-  No room again, nothing is built: the lands stay queued as one batch, each issue told once, for the next manager.
-  In a red batch's round, and a pre-land gate, such a build is no verdict on the land. A `gates` job failed in its
-  script or past its own timeout is red as before.
+- **A land's build red in its infrastructure alone, cancelled before a verdict, or given no room was built again**
+  by the managers (looper#173, looper#209, looper#214), never sent back; that went with them (looper#273). A report's
+  `--build` cancelled is still red (looper#198, above): its model builds again if it will.
 - **A build whose child pipeline GitLab refused is no red** (looper#237): past the free plan's job activity limit
   GitLab creates the child pipeline failed, with no job; the land's build is built again after a back-off, once, and
   no build starts within 50 jobs of the limit ([GitLab's job activity limit](#build-jobs)). With the folded parent,
@@ -1717,6 +1502,10 @@ and that a land's build preempts, with build's ceilings, and its registration ta
 the build runner's; a build's jobs never). Its hour is the quietest of the lands' builds: the nightly recap's
 build hours ([Nightly recap](#nightly-recap)).
 The schedule: `{"nightly": true}`, on `main`. A release's `sbom-<repo>` makes the SBOM of the image `publish-<repo>` pushed.
+
+Since the managers were retired (looper#273) every build `repo-looper` starts is a report's, and a land's build is
+gone; the build pipeline's slots below still keep its report builds off the nodes the kicker's `looper/gates`
+builds, the releases and the nightlies need.
 
 **Report builds never take every build slot either** (looper#195: on 2026-11-19 tacplus's 18-land batch build waited
 11 min, queued, behind six report builds holding every slot, ~55 min each). A land's build moves main; a report's only
@@ -2113,8 +1902,8 @@ package registry left on (the default). `ci/build.gitlab-ci.yml` is copied there
 **`looper-vm`: the looper that runs on a project's own spot VM** (looper#238; `tacplus-dev/roadmap:decisions/looper-build-vms-2026-11-24.md`,
 points 2, 3, 5, 9 and 10; the pilot is tacplus). It changes where and how a report runs, not what a report does:
 each issue is today's report, `repo-looper --repo NAME --issue N`, a child of the VM's parent, with `LOOPER_VM` set.
-Merges stay with the repository's manager (point 6), but for a pinned GitHub repository's reports, which open merge
-requests instead ([below](#the-merge-request), looper#250). Its image is looper#239's, its VM cloud#108's, its spec
+A report's land is a merge request ([below](#the-merge-request), looper#250), which [the merger](#the-merger)
+merges; the managers point 6 kept are retired (looper#273). Its image is looper#239's, its VM cloud#108's, its spec
 `looper.yaml` looper#240's, and the kicker that starts it looper#241's.
 
 - **A parent that never blocks.** `looper-vm --repo NAME` only schedules and records. Every `LOOPER_VM_POLL` seconds
@@ -2214,7 +2003,7 @@ requests instead ([below](#the-merge-request), looper#250). Its image is looper#
 **On a looper VM a report's `--land` opens a merge request instead of queueing a land** (looper#250;
 `tacplus-dev/roadmap:decisions/agentic-dev-flow-2026-11-25.md`, step 4 of the flow, the panel's items 3, 5, 6 and 13).
 A pinned repository on GitHub; anywhere else, or with `LOOPER_VM_MR=0` in the VM's environment, `--land` queues nothing
-and says so: the managers are retired (looper#273; with `LOOPER_MANAGERS=1` it queues with the manager, as before).
+and says so: the managers are retired (looper#273), and the commits wait on the branch for a run on a VM.
 
 - **On `main-green`, never main's tip.** Its own commits (those since its branch left main) are rebased onto
   `main-green` (`LOOPER_MAIN_GREEN`), the last main the rolling check found green (looper#249), with `git rebase
@@ -2630,8 +2419,8 @@ of their own").
 | Variable | What it is | Who uses it |
 |---|---|---|
 | `GITLAB_TOKEN` | a personal access token of the bot user `tacplus-looper-bot`, scope `read_api` only, the bot a **Reporter** of tacplus-dev/looper alone | the plan (`looper-dispatch plan`) and each report's job poll read the project's jobs; the kicker reads them too |
-| `LOOPER_TRIGGER_TOKEN` | a pipeline trigger token of tacplus-dev/looper (`glptt-`), environment scope `kicker` | the kicker starts the pipeline with it (`POST /projects/:id/trigger/pipeline`; the token is on no command line) |
-| `BUILD_TRIGGER_TOKEN` | a pipeline trigger token of tacplus-dev/build (`glptt-`), owned by the build project's bot user, protected and masked | the reports and managers start build jobs with it ([Build jobs](#build-jobs), looper#71; on no command line); no model holds it. Unset, every repository builds as before |
+| `LOOPER_TRIGGER_TOKEN` | a pipeline trigger token of tacplus-dev/looper (`glptt-`), environment scope `kicker` | unused since looper#273: the kicker starts looper VMs and merge request builds, never the pipeline, whose schedules start it; the hub may delete it |
+| `BUILD_TRIGGER_TOKEN` | a pipeline trigger token of tacplus-dev/build (`glptt-`), owned by the build project's bot user, protected and masked | the reports start build jobs with it ([Build jobs](#build-jobs), looper#71; on no command line); no model holds it. Unset, every repository builds as before |
 | `GH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` | as before; `GH_TOKEN` gone once the project has the apps ([Only the manager writes main](#only-the-manager-writes-main), looper#83) | GitHub, the model |
 
 A Reporter with `read_api` reads the project's code, pipelines and jobs. It cannot read CI variables (Maintainer),
@@ -2699,7 +2488,9 @@ hub reviews them, but no looper VM holds it.
 
 ### Only the manager writes main
 
-Since looper#70 the manager alone merges, and nothing reaches main without green gates. Since looper#83 GitHub enforces
+Since looper#273 the managers are retired: [the merger](#the-merger) merges, and "the manager" below is the
+`tacplus-manager` app, which the nightly scan's commits to main and its relock pushes still use, and which is a
+ruleset bypass actor. Since looper#70 the manager alone merged, and nothing reaches main without green gates. Since looper#83 GitHub enforces
 it (tacplus-dev/roadmap `suggestions/2026-11-04-only-the-manager-can-write-main.md`), rather than a clone's pre-push hook,
 which `git push --no-verify` or a contents API call skips. The hooks stay as early, friendly refusals.
 
@@ -2764,52 +2555,8 @@ which `git push --no-verify` or a contents API call skips. The hooks stay as ear
   them. Their issues are left out of the kicker's and the plan's search (`--visibility public`) until Jody decides
   otherwise (`LOOPER_PRIVATE_REPORTS=1`; the hub's call, 2026-11-04). Their nightly scans still run.
 
-**The manager split in two** (looper#90; tacplus-dev/roadmap
-`suggestions/2026-11-05-the-manager-s-token-out-of-the-job-that-runs-a-report-s-code.md`). A land's gates run a report's
-commits, its tests among them, as the job's user. In the manager's job that user holds the id_token that mints
-`tacplus-manager`, so a test could mint the bypass itself. So, with the apps, the job that holds that token runs no
-repository code, and the plan gives a repository two jobs for a batch, both on main's resource group:
-
-- **`looper-<repo>-verdict`** (environment `looper-report`, the report app's token; `repo-looper --verdict DIR`) takes
-  the queued lands by [priority](#priority), then oldest first. It merges each onto `looper/staging` (main, then the green lands before it), regenerates
-  the files `generated.yaml` maps, and runs its gate set, with none of the job's credentials in the gates' environment.
-  It pushes staging and writes the verdict (main, staging, each land's exit and record) as its artifacts. It never touches
-  main. A land it drops (a conflict it does not resolve, red, a refused `ROADMAP.md` change) gets its verdict on its
-  issue and loses `looper:landing` at once, before the next land's gates start (looper#192), so the kicker starts its
-  report while the job goes on; only a green's verdict waits for the manager job. A green land that adds or changes the build image's
-  pin (`tacplus.lock`, `build.lock`) is the job's last (looper#193): it stops there, as on a newer image, so that main gets
-  the pin from this batch's manager job and the next batch is the one manager's, its gates build jobs, one build a batch. A gate that asks for the manager's token gets none: KMS refuses `looper-report` the
-  manager's key. DIR records the job's id (`job-id`): a verdict another job left there, on a VM that ran one before
-  (the project dir is reused, uncleaned), is stale and cleared; one this job wrote is refused (looper#98).
-- **`looper-<repo>-manager`** (environment `looper-manager`, `needs:` the verdict's artifacts; `repo-looper --merge DIR`)
-  runs no repository code: no rebase that regenerates, no generator, no gate. A call to one there is a bug and fatal.
-  It checks that `looper/staging` is the commit the verdict named and that main is still the one the verdict was built
-  on. If main moved since by planning files alone (`ROADMAP.md`, `PROPOSALS.md`, `HISTORY.md`, `STATE.md`,
-  `roadmap/**`), which no gate reads, it rebases staging onto the new main, no hook run and nothing regenerated, and
-  logs it (looper#114). Then it fast-forwards main to staging and deletes staging. It posts each verdict the verdict job has not,
-  deletes the merged branches, and adds the `HISTORY.md` lines: the closed issues', and a release's for each tag that
-  came after the verdict job started. If anything else moved, or that rebase conflicts, it merges nothing and gives no
-  verdict. The lands stay queued, and the kicker's next batch judges them again.
-- **A green is recorded as the verdict job gives it** (looper#191): a commit on top of the green one, on
-  `looper/green-<repo>-<n>`, keyed by the base's tree, the tree, the gate set, the gates' command and the job's image
-  by digest (`CI_JOB_IMAGE`). A job cancelled before it pushes staging, or whose manager job merges nothing, loses no
-  green: the next job's rebase of the same branch onto the same main is another commit (its committer's time), but the
-  same key, so it reuses that green and runs no gate; on the same base commit it lands the very commit judged green.
-  Another tree, base tree, gate set, gates or image runs them; an image it cannot tell by digest records and reuses
-  none. The manager job deletes the record with the land's verdict. A build job's verdict is reused by its own key
-  (looper#134), not by this record.
-- A batch under way (its verdict or manager job active) gets no second pair; the kicker starts the next once it is done.
-  A report that starts while its verdict job waits for a runner yields to it (looper#75).
-- **A pinned repository keeps its one manager**, whose gates are build jobs (looper#71). The plan splits every other
-  one; it reads the pin (`tacplus.lock`, `build.lock`) on the repository's main only when it holds `BUILD_TRIGGER_TOKEN`
-  itself. The split goes away for each repository as it is pinned. That one manager still runs no repository code. A
-  land whose gates would run in its job (the trigger missing, the pin gone) is not merged (exit 6). It regenerates
-  nothing: such a conflict is sent back.
-- Without the apps no job holds the manager's token, and the one manager works as before.
-
-What it is not: the verdict job's gates still decide its verdict, which the manager job takes as data. A report's test
-can fail its batch, or claim a green it did not earn, as it always could. What it cannot do is reach main except
-through the manager job's checks, or hold the bypass.
+**The manager split in two** (looper#90: a verdict job that ran a land's gates without the manager's token, and a
+manager job that merged with it) went with the managers (looper#273).
 
 ```sh
 looper-token start report|manager DIR [PID]   # a job's token, as DIR/hosts.yml, fresh until PID ends (repo-looper, looper-dispatch)
@@ -2915,16 +2662,15 @@ cluster#18):
 | Runner | Tags | Its jobs | Pods | A job's requests and limits |
 |---|---|---|---|---|
 | `control` (58541761, *tacplus-dev control (cluster, ci, normal pool)*) | `arm64, control` | the hub's probes ([`ci/tacplus-dev.gitlab-ci.yml`](ci/tacplus-dev.gitlab-ci.yml)'s `.control`); the reports and the nightly scan of every repository whose gates are build jobs (its main pins its build image and the project holds the trigger, [Build jobs](#build-jobs)) | the normal pool (3 × c4a-standard-2, always on), no spot node, no Docker socket, 8 at once (`concurrent`) | the runner's defaults 250m / 1 CPU, 512Mi / 2Gi; a job raises its own with GitLab's `KUBERNETES_CPU_REQUEST`, `KUBERNETES_MEMORY_REQUEST`, `KUBERNETES_CPU_LIMIT`, `KUBERNETES_MEMORY_LIMIT`, up to 1500m and 4Gi |
-| `manager` (tacplus-dev/cluster#60, registered by tacplus-dev/cloud#106) | `arm64, manager` | every repository's manager and a split batch's verdict and merge, once the project has the trigger ([`ci/tacplus-dev.gitlab-ci.yml`](ci/tacplus-dev.gitlab-ci.yml)'s `.manager`, `LOOPER_MANAGER_RUNNER_TAGS`), never a report's or a scan's, so a manager never queues behind reports for a slot (looper#236: 5 managers pending behind reports on a full `control`, nothing merging in their repositories) | the normal pool, as `control`'s, 8 at once (`concurrent`: the peak of 7 managers seen, plus one spare, cluster#60) | a manager's, 250m / 1 CPU, 256Mi / 2Gi |
+| `manager` (tacplus-dev/cluster#60, registered by tacplus-dev/cloud#106) | `arm64, manager` | nothing since looper#273 deleted the managers (`.manager` and `LOOPER_MANAGER_RUNNER_TAGS` are gone): tacplus-dev/cloud#114 and tacplus-dev/cluster#74 may remove it; it ran every repository's manager (looper#236) | the normal pool, as `control`'s, 8 at once (`concurrent`: the peak of 7 managers seen, plus one spare, cluster#60) | a manager's, 250m / 1 CPU, 256Mi / 2Gi |
 | `kick` (59685138, cluster#39) | `arm64, kick` | the kicker and the plan ([`ci/tacplus-dev.gitlab-ci.yml`](ci/tacplus-dev.gitlab-ci.yml)'s `.kick`: `.control` on these tags), never a report's or a manager's, so a full control runner never holds back the job that starts the next issue (looper#222: a kick and a plan waited 25 minutes behind 12 reports and managers) | the normal pool, as `control`'s, 2 at once (`concurrent`: the kicker and the plan side by side) | the runner's defaults 50m / 1 CPU, 256Mi / 2Gi, its ceilings `control`'s |
 | `build` (58541760) | `arm64, build` | tacplus-dev/build's jobs ([Build pipeline](#build-pipeline)) | the spot pool (0 to 3, tainted), rootless BuildKit in the pod (tacplus#315); a release's publish too, in `BUILD_BUILDER_IMAGE` (looper#172); never a job on `arm64, build-docker` (a publish with no builder image: the VM build pool's alone, gone) | 1 / 3 CPU, 4Gi / 8Gi; up to 3500m and 12Gi |
 
 **Requests per job type** (Jody, 2026-11-07: every looper runs at once on the 3 always-on nodes, with small requests,
 since an agent mostly waits on the model's API; never the 4 CPU/14 GB a gate needs, which is a build job's). The
 plan (`looper-dispatch plan`) gives each control pod its kind's, as the job's variables: a **report** 150m and 512Mi,
-limits the ceilings (1500m, 4Gi), and a **scan** the same (a model run too, looper#73); a **manager** (git and the
-forge's API, no model step yet) 250m and 256Mi, limits 1 and 2Gi; `LOOPER_REQUESTS_report`, `LOOPER_REQUESTS_scan` and
-`LOOPER_REQUESTS_manager` (`"<cpu> <memory> <cpu limit> <memory limit>"`) set them. The **kicker and the plan** ask 50m
+limits the ceilings (1500m, 4Gi), and a **scan** the same (a model run too, looper#73); `LOOPER_REQUESTS_scan`
+(`"<cpu> <memory> <cpu limit> <memory limit>"`) sets them (a manager's went with the managers, looper#273). The **kicker and the plan** ask 50m
 and 256Mi, limits 1 and 1Gi (`.control`, as `.kick`). The requests are **from the evidence, the limits unchanged** (looper#165):
 #84's 500m a report and 250m a manager filled the three nodes on paper while they ran at 5-15% CPU, a report refused
 `0/3 nodes are available: 3 Insufficient cpu`; the `ci` namespace's job containers used p50 8m, p90 151m, max 1032m CPU
@@ -2953,7 +2699,7 @@ tag override is read then (`tests/looper-dispatch.test.sh`: plan-no-pool, no `au
 repository of the org). In tacplus-dev/build, only a release's `publish-<repo>` were
 `BUILD_BUILDER_IMAGE` empty (on `BUILD_DOCKER_TAGS`, `arm64, build-docker`, the VM build pool's own tag: [Build pipeline](#build-pipeline), looper#73, looper#172); it is set, so publish runs on `arm64, build`. The VM runners' tags (`arm64, autoscale`, `arm64, autoscale-16`) are those
 jobs' alone; no job of `ci/tacplus-dev.gitlab-ci.yml` asks for them (`tests/looper-dispatch.test.sh`: ci-control), and
-`LOOPER_CONTROL_TAGS` names the control runner's (default `arm64, control`), `LOOPER_MANAGER_RUNNER_TAGS` the manager runner's (default `arm64, manager`). The hub unpauses `control` once this is on
+`LOOPER_CONTROL_TAGS` names the control runner's (default `arm64, control`). The hub unpauses `control` once this is on
 main; tacplus-dev/cloud#113 (closed 2026-11-27) removed the `ci` stack's pools and manager, tacplus-dev/cloud#11 (*No VMs
 outside GKE*, closed 2026-11-27) refuses any other VM and listed jody1-328023's interim VMs for Jody to delete. They are
 gone: Jody shut the project down on 2026-11-30 (tacplus-dev/cloud#15, closed; Google deletes it for good about
@@ -2986,12 +2732,10 @@ manager waited for the VM and the 2-hour scan held it while reports queued:
 
 No looper job is planned on either pool any more (looper#274): tacplus's reports run on its looper VM (looper#241) or,
 pinned, on the control runner, and `ci/tacplus-dev.gitlab-ci.yml` no longer sets `LOOPER_JOB_TAGS_tacplus`. Only a
-project without the build trigger (an instance of its own, whose gates run in its manager's or verdict's job) reads the
-per-repository tags: `LOOPER_JOB_TAGS_<repo>` (the repository's name, `-` as `_`) for a report and a split batch's
-jobs, `LOOPER_MANAGER_TAGS_<repo>` for its manager and `LOOPER_SCAN_TAGS_<repo>` for its scan, each else
+scan reads the per-repository tags: `LOOPER_SCAN_TAGS_<repo>` (the repository's name, `-` as `_`), else
 `LOOPER_JOB_TAGS`, else the control runner's (`LOOPER_CONTROL_TAGS`), never a VM pool's by default. The plan's log names
-each job's tags and resource group (`planned looper-tacplus-<n> (<timeout>, tags arm64, control,
-resource_group looper-tacplus-<n>)`), and the job's page names the runner.
+each job's tags and resource group (`planned looper-scan-tacplus (<timeout>, tags arm64, control,
+resource_group looper-tacplus)`), and the job's page names the runner.
 
 - The workers run as their own Google account, `looper-runner`, which may only pull the tacplus build images
   (once the hub applies [Credentials](#credentials); until then, `build-box`).

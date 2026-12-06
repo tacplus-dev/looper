@@ -5,32 +5,26 @@
 # looper-dispatch: the kicker. It does no work itself and runs as the
 # kicker schedule of the GitLab looper pipeline (LOOPER_PIPELINE, default
 # tacplus-dev/looper; looper#24): nothing runs on the Mac. Each pass clears
-# looper:in-progress from issues no looper job holds any more, then starts that
-# pipeline when a tacplus-dev repository has a ready issue no report job holds
-# (however many reports it has: no per-repository cap, looper#107); the pipeline's
-# plan runs repo-looper in ghcr.io/tacplus-dev/looper, by the digest of main's
-# attested build (looper#115). The nightly scan
-# is its other schedule. The managers are retired (looper#273): the VM loopers
-# open merge requests (looper#250), the merger merges them (looper#251), so no
-# manager job is planned or kicked, and no report runs here (one outside a
-# looper VM cannot land): a pass starts a ready issue's VM, not the pipeline.
-# LOOPER_MANAGERS=1 keeps the old flow (a report here,
-# commits queued to land, an issue labelled looper:landing, kicking its manager)
-# until step 2 of looper#273 deletes it.
+# looper:in-progress from issues no looper job holds any more, then starts the
+# looper VM (looper#241) of each repository with a ready issue, which works
+# it (however many it has: no per-repository cap, looper#107). The pipeline's
+# nightly scan is its other schedule, whose plan runs repo-looper in
+# ghcr.io/tacplus-dev/looper, by the digest of main's attested build
+# (looper#115). The managers were retired (looper#273) and deleted in its step
+# 2: the VM loopers open merge requests (looper#250), the merger merges them
+# (looper#251), and no report runs here (one outside a looper VM cannot land),
+# so no pass starts the pipeline and no plan has a report or a manager.
 #
-#   looper-dispatch run                one pass: start the pipeline if a repository needs it
+#   looper-dispatch run                one pass: start the VM of each repository with a ready issue
 #   looper-dispatch run --for SECONDS  a pass every LOOPER_INTERVAL seconds (default 180) for
 #                                      SECONDS (the kicker job); fails at the end if every pass failed;
 #                                      stops once a newer kick is queued (looper#104)
 #   looper-dispatch status             the looper jobs in GitLab, and what is ready
 #   looper-dispatch ready              each repository's next ready issue, "<repo> <issue>", in the
-#                                      order the plan takes them: priority:high first (looper#31)
-#   looper-dispatch plan               the pipeline's child jobs: on a schedule, a scan per
-#                                      repository; else none (looper#273), or with LOOPER_MANAGERS=1
-#                                      a report per ready issue (every one, looper#107), and its
-#                                      manager (with the apps, its verdict and manager jobs,
-#                                      looper#90), as YAML
-#                                      on stdout (ci/instance.gitlab-ci.yml, ci/tacplus-dev.gitlab-ci.yml)
+#                                      order a pass takes them: priority:high first (looper#31)
+#   looper-dispatch plan               the pipeline's child jobs, as YAML on stdout (ci/instance.gitlab-ci.yml,
+#                                      ci/tacplus-dev.gitlab-ci.yml): on a schedule, a scan per repository;
+#                                      else none, the ready issues' VMs started as a pass does (looper#273)
 #   looper-dispatch uninstall          remove the launchd job earlier versions installed on a Mac
 #
 # The forge (looper#29): LOOPER_FORGE=github (the default; issues through gh)
@@ -38,16 +32,15 @@
 # LOOPER_ORG, the org or group (looper-lib.sh). SeaBeam's instance is the
 # second: README, A SeaBeam instance.
 #
-# Credentials (looper#25; README, Credentials): GH_TOKEN (GitHub issues),
-# GITLAB_TOKEN (read_api on the pipeline's project: its jobs) and
-# LOOPER_TRIGGER_TOKEN (the project's pipeline trigger: starting it), project
-# CI variables of the pipeline's project, masked and protected. Without
-# LOOPER_TRIGGER_TOKEN the pipeline is started with GITLAB_TOKEN, which then
-# needs api scope. Once the project has the apps (looper#83; README, Only the
-# manager writes main), GitHub is the tacplus-looper app's token instead of
-# GH_TOKEN (looper-token, from the job's id_token), which no job holds any
-# more; and the plan gives each job its id_token and environment, which name
-# the app it may use: looper-report, looper-manager, looper-scan.
+# Credentials (looper#25; README, Credentials): GH_TOKEN (GitHub issues) and
+# GITLAB_TOKEN (read_api on the pipeline's project: its jobs), project CI
+# variables of the pipeline's project, masked and protected; no pass starts
+# the pipeline since looper#273, so none needs LOOPER_TRIGGER_TOKEN. Once the
+# project has the apps (looper#83; README, Only the manager writes main),
+# GitHub is the tacplus-looper app's token instead of GH_TOKEN (looper-token,
+# from the job's id_token), which no job holds any more; and the plan gives
+# each scan its id_token and environment, looper-scan, which name the app it
+# may use.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=looper-lib.sh
@@ -77,11 +70,11 @@ identity() {
 
 # Main's ruleset before a report (looper#233): with the apps a report holds
 # the tacplus-looper App's token, which nothing but main's ruleset (looper#83)
-# keeps from writing main past the gates. So no report starts, nor is
-# planned, in a public repository whose `looper-ruleset check`, with the
+# keeps from writing main past the gates. So no pass and no plan starts the
+# VM for an issue of a public repository whose `looper-ruleset check`, with the
 # kicker's own token (that App's), fails: its ruleset missing, differing or
 # one that token can bypass, or a check that could not run (never a report on
-# a main it could not read). Its manager still runs. The repository's nightly
+# a main it could not read). The repository's nightly
 # scan files the bug for the hub (repo-looper, ruleset_bug). Without the apps
 # the jobs hold GH_TOKEN, which no ruleset is for: nothing is checked. Prints
 # why the repository is refused in WHY, a check a repository a pass or a
@@ -110,18 +103,8 @@ INTERVAL="${LOOPER_INTERVAL:-180}"
 API="${CI_API_V4_URL:-https://gitlab.com/api/v4}/projects/${PIPELINE//\//%2F}"
 
 gitlab() { # curl args...
-  [[ -n "${GITLAB_TOKEN:-}" ]] || die "no GITLAB_TOKEN: a GitLab token with api scope on $PIPELINE"
+  [[ -n "${GITLAB_TOKEN:-}" ]] || die "no GITLAB_TOKEN: a GitLab token with read_api scope on $PIPELINE"
   curl -fsS --retry 2 -H "PRIVATE-TOKEN: $GITLAB_TOKEN" "$@"
-}
-
-# Starts the pipeline on main: through its trigger, whose token is on no
-# command line, else with GITLAB_TOKEN.
-start_pipeline() {
-  if [[ -n "${LOOPER_TRIGGER_TOKEN:-}" ]]; then
-    printf 'token=%s&ref=main' "$LOOPER_TRIGGER_TOKEN" | curl -fsS --retry 2 -X POST "$API/trigger/pipeline" --data @- >/dev/null
-  else
-    gitlab -X POST "$API/pipeline" -d ref=main >/dev/null
-  fi
 }
 
 # Names of the looper pipeline's jobs that are created, pending, waiting for
@@ -180,30 +163,22 @@ release_orphans() { # active jobs
     done
 }
 
-# The repositories with commits queued to land (an open issue labelled
-# looper:landing, looper#70), one a line.
-landing_repos() {
-  forge_search_issues "$LABEL_LANDING" 200 repository '.[] | .repository.name' | sort -u
-}
-
 # Each repository's reports, how many of them are running (the rest created,
-# pending or waiting: for a VM, looper#92), its ready issues with no report job
-# yet and its lands queued (open issues labelled looper:landing, a line each in
-# LANDING; `?` when GitHub could not say), as one line,
-# `capacity: <repo> reports=N running=N waiting=<n,...> landing=N; ...`,
+# pending or waiting: for a VM, looper#92) and its ready issues with no report
+# job yet, as one line, `capacity: <repo> reports=N running=N waiting=<n,...>;
+# ...` (its lands queued, landing=N, went with the managers: looper#273),
 # for every repository with any of them (`capacity: none` for none): the
 # nightly recap reads it from the kicker's log, a pass every LOOPER_INTERVAL
 # (looper#72), for how many reports ran at once and how long ready issues
 # waited (looper#107). STATUSES is active_job_statuses' "<name> <status>" lines.
-capacity_line() { # jobs ready landing statuses
+capacity_line() { # jobs ready statuses
   local repo n k r w l out=()
   for repo in $( { grep -E '^looper-.+-[0-9]+$' <<<"$1" | sed -E 's/^looper-(.+)-[0-9]+$/\1/'
-                   cut -d' ' -f1 <<<"$2"; [[ "$3" == "?" ]] || printf '%s\n' "$3"; } | grep . | sort -u); do
+                   cut -d' ' -f1 <<<"$2"; } | grep . | sort -u); do
     k="$(busy "$repo" "$1" | grep -c . || true)"; w=""
-    r="$(busy "$repo" "$(awk '$2 == "running" {print $1}' <<<"$4")" | grep -c . || true)"
+    r="$(busy "$repo" "$(awk '$2 == "running" {print $1}' <<<"$3")" | grep -c . || true)"
     while read -r _ n; do busy "$repo" "$1" "$n" >/dev/null || w+="${w:+,}$n"; done < <(awk -v r="$repo" '$1 == r' <<<"$2")
-    if [[ "$3" == "?" ]]; then l="?"; else l="$(grep -cxF -- "$repo" <<<"$3" || true)"; fi
-    out+=("$repo reports=$k running=$r waiting=$w landing=$l")
+    out+=("$repo reports=$k running=$r waiting=$w")
   done
   (( ${#out[@]} )) || out=(none)
   l="$(printf '%s; ' "${out[@]}")"
@@ -220,7 +195,7 @@ held() {
   h="$(hold_until)" || die "could not read the looper's hold ($LOOPER_ORG/$LOOPER_HOLD_REPO, $LABEL_HOLD)"
   [[ -n "$h" ]] || return 1
   read -r u n <<<"$h"
-  echo "held: the account's usage limit is reached; the looper holds until $(hold_iso "$u") ($(forge_web "$LOOPER_HOLD_REPO" issue "$n")): no report and no manager starts before then"
+  echo "held: the account's usage limit is reached; the looper holds until $(hold_iso "$u") ($(forge_web "$LOOPER_HOLD_REPO" issue "$n")): no report starts before then"
 }
 
 # The merge requests of the reports on looper VMs (looper#250; tacplus-dev/roadmap
@@ -296,13 +271,13 @@ mr_status() { # repo issue pr url
   fi
 }
 
-# One pass: release the orphans, then start the pipeline for the first
-# repository with a ready issue no report job holds, in the order of ready_all_by_repo (priority:high first,
-# looper#31), and ready read itself (ready_itself: the search lags, looper#175),
-# or with commits queued to land and no manager job (looper#70); with the
-# managers retired (looper#273, LOOPER_MANAGERS unset), neither: a repository's
-# reports run on its looper VM alone, and a land is its merge request's.
-# Nothing during the looper's hold (looper#157).
+# One pass: release the orphans, see to the merge requests, then start the
+# looper VM of each repository with a ready issue no report job holds, in the
+# order of ready_all_by_repo (priority:high first, looper#31), and ready read
+# itself (ready_itself: the search lags, looper#175). A repository's reports
+# run on its looper VM alone, and a land is its merge request's: the managers
+# that merged lands queued here were retired (looper#273) and deleted in its
+# step 2. Nothing during the looper's hold (looper#157).
 # Projects on their own looper VM (looper#241; tacplus-dev/roadmap
 # decisions/looper-build-vms-2026-11-24.md): LOOPER_VM_REPOS, the repositories
 # whose reports run on that VM (looper-vm) instead of in report jobs here,
@@ -319,11 +294,8 @@ mr_status() { # repo issue pr url
 # itself) when idle. Its lands are its merge requests' (looper#250, looper#251):
 # the managers are retired (looper#273), so a VM the kicker cannot read or
 # start leaves its issues waiting for it, the log says why, and a repository on
-# no VM gets no report at all. With LOOPER_MANAGERS=1 (the old flow, until step
-# 2 of looper#273 deletes it) both run their reports here, and the lands are
-# the manager's (decision point 6).
+# no VM gets no report at all.
 VM_REPOS="${LOOPER_VM_REPOS:-}"
-managers_on() { [[ "${LOOPER_MANAGERS:-}" == 1 ]]; }
 # The repository's VM group (its looper-vm-<group> name's end), or 1 when it has none.
 vm_group() { # repo
   local e d=""
@@ -455,7 +427,7 @@ repoint_blockers() { # repo n lines
 }
 
 pass() {
-  local statuses jobs ready repo n landing hold unmerged
+  local statuses jobs ready repo n hold unmerged any=""
   RULESET_SEEN=()
   statuses="$(active_job_statuses)"; jobs="$(cut -d' ' -f1 <<<"$statuses")"
   release_orphans "$jobs"
@@ -466,63 +438,36 @@ pass() {
   unmerged="$(mktemp)"
   ready="$(ready_all_by_repo "$unmerged")" || { rm -f "$unmerged"; return 1; }
   unmerged_blockers "$unmerged"; rm -f "$unmerged"
-  landing="$(forge_search_issues "$LABEL_LANDING" 200 repository '.[] | .repository.name')" || landing="?"
-  capacity_line "$jobs" "$ready" "$landing" "$statuses"
+  capacity_line "$jobs" "$ready" "$statuses"
   while read -r repo n; do
     [[ -n "$repo" ]] || continue
     busy "$repo" "$jobs" "$n" >/dev/null && continue
     if ! ready_itself "$repo" "$n"; then log "$repo#$n is not ready, read itself (the search lags, looper#175); not started"; continue; fi
     if unguarded "$repo"; then log "$repo#$n is not started: $WHY"; continue; fi
-    if vm_repo "$repo"; then
-      if vm_start "$repo"; then log "$repo#$n is ready: $repo's looper VM is up or started (looper-vm-$(vm_group "$repo")); its VM works it"; continue; fi
-      managers_on || { log "$repo#$n is not started: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM"; continue; }
-      log "$repo's looper VM did not start ($WHY): its reports run here instead"
-    elif ! managers_on; then
+    if ! vm_repo "$repo"; then
       log "$repo#$n is not started: $repo is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)"; continue
     fi
-    start_pipeline
-    log "started the $PIPELINE pipeline ($repo#$n is ready)"
-    return 0
+    if vm_start "$repo"; then log "$repo#$n is ready: $repo's looper VM is up or started (looper-vm-$(vm_group "$repo")); its VM works it"; any=1
+    else log "$repo#$n is not started: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM"; fi
   done <<<"$ready"
-  for repo in $([[ "$landing" == "?" ]] || ! managers_on || sort -u <<<"$landing"); do
-    grep -qx "$(manager_job "$repo")" <<<"$jobs" && continue
-    start_pipeline
-    log "started the $PIPELINE pipeline ($repo has commits queued to land and no manager)"
-    return 0
-  done
-  log "no ready issue lacks a report, and no queued land lacks a manager; nothing to start"
+  [[ -n "$any" ]] || log "no ready issue's looper VM to start; nothing to start"
 }
 
 # The pipeline's plan (looper#29; ci/instance.gitlab-ci.yml, and
 # ci/tacplus-dev.gitlab-ci.yml since looper#56): its child pipeline on stdout.
 # A scheduled pipeline's (CI_PIPELINE_SOURCE schedule, the nightly scan) is a
 # job per repository of the org, looper-scan-<repo>, running repo-looper
-# --scan (resource_group looper-<repo>). Any other's (looper#70) is a
-# report per ready issue, looper-<repo>-<issue> running repo-looper --issue N,
-# in the order of ready_all_by_repo (priority:high first, looper#31), none for
-# an issue whose report is active, every other ready issue (no per-repository
-# cap, looper#107: "loopers are never blocked"; when GitLab cannot be read,
-# every ready issue), each sized by `repo-looper --job-timeout` and one at a time per issue
-# (resource_group looper-<repo>-<issue>), none with the managers retired
-# (looper#273) for an issue not on a looper VM or whose VM did not start (it
-# waits for its VM); and, only with LOOPER_MANAGERS=1 (the old flow, until step
-# 2 of looper#273 deletes it), for each repository with a report
-# planned or commits queued to land (looper:landing), its manager,
-# looper-<repo>-manager running repo-looper --manage, the only job that merges
-# to its main (resource_group looper-<repo>-main), unless one is already
-# waiting to start; with the apps, unless the repository's gates are build
-# jobs, the manager split in two (looper#90, split_manager below): its verdict
-# job and its manager job, unless a batch is under way. The managers come
-# first (looper#75): a pool's runner starts
-# its pending jobs in id order, the plan's, and a manager behind its own reports
-# waits for every one of them to get a VM while their work stays unmerged and the
-# later ones start from a stale main. LOOPER_JOB_IMAGE is the jobs' image; their
-# runner tags and requests are where_it_runs's (looper#84, below). The
-# plan's GIT_AUTHOR_NAME/EMAIL and GIT_COMMITTER_NAME/EMAIL, those it has, are
-# the jobs' too. With none to plan, one job that says so: a child pipeline has
-# at least one.
+# --scan (resource_group looper-<repo>). Any other's plans no job (looper#273:
+# the report per ready issue and the managers it planned were retired and
+# deleted in its step 2): each ready issue, in the order of ready_all_by_repo
+# (priority:high first, looper#31), has its looper VM started, as a pass does,
+# or is said to wait for it (its VM did not start) or to be on none.
+# LOOPER_JOB_IMAGE is the jobs' image; their runner tags and requests are
+# where_it_runs's (looper#84, below). The plan's GIT_AUTHOR_NAME/EMAIL and
+# GIT_COMMITTER_NAME/EMAIL, those it has, are the jobs' too. With none to
+# plan, one job that says so: a child pipeline has at least one.
 plan() {
-  local jobs ready repo n t v any="" image
+  local jobs ready repo n v any="" image
   RULESET_SEEN=()
   image="$(job_image)" || exit 1
   printf 'variables:\n  GIT_STRATEGY: none\n  LOOPER_WORK: /builds/looper\n'
@@ -533,59 +478,29 @@ plan() {
     ready="$(forge_repos)"   # a forge it cannot read fails the plan: never an empty scan
     for repo in $ready; do plan_job "looper-scan-$repo" 5h "looper-$repo" --repo "$repo" --scan; any=1; done
   else
-    local statuses="" landing managed=" " reports="" hold
-    # The looper's hold (looper#157): no report and no manager until the reset.
+    local hold
+    # The looper's hold (looper#157): no VM started until the reset.
     if hold="$(held)"; then
       log "$hold; nothing planned" >&2
       hold="${hold#*; }"; hold="${hold%%: no report*}"   # `the looper holds until T (page)`: no `: ` in a YAML plain scalar
       printf 'looper-held:\n  image: %s\n  tags: [%s]\n  script:\n    - echo "%s (looper#157)"\n' "$image" "$(plain_tags)" "$hold"
       return 0
     fi
-    if statuses="$(active_job_statuses)"; then jobs="$(cut -d' ' -f1 <<<"$statuses")"
-    else log "could not read $PIPELINE's jobs; planning every ready issue" >&2; jobs=""; fi
+    jobs="$(active_jobs)" || { log "could not read $PIPELINE's jobs; no ready issue is taken as busy" >&2; jobs=""; }
     ready="$(ready_all_by_repo)"
     while read -r repo n; do
       [[ -n "$repo" ]] || continue
       if busy "$repo" "$jobs" "$n" >/dev/null; then log "$repo#$n already has its report job; not planned again" >&2; continue; fi
       if ! ready_itself "$repo" "$n"; then log "$repo#$n is not ready, read itself (the search lags, looper#175); not planned" >&2; continue; fi
       if unguarded "$repo"; then log "$repo#$n is not planned: $WHY" >&2; continue; fi
-      if vm_repo "$repo"; then
-        if vm_start "$repo"; then log "$repo#$n is not planned: $repo's looper VM works it (looper-vm-$(vm_group "$repo"))" >&2; continue; fi
-        managers_on || { log "$repo#$n is not planned: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM" >&2; continue; }
-        log "$repo's looper VM did not start ($WHY): $repo#$n is planned here, its report claiming it (looper#250): the VM may yet start" >&2
-      elif ! managers_on; then
+      if ! vm_repo "$repo"; then
         log "$repo#$n is not planned: $repo is on no looper VM (LOOPER_VM_REPOS), and a report outside one cannot land since the managers are retired (looper#273)" >&2; continue
       fi
-      t="$("$HERE/repo-looper" --repo "$repo" --job-timeout "$n")" || t=5h
-      [[ "$t" =~ ^[0-9]{1,2}h$ ]] || t=5h
-      reports+="$(PLAN_CLAIM="$(! vm_repo "$repo" || echo 1)" plan_job "looper-$repo-$n" "$t" "looper-$repo-$n" --repo "$repo" --issue "$n")"$'\n'; any=1
-      [[ "$managed" == *" $repo "* ]] || managed+="$repo "
+      if vm_start "$repo"; then log "$repo#$n is not planned: $repo's looper VM works it (looper-vm-$(vm_group "$repo"))" >&2
+      else log "$repo#$n is not planned: $repo's looper VM did not start ($WHY), and a report outside a looper VM cannot land since the managers are retired (looper#273): the issue waits for its VM" >&2; fi
     done <<<"$ready"
-    # Retired (looper#273): no report planned above, and no lands: no manager.
-    if managers_on; then landing="$(landing_repos)" || landing=""; else landing=""; fi
-    for repo in $landing; do [[ "$managed" == *" $repo "* ]] || managed+="$repo "; done
-    for repo in $managed; do
-      if split_manager "$repo"; then
-        # A batch under way (its verdict or its manager active) is not doubled:
-        # the kicker starts the next once it is done.
-        if grep -qE "^($(verdict_job "$repo")|$(manager_job "$repo")) (created|pending|waiting_for_resource|running)\$" <<<"$statuses"; then
-          log "$repo's batch is under way ($(verdict_job "$repo"), $(manager_job "$repo")); not planned again" >&2; continue
-        fi
-        PLAN_ARTIFACTS="looper-verdict/" \
-          plan_job "$(verdict_job "$repo")" "${LOOPER_MANAGER_TIMEOUT:-11h}" "looper-$repo-main" --repo "$repo" --verdict looper-verdict
-        PLAN_NEEDS="$(verdict_job "$repo")" \
-          plan_job "$(manager_job "$repo")" 1h "looper-$repo-main" --repo "$repo" --merge looper-verdict
-        any=1; continue
-      fi
-      # One already waiting to start serves these too; one running may be ending.
-      if grep -qE "^$(manager_job "$repo") (created|pending|waiting_for_resource)\$" <<<"$statuses"; then
-        log "$(manager_job "$repo") is already waiting to start; not planned again" >&2; continue
-      fi
-      plan_job "$(manager_job "$repo")" "${LOOPER_MANAGER_TIMEOUT:-11h}" "looper-$repo-main" --repo "$repo" --manage; any=1
-    done
-    printf '%s' "$reports"
   fi
-  [[ -n "$any" ]] || printf 'looper-none:\n  image: %s\n  tags: [%s]\n  script:\n    - echo "no repository with a ready issue is free"\n' \
+  [[ -n "$any" ]] || printf 'looper-none:\n  image: %s\n  tags: [%s]\n  script:\n    - echo "nothing to plan (the looper VMs work the ready issues, looper#273)"\n' \
     "$image" "$(plain_tags)"
 }
 
@@ -619,88 +534,28 @@ job_image() {
   return 1
 }
 
-# A planned job's environment (looper#83), by its repo-looper arguments: the
-# verdict job's is a report's (looper#90).
-job_environment() { # --repo REPO args...
-  case " $* " in *" --manage "*|*" --merge "*) echo looper-manager ;; *" --scan "*) echo looper-scan ;; *) echo looper-report ;; esac
-}
-
-# The manager split in two (looper#90; README, Only the manager writes main):
-# with the apps, a repository whose gates would run in its manager's job, as
-# the manager's token's user, gets two jobs for a batch instead: its verdict
-# job, looper-<repo>-verdict in environment looper-report, merges the queued
-# lands onto looper/staging, regenerates, runs their gates and pushes staging
-# with the report app's token (repo-looper --verdict); its manager job,
-# looper-<repo>-manager in environment looper-manager, needs the verdict's
-# artifacts, runs no repository code, and fast-forwards main to staging when
-# staging is the commit the verdict named (repo-looper --merge). Only a
-# repository whose main pins its build image (tacplus.lock, build.lock), in a
-# project that has the build trigger (BUILD_TRIGGER_TOKEN), keeps the one
-# manager: its gates are build jobs (looper#71). Without the apps no job holds
-# the manager's token: the one manager, as before.
-verdict_job() { echo "looper-$1-verdict"; } # repo
-split_manager() { # repo
-  apps && ! build_jobs_repo "$1"
-}
-
-# A repository whose gates are build jobs (looper#71): the project has the apps
-# and the build trigger, and the repository's main pins its build image
-# (tacplus.lock, or build.lock when it is no tacplus project). None of its jobs
-# runs Docker: its reports build with --build, its one manager merges on a
-# build job's verdict and runs no repository code. Read once a plan per
-# repository.
-declare -A BUILD_JOBS_REPO=()
-build_jobs_repo() { # repo
-  local r="$1" f
-  if [[ -z "${BUILD_JOBS_REPO[$r]:-}" ]]; then
-    BUILD_JOBS_REPO[$r]=no
-    if apps && [[ -n "${BUILD_TRIGGER_TOKEN:-}" ]]; then
-      for f in tacplus.lock build.lock; do
-        gh api "repos/$LOOPER_ORG/$r/contents/$f" --silent >/dev/null 2>&1 && { BUILD_JOBS_REPO[$r]=yes; break; }
-      done
-    fi
-  fi
-  [[ "${BUILD_JOBS_REPO[$r]}" == yes ]]
-}
-
-# Where a job runs (looper#84; README, Infrastructure; tacplus-dev/roadmap
+# Where a scan, the plan's one kind of job, runs (looper#84; README,
+# Infrastructure; tacplus-dev/roadmap
 # decisions/only-vms-are-k8s-nodes-2026-11-04.md): every CI job is a pod of the
 # in-cluster GitLab runners, with requests and limits; builds on the spot pool
 # (tacplus-dev/build's jobs, `arm64, build`), control work on the normal pool.
-# Once the project has the build trigger (trigger, below), every job of every
-# repository runs on the control runner, LOOPER_CONTROL_TAGS (default `arm64,
-# control`, tacplus-dev/cluster#13), with the requests of its kind (requests
-# below: a split batch's verdict and merge a manager's), and no
-# per-repository tag override is read: none of them needs Docker (looper#73).
-# A manager (its manager, and a split batch's verdict and merge) runs on the
-# manager runner instead, LOOPER_MANAGER_RUNNER_TAGS (default `arm64,
-# manager`, ci/tacplus-dev.gitlab-ci.yml's .manager; looper#236,
-# tacplus-dev/cluster#60: a slot of its own, never queued behind reports).
-# A pinned repository's gates are build jobs (looper#71); an unpinned one's
-# report, land and verdict stop at once and say to pin it first (pin_first),
-# and a scan's model has no container runtime. No job is planned on the VM
-# runners' pools (looper#274: tacplus-dev/cloud#113 retires them). Without the
-# trigger (an instance of its own, whose gates run in its manager's or
-# verdict's job), a job takes LOOPER_JOB_TAGS_<repo> (`-` as `_`) for a
-# repository's reports and its split batch's jobs (looper#55),
-# LOOPER_MANAGER_TAGS_<repo> for its manager and LOOPER_SCAN_TAGS_<repo> for
-# its scan (looper#91), else LOOPER_JOB_TAGS, else the control runner's.
-# Prints "<tags>" and, on the control runner, the job's kind on a second line.
+# Once the project has the build trigger (trigger, below), every scan runs on
+# the control runner, LOOPER_CONTROL_TAGS (default `arm64, control`,
+# tacplus-dev/cluster#13), with a scan's requests (requests, below), and no
+# per-repository tag override is read: a scan's model has no container runtime
+# (looper#73). No job is planned on the VM runners' pools (looper#274:
+# tacplus-dev/cloud#113 retires them). Without the trigger (an instance of its
+# own), a scan takes LOOPER_SCAN_TAGS_<repo> (`-` as `_`, looper#91), else
+# LOOPER_JOB_TAGS, else the control runner's. The reports' tags
+# (LOOPER_JOB_TAGS_<repo>, looper#55) and the managers' runner (looper#236)
+# went with them (looper#273). Prints "<tags>" and, on the control runner,
+# the job's kind on a second line.
 CONTROL_TAGS="${LOOPER_CONTROL_TAGS:-arm64, control}"
-MANAGER_RUNNER_TAGS="${LOOPER_MANAGER_RUNNER_TAGS:-arm64, manager}"
 trigger() { apps && [[ -n "${BUILD_TRIGGER_TOKEN:-}" ]]; }
-where_it_runs() { # repo repo-looper-args...
-  local repo="$1" v kind; shift
-  case " $* " in
-    *" --manage "*) v=LOOPER_MANAGER_TAGS; kind=manager ;;
-    *" --scan "*) v=LOOPER_SCAN_TAGS; kind=scan ;;
-    *" --verdict "*|*" --merge "*) v=LOOPER_JOB_TAGS; kind=manager ;;   # a split batch's jobs (looper#90)
-    *) v=LOOPER_JOB_TAGS; kind=report ;;
-  esac
-  v="${v}_${repo//[^A-Za-z0-9_]/_}"
+where_it_runs() { # repo
+  local v="LOOPER_SCAN_TAGS_${1//[^A-Za-z0-9_]/_}"
   if ! trigger && [[ -n "${!v:-${LOOPER_JOB_TAGS:-}}" ]]; then echo "${!v:-$LOOPER_JOB_TAGS}"; return 0; fi
-  if trigger && [[ "$kind" == manager ]]; then printf '%s\n%s\n' "$MANAGER_RUNNER_TAGS" "$kind"; return 0; fi
-  printf '%s\n%s\n' "$CONTROL_TAGS" "$kind"
+  printf '%s\n%s\n' "$CONTROL_TAGS" scan
 }
 # The tags of a job that runs no looper (looper-none, looper-held): the control
 # runner's once the project has the trigger, else the instance's
@@ -713,32 +568,28 @@ plain_tags() {
 # KUBERNETES_* job variables, within the control runner's ceilings (1500m and
 # 4Gi: tacplus-dev/cluster gitlab-runner/runners/control.yaml). An agent
 # mostly waits on the model's API (Jody, 2026-11-07: small requests, never the
-# 4 CPU/14 GB a gate needs). Requests from what the pods use, per kind (the
-# recap of 2026-11-23, tacplus-dev/roadmap suggestions/recap/2026-11-23.md:
-# a report's p90 139m CPU over 526 pods, a manager's 210m over 117; looper#229,
-# tacplus-dev/cluster#53: the same numbers the cluster counts control's slots
-# at), limits unchanged: a report asks 150m and 512Mi, limits the ceilings, and
-# so does a scan (a model run too, looper#73); a manager (git and the forge's
-# API, no model step yet) 250m and 256Mi, limits 1 and 2Gi. Each logs its use
-# at its end (pod_use_log) and the recap sets it against these, per kind, so a
-# drift shows.
+# 4 CPU/14 GB a gate needs). Requests from what the pods use (the recap of
+# 2026-11-23, tacplus-dev/roadmap suggestions/recap/2026-11-23.md: a report's
+# p90 139m CPU over 526 pods; looper#229, tacplus-dev/cluster#53), limits
+# unchanged: a scan, a model run as a report was (looper#73), asks 150m and
+# 512Mi, limits the ceilings. Each logs its use at its end (pod_use_log) and
+# the recap sets it against these, per kind, so a drift shows.
 # LOOPER_REQUESTS_<kind> ("<cpu> <memory> <cpu limit> <memory limit>") sets
 # one kind's. The kicker's and the
 # plan's are ci/tacplus-dev.gitlab-ci.yml's (.control, as .kick on the kick
 # runner: looper#222).
 requests() { # kind
-  local v="LOOPER_REQUESTS_$1" d r
-  case "$1" in report|scan) d="150m 512Mi 1500m 4Gi" ;; *) d="250m 256Mi 1 2Gi" ;; esac
-  read -r -a r <<<"${!v:-$d}"
+  local v="LOOPER_REQUESTS_$1" r
+  read -r -a r <<<"${!v:-150m 512Mi 1500m 4Gi}"
   (( ${#r[@]} == 4 )) || die "$v is not \"<cpu> <memory> <cpu limit> <memory limit>\": ${!v}"
   printf '    KUBERNETES_CPU_REQUEST: %s\n    KUBERNETES_MEMORY_REQUEST: %s\n    KUBERNETES_CPU_LIMIT: %s\n    KUBERNETES_MEMORY_LIMIT: %s\n' "${r[@]}"
 }
 
-# One job of the plan, its repository's; repo-looper's arguments are names and
-# numbers, unquoted in its script.
+# One job of the plan, a scan of its repository; repo-looper's arguments are
+# names and numbers, unquoted in its script.
 plan_job() { # name timeout resource-group --repo REPO repo-looper-args...
   local name="$1" t="$2" group="$3" repo="$5" where tags kind; shift 3
-  where="$(where_it_runs "$repo" "$@")"; tags="${where%%$'\n'*}"; kind="${where#*$'\n'}"; [[ "$kind" != "$where" ]] || kind=""
+  where="$(where_it_runs "$repo")"; tags="${where%%$'\n'*}"; kind="${where#*$'\n'}"; [[ "$kind" != "$where" ]] || kind=""
   log "planned $name ($t, tags $tags, resource_group $group)" >&2
   # A control job's retry is on its runner lost, never its own timeout: it
   # resumes from its checkpoint (looper#20, looper#84).
@@ -752,23 +603,20 @@ $name:
   resource_group: $group
   timeout: $t
 YML
-  [[ -z "${PLAN_NEEDS:-}" ]] || printf '  needs: [{job: %s, artifacts: true}]\n' "$PLAN_NEEDS"
   # With the apps (looper#83): the id_token looper-token exchanges, and the
-  # environment that GCP's binding of each app's key names.
+  # environment that GCP's binding of the app's key names: looper-scan.
   if apps; then
     cat <<YML
   id_tokens:
     GCP_ID_TOKEN:
       aud: https://iam.googleapis.com/$GCP_WIF_PROVIDER
-  environment: {name: $(job_environment "$@"), action: prepare}
+  environment: {name: looper-scan, action: prepare}
 YML
   fi
   cat <<YML
   variables:
     LOOPER_RUNS: \$CI_PROJECT_DIR/looper-runs
 YML
-  # A VM project's report here claims its issue (looper#250): its VM may yet start.
-  [[ -z "${PLAN_CLAIM:-}" ]] || printf '    LOOPER_CLAIM: "1"\n'
   [[ -z "$kind" ]] || requests "$kind"
   cat <<YML
   script:
@@ -776,7 +624,7 @@ YML
   artifacts:
     when: always
     expire_in: 30 days
-    paths: [looper-runs/${PLAN_ARTIFACTS:+, $PLAN_ARTIFACTS}]
+    paths: [looper-runs/]
 YML
 }
 

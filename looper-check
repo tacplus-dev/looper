@@ -467,7 +467,7 @@ $(tail_of "$FAIL_LOG")")" || { log "could not open the revert's pull request"; r
   [[ -n "$n" ]] || { log "$(s7 "$c") names no issue: none is made ready"; return 0; }
   [[ "$(forge_issue_view "$REPO" "$n" state .state 2>/dev/null)" == OPEN ]] ||
     gh issue reopen "$n" --repo "$LOOPER_ORG/$REPO" >/dev/null || log "could not reopen #$n"
-  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_APPROVED" --remove-label "$LABEL_LANDING" --remove-label "$LABEL_STUCK" >/dev/null ||
+  forge_issue_edit "$REPO" "$n" --add-label "$LABEL_APPROVED" --remove-label "$LABEL_STUCK" >/dev/null ||
     log "could not make #$n ready"
   forge_issue_comment "$REPO" "$n" "The rolling check of main (looper#249) found main red on the gates $fl since $(s7 "$c"), this issue's change: $fl is green on main-green $(s7 "$G") and before it, red from it on (main $(s7 "$H")), and green on main with it reverted. Its revert is #$pr (\`$b\`): merging on main is closed until it is merged and the next full check is green.
 

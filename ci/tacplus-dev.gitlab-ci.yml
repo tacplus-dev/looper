@@ -7,10 +7,11 @@
 # tacplus-dev/cluster#13: a pod on the normal pool per job, looper#84) for the hub's probes and for every
 # looper job the plan starts (none of them runs Docker: looper#73, looper#274), and the kick runner
 # (`arm64, kick`, tacplus-dev/cluster#39, looper#222) for the kicker and the plan; no looper job runs on
-# the VM runners' pools (tacplus-dev/cloud#113 retires them). `looper-plan` lists the ready issues across
-# tacplus-dev and writes a child pipeline with a report job per ready issue, every one (no
-# per-repository cap, looper#107), and each such repository's manager (`looper-dispatch plan`, the code
-# github.com/tacplus-dev/looper tests: looper#56, looper#70); `looper-run` triggers it.
+# the VM runners' pools (tacplus-dev/cloud#113 retires them). `looper-plan` writes the child pipeline
+# `looper-run` triggers (`looper-dispatch plan`, the code github.com/tacplus-dev/looper tests: looper#56):
+# on the nightly schedule a scan per repository; otherwise no job but the one that says so, the ready
+# issues' looper VMs started instead (looper#241): the reports and the managers it planned were retired
+# (looper#273) and deleted in its step 2.
 # This file is kept in github.com/tacplus-dev/looper as ci/tacplus-dev.gitlab-ci.yml and copied into
 # this project as is, on its protected main, by the hub (README, Credentials).
 # `looper-kick` is the kicker. Moved here from seabeam/tools/looper on 2026-10-27 (Jody: tacplus-dev
@@ -22,18 +23,15 @@ stages:
 # The tacplus-dev loopers (github.com/tacplus-dev/looper, image
 # ghcr.io/tacplus-dev/looper). Every clone and build happens here, in the
 # runners' jobs, and nothing runs on the Mac (Jody 2026-10-29): the kicker
-# schedule's `looper-kick` below starts this pipeline through the API when a
-# repository has a ready issue and no looper job of its own. Nothing is passed
-# as a pipeline variable.
+# schedule's `looper-kick` below starts the looper VM of a repository with a
+# ready issue (looper#241), which works it; it starts no pipeline (looper#273).
+# Nothing is passed as a pipeline variable.
 #
-# api/web/trigger (looper#70): one report job per ready issue (approved, not
-# held, every Blocked-by closed), looper-<repo>-<issue>, every one (no cap,
-# looper#107), each on its own branch and never on main (resource_group per issue), and
-# the repository's manager, looper-<repo>-manager, the only job that merges to
-# its main (resource_group looper-<repo>-main); with the apps, unless the
-# repository's gates are build jobs, after its verdict job,
-# looper-<repo>-verdict, which runs the batch's gates (looper#90). The kicker
-# and the plan are the control jobs.
+# api/web/trigger: no job but the one that says so (looper#273: the report per
+# ready issue and the repository's manager, the only job that merged to its
+# main, are gone; a report runs on its looper VM and opens a merge request,
+# looper#250, that the merger merges, looper#251); the plan starts the ready
+# issues' VMs as the kicker does. The kicker and the plan are the control jobs.
 # schedule: the nightly scan of every repository (files issues, changes no code).
 # The kicker schedule (description containing "kicker") runs only looper-kick
 # below (tacplus-dev/looper#24; schedules are told apart by
@@ -46,11 +44,6 @@ stages:
 # Each run's record (prompt.md, claude.log) is written under LOOPER_RUNS, in the
 # job's project directory, and kept as the job's artifacts for 30 days, also when
 # the job fails: the worker is gone after the job (tacplus-dev/looper#4).
-#
-# A report job's timeout is its issue's limit plus an hour (`repo-looper
-# --job-timeout`: a `Timeout: <hours>h` line in the issue, at most 10h, else 4h),
-# so up to 11h, a manager's 11h; the project's maximum job timeout allows it
-# (tacplus-dev/looper#7).
 #
 # The looper image by digest, never a tag (looper#115): GitHub runs a pushed
 # branch's own copy of image.yml, which could push :main. This file's jobs run
@@ -69,16 +62,15 @@ stages:
     - when: manual
       allow_failure: true
 
-# Only the manager writes main (looper#83; README, Only the manager writes
-# main): once the project has the apps (LOOPER_REPORT_APP_ID, ...), no job
+# The apps (looper#83; README, Only the manager writes main, the section's
+# name from before looper#273): once the project has the apps (LOOPER_REPORT_APP_ID, ...), no job
 # holds GH_TOKEN. Each job exchanges its id_token GCP_ID_TOKEN through Workload
 # Identity Federation for its app's token (looper-token), and its environment
 # names the app whose key GCP lets it sign with: looper-plan and kicker the
-# report app's (tacplus-looper), as the plan's looper-report jobs (its
-# reports, and its verdict jobs, which run a batch's gates: looper#90); the
-# plan's looper-manager jobs the manager's (tacplus-manager, the only bypass of
-# main's ruleset), which then run no repository code; its looper-scan jobs
-# both. Until then the id_token goes unused.
+# report app's (tacplus-looper), as looper-report (looper-ruleset-probe); the
+# plan's looper-scan jobs both the report app's and the manager's
+# (tacplus-manager). The plan's looper-manager jobs went with the managers
+# (looper#273). Until then the id_token goes unused.
 .looper-identity:
   id_tokens:
     GCP_ID_TOKEN:
@@ -92,10 +84,9 @@ stages:
 # (GitLab's KUBERNETES_* variables, within that runner's ceilings: they run
 # bash, gh and git, and wait on the forge; 50m CPU from what they use,
 # looper#165, the recap's "Requests against use"). None of them runs Docker. The plan's
-# reports, managers and scans get their tags and requests from looper-dispatch
-# plan: the control runner, every one (looper#274), but a manager the manager
-# runner's (.manager below, looper#236). A control job's retry is on
-# its runner lost, never its own timeout.
+# scans get their tags and requests from looper-dispatch plan: the control
+# runner, every one (looper#274). A control job's retry is on its runner lost,
+# never its own timeout.
 .control:
   tags: [arm64, control]
   retry:
@@ -107,26 +98,11 @@ stages:
     KUBERNETES_CPU_LIMIT: 1
     KUBERNETES_MEMORY_LIMIT: 1Gi
 
-# The managers' (looper#236, tacplus-dev/cluster#60): a repository's manager on
-# the manager runner (`arm64, manager`, a slot per repository with a manager),
-# never queued behind reports on the control runner, with a manager's requests.
-# No job of this file is one: looper-dispatch plan gives these tags and requests
-# to the managers it plans (LOOPER_MANAGER_RUNNER_TAGS, LOOPER_REQUESTS_manager),
-# and tests/looper-dispatch.test.sh (plan-control) holds them to this.
-.manager:
-  extends: .control
-  tags: [arm64, manager]
-  variables:
-    KUBERNETES_CPU_REQUEST: 250m
-    KUBERNETES_MEMORY_REQUEST: 256Mi
-    KUBERNETES_CPU_LIMIT: 1
-    KUBERNETES_MEMORY_LIMIT: 2Gi
-
 # The jobs that start work rather than do it, the kicker and the plan, on the
 # kick runner (`arm64, kick`, tacplus-dev/cluster#39, its 2 slots theirs alone;
 # looper#222): on the control runner they waited behind its reports and
 # managers, and with it full no issue started anywhere. Never a tag set a
-# report's or a manager's holds or is held by (tests/looper-dispatch.test.sh:
+# planned job's holds or is held by (tests/looper-dispatch.test.sh:
 # plan-control): GitLab gives a job to any runner holding all its tags.
 .kick:
   extends: .control
@@ -166,13 +142,14 @@ looper-run:
     strategy: depend
 
 # The kicker (github.com/tacplus-dev/looper, looper-dispatch; tacplus-dev/looper#24):
-# every 3 minutes, clear looper:in-progress from issues no looper job holds and
-# start this pipeline when a repository has a ready issue and no looper job of
-# its own. gitlab.com runs this group's schedules at most hourly, so the hourly
-# kicker schedule's job makes a pass every 3 minutes for 57 minutes. Mechanical,
-# no model: GH_TOKEN for the issues (the report app's token with the apps,
-# looper#83), GITLAB_TOKEN (read_api) for the jobs and
-# LOOPER_TRIGGER_TOKEN (environment kicker; looper#25) to start the pipeline.
+# every 3 minutes, clear looper:in-progress from issues no looper job holds,
+# start the looper VM of each repository with a ready issue (looper#241) and
+# start the builds of the VMs' merge requests (looper#250). gitlab.com runs
+# this group's schedules at most hourly, so the hourly kicker schedule's job
+# makes a pass every 3 minutes for 57 minutes. Mechanical, no model: GH_TOKEN
+# for the issues (the report app's token with the apps, looper#83),
+# GITLAB_TOKEN (read_api) for the jobs; it starts no pipeline (looper#273), so
+# LOOPER_TRIGGER_TOKEN (environment kicker; looper#25) is no longer used.
 # Never two at once (resource_group), and only the newest (looper#104): a
 # kick stops once a newer one is created, pending, waiting or running, so kicks
 # that waited for a runner do not run their hours back to back.
@@ -262,7 +239,7 @@ looper-token-diagnose:
   extends: [.looper-identity, .control]
   parallel:
     matrix:
-      - LOOPER_ENVIRONMENT: [looper-plan, kicker, looper-report, looper-manager, looper-scan]
+      - LOOPER_ENVIRONMENT: [looper-plan, kicker, looper-report, looper-scan]
   environment: {name: $LOOPER_ENVIRONMENT, action: prepare}
   variables:
     GIT_STRATEGY: none

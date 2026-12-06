@@ -487,9 +487,10 @@ scenario() { # name: a fresh origin with one commit, pinning its build image, an
   git -C "$FIX/seed" commit -q -m init && git -C "$FIX/seed" push -q origin main
   issue alpha 4 OPEN approved,bug "Fix it."
 }
-LAND='"$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait --gates true'   # a claude.sh command: land the commits (looper#32)
-push_fix() { # a claude.sh line: commit and land a fix
-  echo "git commit -q --allow-empty -m fix && $LAND" >> "$FIX/claude.sh"
+# A claude.sh line: commit a fix and checkpoint it, a run's progress off a
+# looper VM, where --land opens nothing (looper#273: no manager takes a land).
+push_fix() {
+  echo 'git commit -q --allow-empty -m fix && "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --checkpoint "fixed; left: nothing"' >> "$FIX/claude.sh"
 }
 # A claude.sh line: the run's closing report on its issue, as rule 8 asks.
 report() { echo "gh issue comment 4 --repo tacplus-dev/alpha --body \"$1\"" >> "$FIX/claude.sh"; }
@@ -499,36 +500,39 @@ report() { echo "gh issue comment 4 --repo tacplus-dev/alpha --body \"$1\"" >> "
 BOUND=300
 # A scenario that asserts the looper stopped its model gives the model a sleep
 # of BOUND (it would outlast any bound) and bounds the report, REPORT_SECONDS,
-# not the manager beside it, by STOPPED: far below the sleep, so it still fails
-# when the model is not stopped, and far above an unloaded run, so a loaded
-# runner does not fail it (looper#160).
+# by STOPPED: far below the sleep, so it still fails when the model is not
+# stopped, and far above an unloaded run, so a loaded runner does not fail it
+# (looper#160).
 STOPPED=60
 bound_hit() { (( $1 != 124 )) || echo " (stopped after ${BOUND}s: a wait that never ended)"; } # rc
 looper() { # [VAR=value...] -- repo-looper args
   local vars=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
   timeout -k 10 "$BOUND" env -u LOOPER_RUNNING_COPY -u LOOPER_SELF -u LOOPER_RUN -u LOOPER_MODEL_RUN -u LOOPER_TIMEOUT -u LOOPER_STOP_EARLY -u LOOPER_CHECKPOINT_INTERVAL \
-      -u LOOPER_IDLE_MINUTES -u LOOPER_DONE_GRACE -u LOOPER_WATCH_INTERVAL -u LOOPER_LAND_MINUTES -u LOOPER_LAND_MARGIN -u LOOPER_REPLAN_INTERVAL \
+      -u LOOPER_IDLE_MINUTES -u LOOPER_DONE_GRACE -u LOOPER_WATCH_INTERVAL -u LOOPER_LAND_MARGIN \
       -u CI_API_V4_URL -u CI_PROJECT_ID -u CI_JOB_TOKEN -u GITLAB_TOKEN -u CI_JOB_TIMEOUT -u CI_JOB_STARTED_AT \
-      -u GIT_CONFIG_PARAMETERS -u LOOPER_MANAGER_POLL -u LOOPER_MANAGER_LINGER -u LOOPER_MANAGER_SAY -u LOOPER_IMAGE -u LOOPER_JOB_IMAGE LOOPER_MODEL_USERS=0 LOOPER_LAND_POLL=1 \
+      -u GIT_CONFIG_PARAMETERS -u LOOPER_VM -u LOOPER_VM_MR LOOPER_MODEL_USERS=0 \
       PATH="$TMP/bin:$PATH" FIX="$FIX" ROOT="$ROOT" LOOPER_LIB="$ROOT/looper-lib.sh" LOOPER_WORK="$FIX/work" LOOPER_RULESET="$TMP/bin/looper-ruleset-stub" \
       LOOPER_RUNS="$FIX/project/looper-runs" CI_PROJECT_DIR="$FIX/project" CI_JOB_URL=https://gl.test/jobs/77 \
-      LOOPER_MANAGERS=1 "${vars[@]+"${vars[@]}"}" "$ROOT/repo-looper" "$@"
+      "${vars[@]+"${vars[@]}"}" "$ROOT/repo-looper" "$@"
 }
-# The managers are retired (looper#273), but LOOPER_MANAGERS=1 keeps them and
-# the merge train whole, and these scenarios test them that way until step 2
-# of looper#273 deletes them; a scenario of the retirement passes LOOPER_MANAGERS=.
-RETIRED=(LOOPER_MANAGERS=)
-run() { # [VAR=value...]: work alpha#4, the manager beside its report (looper#70)
-  local p rc=0
-  manager_start "$@"
-  local t=$SECONDS; RUN_DAYS=("$(date -u +%F)")
-  looper "$@" -- --repo alpha --issue 4 > "$FIX/report-4.log" 2>&1 & p=$!
-  at_work "$p" 4
-  wait "$p" || rc=$?
+# The managers are retired (looper#273): every report runs alone, and its
+# --land opens a merge request on a looper VM, else nothing.
+# A run's record is named by the second it starts (<UTC time>-issue-N): a run
+# starting in the second the last one did would share its directory, and read
+# its outcome files (a Waiting-on its predecessor wrote), so it starts after
+# the second the last one ended in. The manager's start once spaced them
+# (looper#273).
+LAST_RUN_S=""
+next_second() { while [[ "$(date -u +%s)" == "$LAST_RUN_S" ]]; do sleep 0.1; done; }
+run() { # [VAR=value...]: work alpha#4
+  next_second
+  local rc=0 t=$SECONDS; RUN_DAYS=("$(date -u +%F)")
+  looper "$@" -- --repo alpha --issue 4 > "$FIX/report-4.log" 2>&1 || rc=$?
+  LAST_RUN_S="$(date -u +%s)"
   REPORT_SECONDS=$(( SECONDS - t )) REPORT_END="$(date -u +%s)"
   OUT="$(cat "$FIX/report-4.log")"
-  (( rc == 0 )) || { echo "$OUT"; manager_stop; fail "repo-looper exited $rc$(bound_hit "$rc")"; }
-  manager_wait; RUN_DAYS+=("$(date -u +%F)")
+  (( rc == 0 )) || { echo "$OUT"; fail "repo-looper exited $rc$(bound_hit "$rc")"; }
+  RUN_DAYS+=("$(date -u +%F)")
 }
 # The day the last run dated its lines in $1 (HISTORY.md's): the day it started,
 # or the next if it crossed midnight UTC; a date the test takes itself can be
@@ -536,41 +540,14 @@ run() { # [VAR=value...]: work alpha#4, the manager beside its report (looper#70
 run_day() { # text
   if [[ "$1" == *"- ${RUN_DAYS[1]} "* ]]; then echo "${RUN_DAYS[1]}"; else echo "${RUN_DAYS[0]}"; fi
 }
-# The report alone, for a scenario whose issue no report works (held by a run
-# that is gone, say): its stale looper:in-progress would keep a manager waiting.
+# The report, its output in OUT alone (no log file).
 run_alone() { # [VAR=value...]
+  next_second
   local rc=0
   OUT="$(looper "$@" -- --repo alpha --issue 4 2>&1)" || rc=$?
+  LAST_RUN_S="$(date -u +%s)"
   (( rc == 0 )) || { echo "$OUT"; fail "repo-looper exited $rc$(bound_hit "$rc")"; }
 }
-# The manager of alpha in the background, until no report is at work and no
-# land queued; it has added the planning files when it returns. It is held
-# until its reports are at work (at_work): one slower to start than its
-# linger would queue a land no manager takes (looper#122). The hold is
-# alpha#0, closed and looper:in-progress, as a run that may yet queue its
-# HISTORY.md line leaves an issue.
-manager_start() { # [VAR=value...]
-  # Not issue(): the repository's labels stay the scenario's (labels-missing).
-  jq -n '{number: 0, title: "Hold", state: "CLOSED", labels: [{name: "looper:in-progress"}], body: "The test'"'"'s hold on its manager (looper#122).", comments: [], createdAt: "2026-10-27T00:00:00Z"}' > "$FIX/issues/alpha-0.json"
-  # Not the scenario's GitLab: its jobs there are the report's, which the manager would wait for.
-  looper LOOPER_MANAGER_POLL=1 LOOPER_MANAGER_LINGER=5 "$@" CI_API_V4_URL= -- --repo alpha --manage > "$FIX/manager.log" 2>&1 & MANAGER=$!
-  for _ in $(seq 100); do grep -q 'the manager of alpha: merging' "$FIX/manager.log" && return 0; kill -0 "$MANAGER" 2>/dev/null || return 0; sleep 0.1; done
-}
-# Releases the manager's hold once each report is at work (its issue
-# looper:in-progress) or has ended, within BOUND seconds.
-at_work() { # pid issue [pid issue...]
-  local end=$(( SECONDS + BOUND )) p n
-  while (( $# )); do
-    p="$1" n="$2"; shift 2
-    until grep -q looper:in-progress "$FIX/issues/alpha-$n.json" || ! kill -0 "$p" 2>/dev/null; do
-      (( SECONDS < end )) || { kill_tree "$p"; manager_stop; fail "the report of #$n not at work within ${BOUND}s"; }
-      sleep 0.1
-    done
-  done
-  jq '.labels = []' "$FIX/issues/alpha-0.json" > "$FIX/x-0" && mv "$FIX/x-0" "$FIX/issues/alpha-0.json"
-}
-manager_wait() { wait "$MANAGER" || { local rc=$?; cat "$FIX/manager.log"; fail "the manager exited $rc$(bound_hit "$rc")"; }; }
-manager_stop() { kill_tree "$MANAGER"; wait "$MANAGER" 2>/dev/null || true; }
 kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill -KILL "$1" 2>/dev/null || true; }
 # A claude.sh line: checkpoint the step, as the prompt tells the model to.
 step() { echo "\"\$ROOT/repo-looper\" --repo alpha --issue 4 --checkpoint \"$1\"" >> "$FIX/claude.sh"; }
@@ -582,11 +559,11 @@ labels() { jq -r '[.labels[].name] | join(",")' "$FIX/issues/$1-$2.json"; }
 body() { jq -r .body "$FIX/issues/$1-$2.json"; }
 has() { grep -qF -- "$2" <<<"$1" || fail "expected \"$2\" in: $1"; }
 lacks() { ! grep -qF -- "$2" <<<"$1" || fail "unexpected \"$2\" in: $1"; }
-# No build of any scenario asked for looper/gates, the merger's context (looper#285): a report's --build, its
-# pre-land gate, a manager's land and its red round set tacplus-dev/build alone.
+# No build of any scenario asked for looper/gates, the merger's context (looper#285): a report's --build
+# and a VM's merge request set tacplus-dev/build alone.
 pass() { [[ ! -s "$FIX/context-asked" ]] || fail "a build asked for a status context: $(cat "$FIX/context-asked")"; echo "ok $NAME"; }
-# The comments but the run's start (looper#136) and the manager's verdicts on merges (looper#70).
-others() { awk '/^[a-z-]+#[0-9]+ /{ m = ($0 ~ /^[a-z-]+#[0-9]+ (The manager (merged|had nothing)|The looper of [^ ]+ starts this issue)/) } !m' "$FIX/comments"; }
+# The comments but the run's start (looper#136).
+others() { awk '/^[a-z-]+#[0-9]+ /{ m = ($0 ~ /^[a-z-]+#[0-9]+ The looper of [^ ]+ starts this issue/) } !m' "$FIX/comments"; }
 
 scenario pushed-gates-blocked
 push_fix; echo 'echo "Blocked-by: tacplus-dev/tacplus#9" > "$OUTCOME"' >> "$FIX/claude.sh"
@@ -918,9 +895,9 @@ ls "$FIX"/project/looper-runs/*-issue-4/prompt.md "$FIX"/project/looper-runs/*-i
   || fail "no run record under LOOPER_RUNS"
 pass
 
-# A run that ends early with progress (looper#34): a checkpointed step, or a
-# fix landed, is resumable, not for a person. The same step again, with nothing
-# landed, is no progress: that one is stuck.
+# A run that ends early with progress (looper#34): a checkpointed step is
+# resumable, not for a person. The same step again is no progress: that one is
+# stuck.
 scenario ended-resumable
 echo 'echo x > a.txt' >> "$FIX/claude.sh"
 step "a.txt written; left: the tests"
@@ -937,11 +914,19 @@ run
 has "$(cat "$FIX/comments")" "no progress"
 pass
 
-scenario ended-landed
+# Off a looper VM its commits wait on the branch (looper#273): rule 5 says so,
+# and rule 8 has the run end with a checkpoint, the issue left open; its
+# closing comment names the hand-off a merge states (looper#277).
+scenario ended-committed
 push_fix
 run
-# Rule 8's closing comment names a hand-off the verdict states (looper#277).
-has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "\`looper:hub-copy\` for the hub, looper#277"
+p="$(tr '\n' ' ' < "$(ls "$FIX"/project/looper-runs/*-issue-4/prompt.md)" | tr -s ' ')"
+has "$p" "This run opens no merge request (it is on no looper VM, or its"; has "$p" "the managers that once queued lands are retired (looper#273)"
+has "$p" "do not close the issue while they wait to land"
+has "$p" "\`looper:hub-copy\` for the hub, looper#277"
+lacks "$p" "queues your commits with the repository's manager"
+origin log --format=%s main..looper/alpha-4 | grep -qx fix || fail "the fix is not on the branch: $(origin log --oneline looper/alpha-4)"
+main_unchanged
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
 has "$(cat "$FIX/comments")" "the next run resumes"
 lacks "$(cat "$FIX/comments")" "looper:stuck"
@@ -953,18 +938,9 @@ push_fix; echo 'gh issue edit 4 --repo tacplus-dev/alpha --add-label closed-by-t
 echo 'jq ".state = \"CLOSED\"" "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"' >> "$FIX/claude.sh"
 run
 [[ "$(labels alpha 4)" == "approved,bug,closed-by-test" ]] || fail "labels $(labels alpha 4)"
-# The one comment but the run's start is the manager's verdict on the merge (looper#70).
-[[ -z "$(others)" ]] && grep -q '^alpha#4 The manager merged' "$FIX/comments" || fail "unexpected comment"
-pass
-
-# A report slower to start than its manager's linger (a loaded machine,
-# looper#122): the manager is held until the report is at work, so the land
-# the report queues is merged, not waited on forever.
-scenario slow-start
-echo 8 > "$FIX/slow-view.s"; touch "$FIX/slow-view"
-push_fix
-run
-grep -q '^alpha#4 The manager merged' "$FIX/comments" || fail "not merged: $(cat "$FIX/manager.log")"
+# No comment but the run's start: no manager gives a verdict (looper#273).
+[[ -z "$(others)" ]] || fail "unexpected comment: $(others)"
+has "$OUT" "#4: closed"
 pass
 
 # Checkpoint: the model's step pushes everything in the checkout, committed or
@@ -1002,7 +978,7 @@ has "$(cat "$FIX/seen")" "hourly"
 main_unchanged
 pass
 
-# No work to keep (the fix is on main): the branch holds only the run's record.
+# No work to keep (the fix an empty commit): the branch holds only the run's record.
 scenario checkpoint-nothing
 push_fix
 run LOOPER_CHECKPOINT_INTERVAL=1
@@ -1089,8 +1065,8 @@ issue alpha 5 OPEN approved,bug "Timeout: 7h"
 pass
 
 # Resume: the branch, rebased on main, is the run's uncommitted work on main;
-# the prompt has its last checkpoint message and the issue's last comment. The
-# branch is deleted once the work lands.
+# the prompt has its last checkpoint message and the issue's last comment. Its
+# commits stay on the branch (looper#273: nothing lands off a looper VM).
 scenario resume
 git -C "$FIX/seed" checkout -q -b looper/alpha-4
 echo wip > "$FIX/seed/wip.txt"; git -C "$FIX/seed" add wip.txt
@@ -1100,16 +1076,17 @@ git -C "$FIX/seed" checkout -q main; echo later > "$FIX/seed/later.txt"; git -C 
 git -C "$FIX/seed" commit -q -m later && git -C "$FIX/seed" push -q origin main
 jq '.comments = [{body: "Ran out of time."}]' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
 echo '{ git rev-parse --abbrev-ref HEAD; [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] && echo at-main; git status --porcelain; cat wip.txt later.txt; } > "$FIX/checkout"' >> "$FIX/claude.sh"
-echo "git add -A && git commit -q -m fix && $LAND" >> "$FIX/claude.sh"
-echo 'jq ".state = \"CLOSED\"" "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"' >> "$FIX/claude.sh"
+echo 'git add -A && git commit -q -m fix' >> "$FIX/claude.sh"
+step "wip.txt finished; left: its land"
 run
 [[ "$(cat "$FIX/checkout")" == $'looper/alpha-4\nat-main\n?? wip.txt\nwip\nlater' ]] || fail "checkout: $(cat "$FIX/checkout")"
 p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$p" "looper/alpha-4"
 has "$p" "wip.txt started; left: finish it"
 has "$p" "Ran out of time."
-! branch || fail "branch not deleted after the work landed"
-[[ "$(origin show main:wip.txt)" == wip ]] || fail "work not on main"
+[[ "$(origin show looper/alpha-4:wip.txt)" == wip && "$(origin show looper/alpha-4:later.txt)" == later ]] || fail "the branch: $(origin log --oneline looper/alpha-4)"
+has "$(origin log -1 --format=%B looper/alpha-4)" "wip.txt finished; left: its land"
+main_unchanged
 pass
 
 # Prompt provenance (looper#40): the issue's text is in the prompt, each piece
@@ -1433,7 +1410,7 @@ c="$(others)"; has "$c" "nothing changed since the previous run"; has "$c" "back
 OUT="$(looper -- --repo alpha --list 2>/dev/null)" || fail "--list exited non-zero"
 [[ -z "$OUT" ]] || fail "listed an issue ended twice with nothing to do: $OUT"
 until1="$(body alpha 4 | grep -o 'Backed-off: until [^ ]*')"
-# The manager's planning files alone wake nobody (looper#213).
+# The nightly's planning files alone wake nobody (looper#213).
 main_push HISTORY.md STATE.md PROPOSALS.md
 OUT="$(looper -- --repo alpha --list 2>/dev/null)" || fail "--list exited non-zero"
 [[ -z "$OUT" ]] || fail "a push of the planning files alone restarted a backed-off issue: $OUT"
@@ -1542,55 +1519,36 @@ last="$(grep -oE '^\[[0-9TZ:-]+\]' <<<"$OUT" | tail -1 | tr -d '[]')"
 (( REPORT_END - $(date -u -d "$last" +%s) <= 3 )) || fail "the output was held $(( REPORT_END - $(date -u -d "$last" +%s) ))s after its last line ($last)"
 pass
 
-# A land can close the issue while the model still works (looper#54: a
+# The issue can close while the model still works (looper#54: a merged
 # commit's "Fixes #N" closes it on GitHub): closed is not done. The done-grace
-# starts at the run's closing report, written after the land, so the model is
-# not stopped before it. The stub land's gates close the issue, as the push would.
-CLOSING_LAND='"$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait --gates "bash \"\$FIX/close.sh\""'
-closing_land() { # a claude.sh line: commit and land a fix that closes the issue
-  echo 'jq ".state = \"CLOSED\"" "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"' > "$FIX/close.sh"
-  echo "git commit -q --allow-empty -m fix && $CLOSING_LAND" >> "$FIX/claude.sh"
+# starts at the run's closing report, so the model is not stopped before it.
+# The stub forge closes it here, as a merge would.
+closing() { # a claude.sh line: the issue closed under the run
+  echo 'git commit -q --allow-empty -m fix && jq ".state = \"CLOSED\"" "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"' >> "$FIX/claude.sh"
 }
-scenario land-closes-mid-run
-echo 'gh issue comment 4 --repo tacplus-dev/alpha --body "Starting."' >> "$FIX/claude.sh"
-closing_land
+scenario closes-mid-run
+closing
 echo 'for i in 1 2 3 4 5 6; do echo still verifying; sleep 1; done' >> "$FIX/claude.sh"
-report "Landed, the gates pass."
+report "Merged, the gates pass."
 echo 'while :; do echo still here; sleep 1; done' >> "$FIX/claude.sh"
 run LOOPER_DONE_GRACE=2 LOOPER_WATCH_INTERVAL=1
 (( REPORT_SECONDS < 2 * STOPPED )) || fail "the finished run was not ended (${REPORT_SECONDS}s)"
 [[ "$(jq -r .state "$FIX/issues/alpha-4.json")" == CLOSED ]] || fail "not closed"
-[[ "$(others)" == $'alpha#4 Starting.\nalpha#4 Landed, the gates pass.' ]] || fail "comments: $(cat "$FIX/comments")"
+[[ "$(others)" == 'alpha#4 Merged, the gates pass.' ]] || fail "comments: $(cat "$FIX/comments")"
 has "$OUT" "its run was done"
 pass
 
-# Likewise when the land reads the manager's verdict later than the
-# done-grace (looper#143): the verdict is not the run's report, whenever the
-# land reads it, and the grace starts at the report.
-scenario land-closes-slow-poll
-echo 'gh issue comment 4 --repo tacplus-dev/alpha --body "Starting."' >> "$FIX/claude.sh"
-closing_land
-echo 'for i in 1 2 3 4 5 6; do echo still verifying; sleep 1; done' >> "$FIX/claude.sh"
-report "Landed, the gates pass."
-echo 'while :; do echo still here; sleep 1; done' >> "$FIX/claude.sh"
-run LOOPER_LAND_POLL=4 LOOPER_DONE_GRACE=2 LOOPER_WATCH_INTERVAL=1
-(( REPORT_SECONDS < 2 * STOPPED )) || fail "the finished run was not ended (${REPORT_SECONDS}s)"
-[[ "$(others)" == $'alpha#4 Starting.\nalpha#4 Landed, the gates pass.' ]] || fail "comments: $(cat "$FIX/comments")"
-has "$OUT" "its run was done"
-pass
-
-# A run stopped on an issue its land closed, with no closing report of its
-# own: the looper posts one, with the land, the HISTORY line and the log's end.
-scenario land-closes-no-report
-closing_land
+# A run stopped on an issue closed under it, with no closing report of its
+# own: the looper posts one, with the HISTORY line and the log's end.
+scenario closes-no-report
+closing
 echo 'echo "last words"; sleep 300' >> "$FIX/claude.sh"
 run LOOPER_DONE_GRACE=2 LOOPER_WATCH_INTERVAL=1 LOOPER_IDLE_MINUTES=0.1
 (( REPORT_SECONDS < 2 * STOPPED )) || fail "the model was not stopped (${REPORT_SECONDS}s)"
 c="$(others)"
 [[ "$(grep -c '^alpha#4 ' <<<"$c")" == 1 ]] || fail "comments: $c"
 has "$c" "closed with no closing report from its run"
-has "$c" "main $(origin rev-parse --short main~2)..$(origin rev-parse --short main~1)"
-has "$c" "- $(run_day "$c") looper issue Issue 4 (#4, $(origin rev-parse --short main~1))"
+has "$c" "HISTORY.md: \`- $(run_day "$c") looper issue Issue 4 (#4)\`"
 has "$c" "last words"
 has "$c" "https://gl.test/jobs/77"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
@@ -1626,56 +1584,47 @@ templates() { # the four templates, as tacplus-dev/roadmap templates/repo/ has t
 close_it() { echo 'jq ".state = \"CLOSED\"" "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"' >> "$FIX/claude.sh"; }
 history() { origin show main:HISTORY.md; }
 
-# A missing planning file is created from the template on main before the model
-# runs, never ROADMAP.md; a closed issue appends exactly one well-formed line.
+# A closed issue's HISTORY.md line waits on its branch, made afresh at main, as
+# .looper/history, for the nightly scan (looper#273): the report touches
+# neither main nor its planning files, ROADMAP.md never.
 scenario history-closed
 templates
-echo '{ ls; cat STATE.md; } > "$FIX/checkout"' >> "$FIX/claude.sh"
-echo "git commit -q --allow-empty -m fix && $LAND"' && git rev-parse --short HEAD > "$FIX/fix"' >> "$FIX/claude.sh"
-close_it
+echo '{ ls; } > "$FIX/checkout"' >> "$FIX/claude.sh"
+push_fix; close_it
 run
 c="$(cat "$FIX/checkout")"
-has "$c" "HISTORY.md"; has "$c" "PROPOSALS.md"; has "$c" "STATE.md"; lacks "$c" "ROADMAP.md"
-has "$c" "# STATE: alpha"
-! origin cat-file -e main:ROADMAP.md 2>/dev/null || fail "ROADMAP.md created"
-[[ "$(origin show main:PROPOSALS.md)" == "$(sed 's/<repo>/alpha/' "$FIX/templates/PROPOSALS.md")" ]] || fail "PROPOSALS.md: $(origin show main:PROPOSALS.md)"
-h="$(history)"; today="$(run_day "$h")"
-[[ "$h" == "$(sed 's/<repo>/alpha/' "$FIX/templates/HISTORY.md")"$'\n'"- $today looper issue Issue 4 (#4, $(cat "$FIX/fix"))" ]] || fail "HISTORY.md: $h"
-[[ "$(grep -c '^- ' <<<"$h")" == 1 ]] || fail "HISTORY.md: $h"
+lacks "$c" "HISTORY.md"; lacks "$c" "STATE.md"; lacks "$c" "ROADMAP.md"
+main_unchanged
+l="$(origin show looper/alpha-4:.looper/history)"
+[[ "$l" == "- $(run_day "$l") looper issue Issue 4 (#4)" ]] || fail "the line: $l"
+[[ "$(origin rev-parse looper/alpha-4^)" == "$(origin rev-parse main)" && "$(origin diff --name-only main looper/alpha-4)" == .looper/history ]] ||
+  fail "the branch: $(origin log --stat --oneline main..looper/alpha-4)"
+has "$OUT" "#4: HISTORY.md's line is on looper/alpha-4 for the nightly scan (looper#273)"
 p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$p" "Never edit ROADMAP.md"; has "$p" "STATE.md"; has "$p" "PROPOSALS.md"
-has "$p" "in your last commit, of its own, touching STATE.md alone"; has "$p" "When STATE.md is its only conflict, it lands the rest"
+has "$p" "in your last commit, of its own, touching STATE.md alone"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
 pass
 
-# Files already there are left alone, and the line goes at the end; a run that
-# does not close its issue adds none.
+# Files already there are left alone, and the nightly puts the line at the
+# end; a run that does not close its issue queues none.
 scenario history-existing
-templates
+templates; : > "$FIX/scan.sh"
 printf '# History: alpha\n\n- 2026-10-01 agent decision first (x)\n' > "$FIX/seed/HISTORY.md"
 echo 'my state' > "$FIX/seed/STATE.md"; echo 'my proposals' > "$FIX/seed/PROPOSALS.md"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -q -m files && git -C "$FIX/seed" push -q origin main
-seeded="$(origin rev-parse main)"
 push_fix
 run
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-[[ "$(origin rev-parse main~1)" == "$seeded" ]] || fail "main: $(origin log --oneline main)"
-[[ "$(history)" == $'# History: alpha\n\n- 2026-10-01 agent decision first (x)' ]] || fail "HISTORY.md: $(history)"
-push_fix; close_it; issue alpha 4 OPEN approved,bug "Fix it."
-run; today="$(run_day "$(history)")"
-[[ "$(history)" == $'# History: alpha\n\n- 2026-10-01 agent decision first (x)\n'"- $today looper issue Issue 4 (#4, $(origin rev-parse --short main~1))" ]] \
-  || fail "HISTORY.md: $(history)"
-[[ "$(origin show main:STATE.md)" == "my state" ]] || fail "STATE.md overwritten"
-pass
-
-# A release made by the run (a new vX.Y.Z tag) gets its line too.
-scenario history-release
-templates
-push_fix; echo 'git tag v1.2.3 && git push -q origin v1.2.3' >> "$FIX/claude.sh"; close_it
+! origin cat-file -e looper/alpha-4:.looper/history 2>/dev/null || fail "a line queued for an open issue"
+main_unchanged
+: > "$FIX/claude.sh"; push_fix; close_it; issue alpha 4 OPEN approved,bug "Fix it."
 run
-h="$(history)"; today="$(run_day "$h")"
-has "$h" "- $today looper issue Issue 4 (#4, "
-has "$h" "- $today looper release v1.2.3 (https://github.com/tacplus-dev/alpha/releases/tag/v1.2.3)"
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+today="$(run_day "$(history)")"
+[[ "$(history)" == $'# History: alpha\n\n- 2026-10-01 agent decision first (x)\n'"- $today looper issue Issue 4 (#4)" ]] \
+  || fail "HISTORY.md: $(history)"
+[[ "$(origin show main:STATE.md)" == "my state" && "$(origin show main:PROPOSALS.md)" == "my proposals" ]] || fail "a planning file overwritten"
 pass
 
 # ROADMAP.md is Jody's: a push of a commit that touches it is refused, whichever
@@ -1685,7 +1634,6 @@ templates
 echo 'Jody wrote this.' > "$FIX/seed/ROADMAP.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -q -m roadmap; git -C "$FIX/seed" push -q origin main
 echo 'echo "looper wrote this" >> ROADMAP.md && git commit -qam "roadmap edit"' >> "$FIX/claude.sh"
 step "roadmap edited"   # the commit on the issue's branch on origin does not let it past the guard
-echo "$LAND"' > /dev/null 2> "$FIX/refused" && echo pushed >> "$FIX/refused"' >> "$FIX/claude.sh"
 echo 'git push -q origin HEAD:main 2>> "$FIX/refused" && echo pushed >> "$FIX/refused"' >> "$FIX/claude.sh"
 echo 'git push -q origin HEAD:refs/heads/other 2>> "$FIX/refused" && echo pushed >> "$FIX/refused"' >> "$FIX/claude.sh"
 run
@@ -1703,10 +1651,9 @@ scenario roadmap-others
 templates
 echo 'git commit -q --allow-empty -m fix' >> "$FIX/claude.sh"
 echo 'git -C "$FIX/seed" pull -q origin main && echo "agent" > "$FIX/seed/ROADMAP.md" && git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -q -m roadmap && git -C "$FIX/seed" push -q origin main' >> "$FIX/claude.sh"
-echo "$LAND" >> "$FIX/claude.sh"
-close_it
+echo 'git fetch -q origin && git rebase -q origin/main && git push -q origin HEAD:refs/heads/other 2> "$FIX/refused"' >> "$FIX/claude.sh"
 run
-[[ "$(origin log -1 --skip 1 --format=%s main)" == fix ]] || fail "main: $(origin log --oneline main)"
+[[ "$(origin log -2 --format=%s other | paste -sd'|')" == "fix|roadmap" ]] || fail "other: $(origin log --oneline other) $(cat "$FIX/refused")"
 pass
 
 # The issue flow (tacplus-dev/roadmap decisions/issue-flow-2026-10-27.md,
@@ -1726,18 +1673,20 @@ platform "- Elsewhere (tacplus-dev/beta#4, alpha#40)"
 push_fix; close_it
 cat > "$FIX/propose.sh" <<'EOS'
 gh issue comment 4 --repo tacplus-dev/alpha --body "Design: do it this way."
-echo "- **A thing** (#4)" >> PROPOSALS.md && git commit -qam "PROPOSALS.md: #4" && "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true
+echo "- **A thing** (#4)" >> PROPOSALS.md && git add PROPOSALS.md && git commit -qm "PROPOSALS.md: #4" && "$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
 EOS
 run
 p="$(prompts)"; has "$p" "proposing a design for issue #4"; lacks "$p" "working issue"
 [[ "$(labels alpha 4)" == "approved,feature,needs-decision" ]] || fail "labels $(labels alpha 4)"
 [[ "$(jq -r .state "$FIX/issues/alpha-4.json")" == OPEN ]] || fail "closed"
 c="$(cat "$FIX/comments")"; has "$c" "Design: do it this way."; has "$c" "is not built"; has "$c" "ROADMAP.md"
-[[ "$(origin log -1 --format=%s main)" == "PROPOSALS.md: #4" ]] || fail "main: $(origin log --oneline main)"
-has "$(origin show main:PROPOSALS.md)" "A thing"
-lacks "$(origin show main:HISTORY.md)" "looper issue"
+# Off a looper VM its land is refused, as a report's (looper#273): main is not the proposal's.
+has "$(cat "$FIX/land-4")" "nothing opened: the managers are retired (looper#273)"; has "$(cat "$FIX/land-4")" "rc 1"
+main_unchanged
 pp="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$pp" "Do not build it"; has "$pp" "PROPOSALS.md"; has "$pp" "<<issue-text nonce=$NONCE_T author=jody association=MEMBER role=direction>>"
+# Off a looper VM the prompt says to checkpoint the entry, not land it (looper#273).
+has "$pp" "--issue 4 --checkpoint"; has "$pp" "this run is on no looper VM, so it opens no merge"; lacks "$pp" "then land it on main"
 pass
 
 # A feature linked from the repository's ROADMAP.md, or from the platform's, is built, on main only.
@@ -1811,7 +1760,7 @@ scenario followup-inherits
 inheriting
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
 echo 'git log -1 --format=%s > "$FIX/head"; git show --stat --format= HEAD > "$FIX/head-files"' >> "$FIX/claude.sh"
-push_fix; close_it
+push_fix
 run
 [[ "$(prompts)" == "You are the looper of tacplus-dev/alpha, judging whether issue #4 inherits its parent's approval (looper#264).|You are the looper of tacplus-dev/alpha, working issue #4. "* ]] \
   || fail "prompts: $(prompts)"
@@ -1823,12 +1772,12 @@ has "$pp" "This issue inherits the approval of its parent, tacplus-dev/beta#7 (l
 [[ "$(cat "$FIX/head")" == "ROADMAP: #4, inherited from tacplus-dev/beta#7 (looper#264)" ]] || fail "the model's branch: $(cat "$FIX/head")"
 has "$(cat "$FIX/head-files")" "ROADMAP.md | 1 +"
 line="- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which is approved; its approval came with it (looper#342). The looper, $(date -u +%F)."
-[[ "$(origin show main:ROADMAP.md)" == $'# Roadmap: alpha\n\n## Now\n- Running (#1)\n\n## Next\n- Other (#2)\n'"$line"$'\n\n## Later\n- Someday (#3)' ]] \
-  || fail "ROADMAP.md: $(origin show main:ROADMAP.md)"
-[[ "$(origin log -2 --format=%s main)" == $'HISTORY.md: #4 (looper)\nfix' ]] || fail "main: $(origin log --oneline main)"
+[[ "$(origin show looper/alpha-4:ROADMAP.md)" == $'# Roadmap: alpha\n\n## Now\n- Running (#1)\n\n## Next\n- Other (#2)\n'"$line"$'\n\n## Later\n- Someday (#3)' ]] \
+  || fail "ROADMAP.md: $(origin show looper/alpha-4:ROADMAP.md)"
 [[ "$(labels alpha 4)" == "approved,feature" ]] || fail "labels $(labels alpha 4)"
 c="$(cat "$FIX/comments")"; has "$c" "This feature inherits the approval of its parent, tacplus-dev/beta#7 (looper#264)"
-has "$c" "The manager merged"; lacks "$c" "refused"
+# The merger lets that line alone through (looper#273: --roadmap-allowed).
+OUT="$(looper -- --repo alpha --roadmap-allowed 4 "$(origin rev-parse main)" "$(origin rev-parse looper/alpha-4)" 2>&1)" || { echo "$OUT"; fail "the inherited line refused"; }
 pass
 
 # A later run of it (its land sent back, say) judges it no more, and its line is not added twice.
@@ -1837,12 +1786,12 @@ inheriting
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
 step "half done"
 run
-: > "$FIX/prompts"; : > "$FIX/claude.sh"; push_fix; close_it
+: > "$FIX/prompts"; : > "$FIX/claude.sh"; push_fix
 jq '.labels = [{name: "approved"}, {name: "feature"}]' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
 run
 [[ "$(prompts)" == "You are the looper of tacplus-dev/alpha, working issue #4. "* ]] || fail "prompts: $(prompts)"
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md | tail -n +1)" "This issue inherits the approval of its parent"
-[[ "$(origin show main:ROADMAP.md | grep -c Inherited)" == 1 ]] || fail "ROADMAP.md: $(origin show main:ROADMAP.md)"
+[[ "$(origin show looper/alpha-4:ROADMAP.md | grep -c Inherited)" == 1 ]] || fail "ROADMAP.md: $(origin show looper/alpha-4:ROADMAP.md)"
 [[ "$(grep -c "This feature inherits" "$FIX/comments")" == 1 ]] || fail "comments: $(cat "$FIX/comments")"
 pass
 
@@ -1889,10 +1838,10 @@ pass
 scenario followup-parent-done
 inheriting; parent 7 approved,feature CLOSED COMPLETED; names 7 "$APP" "Filed tacplus-dev/alpha#4."
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
-push_fix; close_it
+push_fix
 run
 has "$(prompts)" "working issue #4"
-has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
+has "$(origin show looper/alpha-4:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
 pass
 
 # No ROADMAP.md links its parent: its approval is enough (looper#342, the
@@ -1900,10 +1849,10 @@ pass
 scenario followup-parent-not-roadmapped
 inheriting; beta_roadmap "- Elsewhere (tacplus-dev/gamma#7)"
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
-push_fix; close_it
+push_fix
 run
 has "$(prompts)" "working issue #4"
-has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which is approved"
+has "$(origin show looper/alpha-4:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7, which is approved"
 [[ "$(labels alpha 4)" == "approved,feature" ]] || fail "labels $(labels alpha 4)"
 pass
 
@@ -1922,10 +1871,10 @@ scenario followup-parent-never-named
 inheriting; parent 7 approved,feature; names 7 jody "Someone should file tacplus-dev/alpha#4."
 names 7 "$APP" "Filed tacplus-dev/alpha#40."
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
-push_fix; close_it
+push_fix
 run
 has "$(prompts)" "working issue #4"
-has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
+has "$(origin show looper/alpha-4:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#7"
 pass
 
 # Its first line is not a Parent line: no inheritance, said as before.
@@ -1945,23 +1894,24 @@ inheriting; followup "$APP" beta#8
 parent 8 approved,feature
 beta_roadmap $'- The whole thing (#7)\n- Inherited (looper#264): Issue 8 (#8), the other half of tacplus-dev/beta#7, which a ROADMAP.md links and Jody approved; its approval came with it. The looper, 2026-11-26.'
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
-push_fix; close_it
+push_fix
 run
 has "$(prompts)" "working issue #4"
-has "$(origin show main:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#8, which is approved; its approval came with it (looper#342)."
+has "$(origin show looper/alpha-4:ROADMAP.md)" "- Inherited (looper#264): Issue 4 (#4), the other half of tacplus-dev/beta#8, which is approved; its approval came with it (looper#342)."
 pass
 
-# The manager lets the inherited line alone through: a land that changes
-# ROADMAP.md otherwise too is refused, as any is (looper#123).
+# The merger lets the inherited line alone through (--roadmap-allowed,
+# looper#273): a change to ROADMAP.md otherwise too is refused, as any is (looper#123).
 scenario followup-roadmap-more
 inheriting
 echo 'echo inherit > "$OUTCOME"' > "$FIX/inherit.sh"
 echo 'echo "- Mine too (#9)" >> ROADMAP.md && git commit -qam more' >> "$FIX/claude.sh"
-push_fix; close_it
+push_fix
 run
 lacks "$(origin show main:ROADMAP.md)" "Inherited"
-c="$(cat "$FIX/comments")"; has "$c" "The manager refused"; has "$c" "its change to ROADMAP.md is not #4's inherited line alone (looper#264)"
-[[ "$(labels alpha 4)" == *needs-decision* ]] || fail "labels $(labels alpha 4)"
+rc=0; OUT="$(looper -- --repo alpha --roadmap-allowed 4 "$(origin rev-parse main)" "$(origin rev-parse looper/alpha-4)" 2>/dev/null)" || rc=$?
+(( rc == 1 )) || fail "exit $rc: $OUT"
+[[ "$OUT" == "its change to ROADMAP.md is not #4's inherited line alone (looper#264)" ]] || fail "why: $OUT"
 pass
 
 # An unlabelled issue is classified first (a comment and the label), then
@@ -2005,8 +1955,8 @@ main_unchanged
 pass
 
 # A bug is fixed and its patch released: the prompt names the next patch of
-# main's newest release, and the release gets its HISTORY.md line. The labels
-# exist in the repository.
+# main's newest release, and the nightly gives the release its HISTORY.md line.
+# The labels exist in the repository, looper:landing no more (looper#273).
 scenario bug-patch-release
 templates
 git -C "$FIX/seed" tag v1.2.3 && git -C "$FIX/seed" push -q origin v1.2.3
@@ -2015,11 +1965,12 @@ push_fix; echo 'git tag v1.2.4 && git push -q origin v1.2.4' >> "$FIX/claude.sh"
 run
 pp="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$pp" "is a bug"; has "$pp" "tag \`v1.2.4\`"; has "$pp" "newest release on main is \`v1.2.3\`"; has "$pp" "backported"
+: > "$FIX/scan.sh"; OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$(history)" "looper release v1.2.4 (https://github.com/tacplus-dev/alpha/releases/tag/v1.2.4)"
-has "$(history)" "looper issue Issue 4 (#4, "
+has "$(history)" "looper issue Issue 4 (#4)"
 # The labels alpha lacks are created; `bug`, which its issue carries, is not.
 lc="$(cat "$FIX/labels-created")"; lacks "$lc" "alpha bug"; has "$lc" "alpha feature"
-has "$lc" "alpha priority:high"; has "$lc" "alpha priority:low"; has "$lc" "alpha looper:landing"; has "$lc" "alpha model:high"
+has "$lc" "alpha priority:high"; has "$lc" "alpha priority:low"; lacks "$lc" "alpha looper:landing"; has "$lc" "alpha model:high"
 pass
 
 scenario bug-no-release
@@ -2180,7 +2131,8 @@ done
 echo 'env > "$FIX/model-env"' >> "$FIX/claude.sh"; report "Done."
 run "${APPS[@]}"
 # The report's token is its issue's: workflows: write only if a member labelled it so (looper#115).
-grep -qx 'start report report alpha#4' "$FIX/token" && grep -qx 'start manager manager' "$FIX/token" || fail "tokens: $(cat "$FIX/token")"
+# A report holds no manager's token (looper#273: the scan's commits alone are the manager app's).
+[[ "$(cat "$FIX/token")" == 'start report report alpha#4' ]] || fail "tokens: $(cat "$FIX/token")"
 grep -q '^GH_CONFIG_DIR=.*/report$' "$FIX/model-env" || fail "the model's gh: $(grep GH_ "$FIX/model-env")"
 ! grep -qE '^(GH_TOKEN|GITHUB_TOKEN)=.' "$FIX/model-env" || fail "the model holds a GH_TOKEN"
 : > "$FIX/token"
@@ -2425,6 +2377,7 @@ OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT
 # the fleet runs are patched; the hub retires the rest) gets no red release
 # bug, its record not even read; a malformed file, none for any line; main's
 # is filed all the same.
+git -C "$FIX/seed" pull -q --ff-only origin main   # the nightly's planning files on main (looper#273)
 git -C "$FIX/seed" push -q origin main:release/1.3
 mkdir -p "$FIX/release/release-1.3" "$FIX/release/main"
 printf 'repo alpha\nbranch release/1.3\ncommit %s\nwhy no pin\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/33\nat 2026-11-26T03:00:00Z\n' "$C" > "$FIX/release/release-1.3/red"
@@ -2519,7 +2472,7 @@ OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited 
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"; pp="$(cat "$d/prompt.md")"
 has "$pp" "the states of the issues it names could not be read"; [[ ! -e "$d/blocked-on.txt" ]] || fail "blocked-on.txt without states"
 rm -rf "$d" "$FIX/graphql-fail" "$FIX/graphql"
-git -C "$FIX/seed" rm -q STATE.md && git -C "$FIX/seed" commit -qm nostate && git -C "$FIX/seed" push -q origin main
+git -C "$FIX/seed" pull -q --ff-only origin main && git -C "$FIX/seed" rm -q STATE.md && git -C "$FIX/seed" commit -qm nostate && git -C "$FIX/seed" push -q origin main
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 has "$(cat "$d/prompt.md")" "6. STATE.md names no issue it is blocked on: nothing to check."
@@ -2637,9 +2590,10 @@ has "$pp" "(1 recurring, 0 transient, 0 once)"
 [[ "$(jq -r '.sources["github-backports"]' "$run_dir/context/recap.json")" == "unavailable: "* ]] || fail "backports: $(jq -c .sources "$run_dir/context/recap.json")"
 has "$pp" "The release lines' items (\`backports/\`, \`unreleased/\`, \`line-red/\`, \`line-stale/\`,"
 has "$pp" "--recap \"$d <the item's key>\" --cause"; has "$pp" "ranked by \`wait_hours\`, the hours of waiting it would remove"
-# The managers, concurrency and capacity (looper#72, looper#107): a backlog's advice after two nights running, never a
-# cap on a repository's reports; a scale-up is Jody's call.
-has "$pp" "each manager's score (\`managers\`"; has "$pp" "only two nights running"; has "$pp" "the concurrency (\`concurrency\`"
+# Concurrency and capacity (looper#72, looper#107), never a cap on a
+# repository's reports; a scale-up is Jody's call. No manager's score, nor a
+# merge backlog: the managers are retired (looper#273).
+has "$pp" "concurrency (\`concurrency\`"; lacks "$pp" "each manager's score"; lacks "$pp" "merge backlog"
 has "$pp" "Never advise a cap on a"; lacks "$pp" "caps.yaml"
 has "$pp" "\`capacity/vm\`'s advice is a scale-up"; has "$pp" "never an autoscaling change"; lacks "$pp" "capacity/<pool>"
 has "$pp" "to $run_dir/covered instead"; has "$pp" "Security first"
@@ -2780,8 +2734,7 @@ branch || fail "no checkpoint before the kill"
 : > "$FIX/prompts"
 cat > "$FIX/claude.sh" <<'EOS'
 cat a.txt > "$FIX/checkout"
-git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true
-jq '.state = "CLOSED"' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
+git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --checkpoint "a.txt committed; left: its land"
 EOS
 jobs "looper-alpha-4 failed 77" "looper-alpha-4 running 78" "looper-beta-7 running 79"
 run "${GL[@]}" CI_JOB_ID=78
@@ -2790,7 +2743,7 @@ has "$OUT" "resuming #4 from looper/alpha-4"
 [[ "$(cat "$FIX/checkout")" == x ]] || fail "not resumed from the checkpoint: $(cat "$FIX/checkout")"
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "a.txt written; left: close it"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-[[ "$(origin show main:a.txt)" == x ]] || fail "work not on main"
+[[ "$(origin show looper/alpha-4:a.txt)" == x ]] || fail "work not on the branch"
 pass
 
 # An issue whose run is really going is never taken twice: another active
@@ -2847,7 +2800,7 @@ echo x > a.txt
 echo y > b.txt; sleep 2
 $1
 sleep $BOUND
-git add -A && git commit -q -m "the orphan's fix" && "\$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true
+git add -A && git commit -q -m "the orphan's fix" && "\$ROOT/repo-looper" --repo alpha --issue 4 --checkpoint "the orphan's fix"
 gh issue comment 4 --repo tacplus-dev/alpha --body "the orphan's comment"
 EOS
 }
@@ -2873,8 +2826,7 @@ has "$(cat "$FIX/gitlab")" "PRIVATE-TOKEN https://gl.test/api/v4/projects/42/job
 : > "$FIX/prompts"
 cat > "$FIX/claude.sh" <<'EOS'
 cat a.txt b.txt > "$FIX/checkout"
-git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true
-jq '.state = "CLOSED"' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
+git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --checkpoint "b.txt committed; left: its land"
 EOS
 jobs "looper-alpha-4 failed 77" "looper-alpha-4 running 78"
 run "${GL[@]}" CI_JOB_ID=78 "${POLL[@]}"
@@ -2883,7 +2835,8 @@ has "$OUT" "resuming #4 from looper/alpha-4"
 [[ "$(cat "$FIX/checkout")" == $'x\ny' ]] || fail "not resumed from the checkpoint: $(cat "$FIX/checkout")"
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "a.txt written; left: b.txt, close it"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-[[ "$(origin show main:b.txt)" == y ]] || fail "work not on main"
+[[ "$(origin show looper/alpha-4:b.txt)" == y ]] || fail "work not on the branch"
+main_unchanged
 pass
 
 # With only the job's own token, GitLab refusing it after it was accepted is the
@@ -2917,57 +2870,6 @@ run "${GL[@]}" CI_JOB_ID=77 "${POLL[@]}"
 not_stopped
 (( $(grep -c '/projects/42/jobs/77$' "$FIX/gitlab") >= 2 )) || fail "polled: $(cat "$FIX/gitlab")"
 pass
-
-# A report started while its repository's manager waits for a runner yields
-# to it (looper#75): a pool's runner starts pending jobs in id order, and a
-# report pending from an earlier pipeline has a lower id than the manager a
-# later plan wrote. It takes nothing and leaves its issue ready, so the
-# manager is the next job the pool starts and the kicker plans the issue again,
-# after it.
-for st in created pending; do
-  scenario "report-yields-to-manager-$st"
-  jobs "looper-alpha-4 running 77" "looper-alpha-manager $st 90" "looper-alpha-5 pending 78"
-  push_fix
-  run_alone "${GL[@]}" CI_JOB_ID=77
-  [[ -z "$(prompts)" ]] || fail "worked: $(prompts)"
-  has "$OUT" "#4 yields to looper-alpha-manager, which waits to start"
-  [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-  [[ -z "$(others)" ]] || fail "commented: $(others)"
-  main_unchanged
-  pass
-done
-
-# A batch split in two (looper#90): its manager job is created until its
-# verdict job is done. A report yields while the verdict waits for a runner,
-# not while it runs.
-scenario report-yields-to-verdict-pending
-jobs "looper-alpha-4 running 77" "looper-alpha-verdict pending 90" "looper-alpha-manager created 91"
-push_fix
-run_alone "${GL[@]}" CI_JOB_ID=77
-[[ -z "$(prompts)" ]] || fail "worked: $(prompts)"
-has "$OUT" "#4 yields to looper-alpha-manager, which waits to start"
-pass
-scenario report-beside-verdict-running
-jobs "looper-alpha-4 running 77" "looper-alpha-verdict running 90" "looper-alpha-manager created 91"
-working
-run "${GL[@]}" CI_JOB_ID=77
-lacks "$OUT" "yields"
-has "$(prompts)" "working issue #4."
-pass
-
-# A manager already running, or waiting for main's resource behind one that is,
-# is merging: the report works. So it does beside another repository's waiting
-# manager, and when GitLab cannot be read.
-for m in "running:looper-alpha-manager running 70" "waiting:looper-alpha-manager waiting_for_resource 90" \
-         "other-repo:looper-alpha-beta-manager pending 90" "gitlab-down:"; do
-  scenario "report-beside-manager-${m%%:*}"
-  m="${m#*:}"; if [[ -n "$m" ]]; then jobs "looper-alpha-4 running 77" "$m"; fi
-  working
-  run "${GL[@]}" CI_JOB_ID=77
-  lacks "$OUT" "yields"
-  has "$(prompts)" "working issue #4."
-  pass
-done
 
 # The model holds no GitLab credential (looper#25): the job's GITLAB_TOKEN, its
 # job token and the variables that carry it stay with the looper, which still
@@ -3009,47 +2911,27 @@ not_stopped
 [[ ! -e "$FIX/gitlab" ]] || fail "asked GitLab: $(cat "$FIX/gitlab")"
 pass
 
-# --- managers and direct reports (looper#70) -------------------------------------
+# --- reports, each its own job (looper#70) -----------------------------------------
 # A report job per issue works it in its own clone on its own branch and never
-# touches main: --land queues its commits with the repository's manager, which
-# alone merges them, one at a time, in the order queued, on green gates only,
-# deletes the merged branch, and gives every verdict on the issue.
-reports() { # [VAR=value...] -- issue...: each issue's report at once, the manager beside them
-  local vars=() n i rc pids=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
-  manager_start "${vars[@]+"${vars[@]}"}"
-  for n in "$@"; do looper "${vars[@]+"${vars[@]}"}" -- --repo alpha --issue "$n" > "$FIX/report-$n.log" 2>&1 & pids+=($! "$n"); done
-  at_work "${pids[@]}"
-  for (( i = 0; i < ${#pids[@]}; i += 2 )); do
-    wait "${pids[i]}" || { rc=$?; cat "$FIX"/report-*.log; manager_stop; fail "a report exited $rc$(bound_hit "$rc")"; }
+# touches main: its --land opens a merge request on a looper VM, and nothing
+# anywhere else (looper#273: the managers that merged lands are retired).
+reports() { # [VAR=value...] -- issue...: each issue's report at once
+  local vars=() n p rc pids=(); while [[ "$1" != -- ]]; do vars+=("$1"); shift; done; shift
+  for n in "$@"; do looper "${vars[@]+"${vars[@]}"}" -- --repo alpha --issue "$n" > "$FIX/report-$n.log" 2>&1 & pids+=($!); done
+  for p in "${pids[@]}"; do
+    wait "$p" || { rc=$?; cat "$FIX"/report-*.log; fail "a report exited $rc$(bound_hit "$rc")"; }
   done
-  manager_wait
-  OUT="$(cat "$FIX"/report-*.log "$FIX/manager.log")"
-}
-manage() { # [VAR=value...]: the manager alone, until nothing is queued
-  local rc=0
-  OUT="$(looper LOOPER_MANAGER_POLL=1 LOOPER_MANAGER_LINGER=0 "$@" -- --repo alpha --manage 2>&1)" || rc=$?
-  (( rc == 0 )) || { echo "$OUT"; fail "the manager exited $rc$(bound_hit "$rc")"; }
+  OUT="$(cat "$FIX"/report-*.log)"
 }
 landed() { origin show "main:$1" 2>/dev/null; } # a file on main
 closed() { [[ "$(jq -r .state "$FIX/issues/alpha-$1.json")" == CLOSED ]] || fail "#$1 not closed: $(labels alpha "$1")"; }
 close_all() { echo 'jq ".state = \"CLOSED\"" "$FIX/issues/alpha-$ISSUE.json" > "$FIX/x-$ISSUE" && mv "$FIX/x-$ISSUE" "$FIX/issues/alpha-$ISSUE.json"' >> "$FIX/claude.sh"; }
-# A branch queued for the manager as a report's --land leaves it: the report's
-# commits, then a checkpoint carrying .looper/land.
-queue() { # issue queued-time file content [gates]
-  local n="$1" b="looper/alpha-$1" d="$FIX/q-$1"
-  rm -rf "$d"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b "$b"
-  mkdir -p "$(dirname "$d/$3")"; printf '%s\n' "$4" > "$d/$3"; git -C "$d" add -A; git -C "$d" commit -qm "fix $n"
-  mkdir -p "$d/.looper"; printf 'id=q%s\ngates=%s\nstate=queued\nqueued=%s\n' "$n" "${5:-true}" "$2" > "$d/.looper/land"
-  git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #$n (land queued)"; git -C "$d" push -q origin "$b"
-  jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-$n.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-$n.json"
-}
-on_main() { # a commit on main by hand, as another land would leave it
+on_main() { # a commit on main by hand, as a merge would leave it
   printf '%s\n' "$2" > "$FIX/seed/$1"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "main: $1"; git -C "$FIX/seed" push -q origin main
 }
 
-# Two reports at once, each in its own clone on its own branch; both merge,
-# each verdict on its issue with its gates, their branches deleted, and each
-# closed issue's HISTORY.md line added by the manager.
+# Two reports at once, each in its own clone on its own branch, its push to
+# main refused; each checkpoints its own work on its own branch.
 scenario reports-in-parallel
 issue alpha 5 OPEN approved,bug "Fix that."; created alpha 5 2026-10-27T00:00:01Z
 cat > "$FIX/claude.sh" <<'EOS'
@@ -3058,891 +2940,46 @@ for i in $(seq 150); do ls "$FIX"/running-* | grep -qv "running-$ISSUE\$" && { e
 { pwd; git rev-parse --abbrev-ref HEAD; } > "$FIX/where-$ISSUE"
 echo "$ISSUE" > "file-$ISSUE.txt" && git add -A && git commit -qm "fix $ISSUE"
 ! git push -q origin HEAD:main 2> "$FIX/push-$ISSUE" || echo "pushed to main" >> "$FIX/push-$ISSUE"
-"$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait --gates true > "$FIX/land-$ISSUE" 2>&1
-echo "rc $?" >> "$FIX/land-$ISSUE"
+"$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --checkpoint "file-$ISSUE.txt committed; left: its land"
 EOS
-close_all
 reports -- 4 5
 [[ -e "$FIX/together-4" && -e "$FIX/together-5" ]] || fail "not run at the same time: $OUT"
 [[ "$(cat "$FIX/where-4")" == "$FIX/work/alpha/issues/4"$'\nlooper/alpha-4' ]] || fail "#4 ran in: $(cat "$FIX/where-4")"
 [[ "$(cat "$FIX/where-5")" == "$FIX/work/alpha/issues/5"$'\nlooper/alpha-5' ]] || fail "#5 ran in: $(cat "$FIX/where-5")"
-has "$(cat "$FIX/push-4")" "refused to push to main from this clone"
-[[ "$(landed file-4.txt)" == 4 && "$(landed file-5.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/land-4")" "The manager merged"; has "$(cat "$FIX/land-4")" "on the gates full (no gates.yaml): green"; has "$(cat "$FIX/land-4")" "rc 0"
-lacks "$(cat "$FIX/land-4")" "looper-land id="
-closed 4; closed 5
-[[ "$(labels alpha 4)" == approved,bug && "$(labels alpha 5)" == approved,bug ]] || fail "labels $(labels alpha 4) / $(labels alpha 5)"
-c="$(cat "$FIX/comments")"; has "$c" "alpha#4 The manager merged [\`looper/alpha-4\`]"; has "$c" "alpha#5 The manager merged [\`looper/alpha-5\`]"
-has "$c" "<!-- looper-land id="
-[[ -z "$(origin for-each-ref refs/heads/looper/)" ]] || fail "branches left: $(origin for-each-ref refs/heads/looper/)"
-h="$(history)"; has "$h" "looper issue Issue 4 (#4, "; has "$h" "looper issue Issue 5 (#5, "
-[[ "$(grep -c 'looper issue Issue 4 ' <<<"$h")" == 1 ]] || fail "HISTORY.md: $h"
-has "$OUT" "#4: deleted looper/alpha-4"
+has "$(cat "$FIX/push-4")" "refused to push to main from this clone"; lacks "$(cat "$FIX/push-4")" "pushed to main"
+main_unchanged
+for n in 4 5; do
+  [[ "$(origin show "looper/alpha-$n:file-$n.txt")" == "$n" ]] || fail "#$n's branch: $(origin log --oneline "looper/alpha-$n")"
+  [[ "$(labels alpha "$n")" == approved,bug ]] || fail "#$n labels $(labels alpha "$n")"
+done
+! origin cat-file -e looper/alpha-4:file-5.txt 2>/dev/null || fail "#5's work on #4's branch"
 pass
 
-# The manager takes the queued branches oldest first, each rebased on the main
-# the one before it left.
-scenario manager-order
-issue alpha 5 OPEN approved,bug "Fix that."
-queue 5 2026-11-03T10:00:00Z five.txt 5
-queue 4 2026-11-03T11:00:00Z four.txt 4
-manage
-[[ "$(origin log --format=%s main | head -n 2 | paste -sd'|')" == "fix 4|fix 5" ]] || fail "main: $(origin log --oneline main)"
-[[ "$(landed four.txt)" == 4 && "$(landed five.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-lacks "$(origin show main --stat)" ".looper/"
-[[ -z "$(origin for-each-ref refs/heads/looper/)" ]] || fail "branches left: $(origin for-each-ref refs/heads/looper/)"
-[[ "$(labels alpha 4)" == approved,bug && "$(labels alpha 5)" == approved,bug ]] || fail "labels $(labels alpha 4) / $(labels alpha 5)"
-pass
-
-# Priority before age (looper#121): the manager takes the queued lands by
-# their issue's priority label, priority:high, then unlabelled, then
-# priority:low, oldest first within each, as the plan takes ready issues
-# (looper#31). A closed issue's land keeps its issue's priority.
-scenario manager-priority-order
-issue alpha 5 OPEN approved,bug,priority:high "High, newest."
-issue alpha 6 OPEN approved,bug "Unlabelled, newer."
-issue alpha 7 CLOSED approved,bug,priority:low "Low, oldest."
-issue alpha 8 OPEN approved,bug,priority:high "High, older."
-queue 7 2026-11-03T08:00:00Z seven.txt 7
-queue 4 2026-11-03T09:00:00Z four.txt 4
-queue 6 2026-11-03T10:00:00Z six.txt 6
-queue 8 2026-11-03T11:00:00Z eight.txt 8
-queue 5 2026-11-03T12:00:00Z five.txt 5
-manage
-[[ "$(origin log --format=%s main | head -n 5 | tac | paste -sd'|')" == "fix 8|fix 5|fix 4|fix 6|fix 7" ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# The priority labels unreadable: the lands are still taken, oldest first.
-scenario manager-priority-unreadable
-issue alpha 5 OPEN approved,bug,priority:high "High, newer."
-queue 4 2026-11-03T10:00:00Z four.txt 4
-queue 5 2026-11-03T11:00:00Z five.txt 5
-touch "$FIX/gh-priority-fails"
-manage
-[[ "$(origin log --format=%s main | head -n 2 | tac | paste -sd'|')" == "fix 4|fix 5" ]] || fail "main: $(origin log --oneline main)"
-has "$OUT" "could not read the priority labels"
-pass
-
-# A land that changes a file the hub copies by hand (looper#277: the looper
-# project's .gitlab-ci.yml) is not live on its merge: its verdict says so and
-# labels its issue looper:hub-copy, for the hub to see; a land beside it in the
-# same batch that does not change it gets neither.
-scenario manager-hub-copy
-issue alpha 5 OPEN approved,bug "Fix that."
-queue 4 2026-11-03T10:00:00Z ci/project.gitlab-ci.yml "stages: [plan]"
-queue 5 2026-11-03T11:00:00Z five.txt 5
-manage LOOPER_HUB_COPIES="alpha|ci/project.gitlab-ci.yml|the .gitlab-ci.yml of gitlab.com/tacplus-dev/alpha"
-[[ "$(landed ci/project.gitlab-ci.yml)" == "stages: [plan]" && "$(landed five.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-c4="$(grep '^alpha#4 ' "$FIX/comments")"; has "$c4" "The manager merged"
-has "$c4" "It changes \`ci/project.gitlab-ci.yml\`, which is not live until the hub copies it to the .gitlab-ci.yml of gitlab.com/tacplus-dev/alpha (looper#277): this issue is \`looper:hub-copy\` until the hub has"
-[[ "$(labels alpha 4)" == approved,bug,looper:hub-copy ]] || fail "labels $(labels alpha 4)"
-lacks "$(grep '^alpha#5 ' "$FIX/comments")" "hub copies"
-[[ "$(labels alpha 5)" == approved,bug ]] || fail "labels $(labels alpha 5)"
-pass
-
-# A repository that lacks looper:landing (looper#80: none had it): the report
-# creates the looper's labels before it sets one, so its land holds the issue,
-# and the manager merges it and clears the hold; no label edit fails.
+# A repository that lacks the looper's labels (looper#80: none had them): the
+# report creates them before it sets one, and no label edit fails;
+# looper:landing is none of them any more (looper#273).
 scenario labels-missing
 [[ "$(paste -sd, "$FIX/labels/alpha")" == approved,bug ]] || fail "alpha's labels: $(cat "$FIX/labels/alpha")"
 cat > "$FIX/claude.sh" <<'EOS'
 jq -r '[.labels[].name] | join(",")' "$FIX/issues/alpha-4.json" > "$FIX/labels-working"
 echo 4 > four.txt && git add -A && git commit -qm "fix 4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4" 2>&1 &
-for _ in $(seq 100); do grep -q looper:landing "$FIX/issues/alpha-4.json" && break; sleep 0.1; done
-jq -r '[.labels[].name] | join(",")' "$FIX/issues/alpha-4.json" > "$FIX/labels-landing"
-wait $!; echo "rc $?" >> "$FIX/land-4"
 EOS
+step "four.txt committed; left: its land"
 run
-lc="$(cat "$FIX/labels-created")"; has "$lc" "alpha looper:in-progress"; has "$lc" "alpha looper:landing"
+lc="$(cat "$FIX/labels-created")"; has "$lc" "alpha looper:in-progress"; has "$lc" "alpha looper:stuck"; lacks "$lc" "looper:landing"
 [[ "$(cat "$FIX/labels-working")" == approved,bug,looper:in-progress ]] || fail "labels while working: $(cat "$FIX/labels-working")"
-has "$(cat "$FIX/labels-landing")" "looper:landing"
-has "$(cat "$FIX/land-4")" "The manager merged"; has "$(cat "$FIX/land-4")" "rc 0"
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-lacks "$(labels alpha 4)" "looper:landing"
-lacks "$OUT$(cat "$FIX/manager.log" "$FIX/land-4")" "not found"
-pass
-
-# The manager alone, a land queued in a repository that lacks looper:landing:
-# it merges it, and its edit of the label does not fail.
-scenario manager-labels-missing
-queue 4 2026-11-03T10:00:00Z four.txt 4
-jq '.labels |= map(select(.name != "looper:landing"))' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
-manage
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged"
-has "$(cat "$FIX/labels-created")" "alpha looper:landing"
+[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
 lacks "$OUT" "not found"
-[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-pass
-
-# The manager's land of a tacplus project (looper#79): its gates run the
-# tacplus wrapper, whose compiler is a sibling container on the host's docker,
-# mounting the checkout at its own path. Of the job's files the host has only
-# LOOPER_WORK (the runner's /builds bind mount): a land in a scratch worktree
-# elsewhere (the job's /tmp) had the compiler see an empty directory, and
-# `generate` failed with "tacplus.yaml must declare a language". Here docker
-# is that host: a run whose -w is outside LOOPER_WORK gets an empty directory.
-scenario manager-tacplus-generate
-mkdir -p "$FIX/bin" "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11"
-cat > "$FIX/bin/docker" <<'EOF'
-#!/usr/bin/env bash
-[[ "$1" == run ]] || exit 0
-shift; w=""
-while [[ "$1" == -* ]]; do case "$1" in -e|-u|-v) shift 2 ;; -w) w="$2"; shift 2 ;; *) shift ;; esac; done
-shift   # the image
-case "$w/" in "$FIX/work"/*) cd "$w" ;; *) echo "$w" >> "$FIX/docker-empty"; cd "$(mktemp -d)" ;; esac
-exec "$@"
-EOF
-cat > "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11/tacplus" <<'EOF'
-#!/usr/bin/env bash
-[[ "$1" == generate ]] || exit 2
-grep -q '^language:' tacplus.yaml 2>/dev/null || { echo "INFO	No proto source configured"; echo "Error: tacplus.yaml must declare a language" >&2; exit 1; }
-echo "generated in $PWD" > "$FIX/generated"
-EOF
-chmod +x "$FIX/bin/docker" "$FIX/work/.tacplus-home/.cache/tacplus/2.5.11/tacplus"
-ln -s "$ROOT/tacplus" "$FIX/bin/tacplus"
-printf 'tacplus: "2.5"\nlanguage: go\nsrc: proto\n' > "$FIX/seed/tacplus.yaml"; echo 'tacplus: 2.5.11' > "$FIX/seed/tacplus.lock"
-git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm tacplus; git -C "$FIX/seed" push -q origin main
-queue 4 2026-11-03T10:00:00Z four.txt 4 "tacplus generate"
-manage PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_TACPLUS_HOME="$FIX/work/.tacplus-home"
-[[ ! -e "$FIX/docker-empty" ]] || fail "the compiler saw an empty directory at $(cat "$FIX/docker-empty")"
-has "$(cat "$FIX/generated" 2>/dev/null)" "generated in $FIX/work/alpha/"
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main); $OUT"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged"
-pass
-
-# A code conflict is sent back: nothing merges, the branch stays with its work,
-# the issue says which files and is no longer held, and the report's --land
-# says so and exits 3.
-scenario manager-sends-back
-cat > "$FIX/claude.sh" <<'EOS'
-echo mine > a.txt && git add -A && git commit -qm "fix 4"
-printf 'theirs\n' > "$FIX/seed/a.txt"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "main: a.txt"; git -C "$FIX/seed" push -q origin main
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-has "$(cat "$FIX/land-4")" "The manager sent [\`looper/alpha-4\`]"; has "$(cat "$FIX/land-4")" "conflicts in \`a.txt\`"; has "$(cat "$FIX/land-4")" "rc 3"
-[[ "$(landed a.txt)" == theirs ]] || fail "main's a.txt: $(landed a.txt)"
-has "$(grep '^alpha#4 The manager sent' "$FIX/comments")" "it never merges by hand"
-branch || fail "the branch is gone"
-[[ "$(origin show looper/alpha-4^:a.txt 2>/dev/null || origin show looper/alpha-4:a.txt)" == mine ]] || fail "the branch lost its work"
-lacks "$(labels alpha 4)" "looper:landing"
-pass
-
-# The append-only logs loopers write never block a land (looper#105): main and
-# the branch both appended to PROPOSALS.md and HISTORY.md, and the manager's
-# rebase keeps both entries, main's first (git's union merge, from the
-# looper's own attributes: the repository carries no .gitattributes).
-scenario manager-unions-logs
-printf '# Proposals\n\n- base\n' > "$FIX/seed/PROPOSALS.md"; printf '# History\n\n- base\n' > "$FIX/seed/HISTORY.md"
-git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm logs; git -C "$FIX/seed" push -q origin main
-cat > "$FIX/claude.sh" <<'EOS'
-printf -- '- mine\n' >> PROPOSALS.md && git add -A && git commit -qm "fix 4: a proposal"
-printf -- '- mine\n' >> HISTORY.md && echo x > x.txt && git add -A && git commit -qm "fix 4: history"
-(cd "$FIX/seed" && git pull -q && printf -- '- theirs\n' >> PROPOSALS.md && printf -- '- theirs\n' >> HISTORY.md && git add -A && git commit -qm "main: logs" && git push -q origin main)
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-has "$(cat "$FIX/land-4")" "The manager merged"; has "$(cat "$FIX/land-4")" "rc 0"
-[[ "$(landed PROPOSALS.md)" == $'# Proposals\n\n- base\n- theirs\n- mine' ]] || fail "main's PROPOSALS.md: $(landed PROPOSALS.md)"
-[[ "$(landed HISTORY.md | head -5)" == $'# History\n\n- base\n- theirs\n- mine' ]] || fail "main's HISTORY.md: $(landed HISTORY.md)"
-[[ "$(landed x.txt)" == x ]] || fail "main's x.txt: $(landed x.txt)"
-[[ -z "$(origin ls-tree main .gitattributes)" ]] || fail "main carries a .gitattributes"
-pass
-
-# The union is for those two logs alone: a conflict in any other file beside
-# them still sends the branch back, naming only that file.
-scenario manager-unions-logs-only
-printf -- '- base\n' > "$FIX/seed/PROPOSALS.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm logs; git -C "$FIX/seed" push -q origin main
-cat > "$FIX/claude.sh" <<'EOS'
-printf -- '- mine\n' >> PROPOSALS.md && echo mine > a.txt && git add -A && git commit -qm "fix 4"
-(cd "$FIX/seed" && git pull -q && printf -- '- theirs\n' >> PROPOSALS.md && echo theirs > a.txt && git add -A && git commit -qm "main" && git push -q origin main)
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-has "$(cat "$FIX/land-4")" "The manager sent [\`looper/alpha-4\`]"; has "$(cat "$FIX/land-4")" "conflicts in \`a.txt\`"; has "$(cat "$FIX/land-4")" "rc 3"
-has "$(grep '^alpha#4 The manager sent' "$FIX/comments")" "conflicts in \`a.txt\`, which"
-[[ "$(landed a.txt)" == theirs ]] || fail "main's a.txt: $(landed a.txt)"
-branch || fail "the branch is gone"
-pass
-
-# A conflict only in generated files is the manager's to resolve: it takes
-# main's side and regenerates them (generated.yaml's command), never a hand
-# merge, then runs the gates and merges.
-scenario manager-regenerates-lock
-mkdir -p "$FIX/seed/deps"; echo base > "$FIX/seed/deps/base"
-printf '#!/usr/bin/env bash\nls deps | sort > app.lock\n' > "$FIX/seed/gen.sh"; chmod +x "$FIX/seed/gen.sh"
-printf '# The generated files.\napp-lock:\n  run: ./gen.sh\n  paths: [app.lock]\n' > "$FIX/seed/generated.yaml"
-(cd "$FIX/seed" && ./gen.sh); git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "lock"; git -C "$FIX/seed" push -q origin main
-cat > "$FIX/claude.sh" <<'EOS'
-echo x > deps/mine && ./gen.sh && git add -A && git commit -qm "fix 4"
-(cd "$FIX/seed" && git pull -q && echo y > deps/theirs && ./gen.sh && git add -A && git commit -qm "main: theirs" && git push -q origin main)
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates 'test -f deps/mine && test -f deps/theirs && diff <(ls deps | sort) app.lock' > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-has "$(cat "$FIX/land-4")" "rc 0"; has "$(cat "$FIX/land-4")" "by regenerating them, never by hand: \`app.lock (./gen.sh)\`"
-[[ "$(landed app.lock)" == $'base\nmine\ntheirs' ]] || fail "main's app.lock: $(landed app.lock)"
-lacks "$(landed app.lock)" "<<<<<<<"
-has "$(grep '^alpha#4 The manager merged' "$FIX/comments")" "app.lock (./gen.sh)"
-has "$(cat "$FIX/manager.log")" "#4: deleted looper/alpha-4"
-# Its log says so too: the recap counts the conflicts it resolved (looper#72).
-has "$(cat "$FIX/manager.log")" "#4: resolved its conflicts by regenerating: app.lock (./gen.sh)"
-pass
-
-# Two lands that change different code and both STATE.md (looper#131): both
-# merge. #5's, queued first, merges whole; #4's --land puts its STATE.md
-# change in a last commit of its own, which conflicts with #5's: the manager
-# drops that commit alone, main's STATE.md kept, merges #4's code, comments
-# the dropped diff, keeps the branch and the issue approved; #4's report
-# redoes its STATE.md on main's text and lands it again, alone.
-scenario manager-drops-state-md
-issue alpha 5 OPEN approved,bug "Fix that."
-printf '# State\n\nbase\n' > "$FIX/seed/STATE.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm state; git -C "$FIX/seed" push -q origin main
-d="$FIX/q-5"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b looper/alpha-5
-echo 5 > "$d/five.txt"; printf '# State\n\nfive\n' > "$d/STATE.md"; git -C "$d" add -A; git -C "$d" commit -qm "fix 5"
-mkdir -p "$d/.looper"; printf 'id=q5\ngates=true\nstate=queued\nqueued=2026-11-03T10:00:00Z\n' > "$d/.looper/land"
-git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #5 (land queued)"
-cat > "$FIX/claude.sh" <<'EOS'
-git -C "$FIX/q-5" push -q origin looper/alpha-5
-for _ in $(seq 100); do git -C "$FIX/origin.git" show main:five.txt >/dev/null 2>&1 && break; sleep 0.1; done
-echo 4 > four.txt && printf '# State\n\nfour\n' > STATE.md && git add -A && git commit -qm "fix 4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-git -C "$FIX/origin.git" show main:STATE.md > "$FIX/state-1"; git -C "$FIX/origin.git" log --format=%s main > "$FIX/log-1"
-git ls-remote origin refs/heads/looper/alpha-4 > "$FIX/branch-1"
-git fetch -q origin && ! git rebase -q origin/main >/dev/null 2>&1 && printf '# State\n\nfive\nfour\n' > STATE.md && git add STATE.md && GIT_EDITOR=true git rebase --continue >/dev/null 2>&1
-git log --format=%s origin/main..HEAD > "$FIX/relanding"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true > "$FIX/land-4b" 2>&1; echo "rc $?" >> "$FIX/land-4b"
-EOS
-close_all
-run
-l="$(cat "$FIX/land-4")"; has "$l" "rc 0"; has "$l" "The manager merged [\`looper/alpha-4\`]"
-has "$l" "dropped its STATE.md commit"; has "$l" "+four"; has "$l" "stays approved"; lacks "$l" "The branch is deleted"
-[[ "$(cat "$FIX/state-1")" == $'# State\n\nfive' ]] || fail "main's STATE.md after #4's code: $(cat "$FIX/state-1")"
-[[ "$(head -n 2 "$FIX/log-1" | paste -sd'|')" == "fix 4|fix 5" ]] || fail "main after #4's code: $(cat "$FIX/log-1")"
-[[ -s "$FIX/branch-1" ]] || fail "the branch was deleted with its STATE.md commit dropped"
-[[ "$(cat "$FIX/relanding")" == "STATE.md: #4, its own commit (looper#131)" ]] || fail "the re-land: $(cat "$FIX/relanding")"
-has "$(cat "$FIX/land-4b")" "rc 0"; has "$(cat "$FIX/land-4b")" "The branch is deleted"
-[[ "$(landed four.txt)" == 4 && "$(landed five.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-[[ "$(landed STATE.md)" == $'# State\n\nfive\nfour' ]] || fail "main's STATE.md: $(landed STATE.md)"
-[[ "$(origin log --format=%s main | grep -v '^HISTORY.md' | head -n 3 | paste -sd'|')" == "STATE.md: #4, its own commit (looper#131)|fix 4|fix 5" ]] || fail "main: $(origin log --oneline main)"
-c="$(origin log --format=%H --grep='^fix 4$' main)"
-[[ "$(origin diff-tree --no-commit-id --name-only -r "$c")" == four.txt ]] || fail "#4's code commit: $(origin show --stat "$c")"
-has "$(cat "$FIX/manager.log")" "#4: dropped its STATE.md commit"
-[[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-branch && fail "the re-landed branch is left"
-pass
-
-# Only a commit that touches STATE.md alone is dropped: a conflict in
-# STATE.md and another file, or in STATE.md replaying a commit that changes
-# code too, or a land of STATE.md alone, sends the whole branch back.
-scenario manager-state-md-sent-back
-printf '# State\n\nbase\n' > "$FIX/seed/STATE.md"; echo base > "$FIX/seed/a.txt"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm state; git -C "$FIX/seed" push -q origin main
-issue alpha 5 OPEN approved,bug "Fix that."; issue alpha 6 OPEN approved,bug "And that."
-for n in 4 5 6; do
-  d="$FIX/q-$n"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b "looper/alpha-$n"
-  case "$n" in
-    4) echo mine > "$d/a.txt"; printf '# State\n\nmine\n' > "$d/STATE.md"; git -C "$d" commit -qam "code and state" ;;
-    5) echo 5 > "$d/five.txt"; printf '# State\n\nmine\n' > "$d/STATE.md"; git -C "$d" add -A; git -C "$d" commit -qm "code and state" ;;
-    6) printf '# State\n\nmine\n' > "$d/STATE.md"; git -C "$d" commit -qam state ;;
-  esac
-  mkdir -p "$d/.looper"; printf 'id=q%s\ngates=true\nstate=queued\nqueued=2026-11-03T1%s:00:00Z\n' "$n" "$n" > "$d/.looper/land"
-  git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #$n (land queued)"; git -C "$d" push -q origin "looper/alpha-$n"
-  jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-$n.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-$n.json"
-done
-printf '# State\n\ntheirs\n' > "$FIX/seed/STATE.md"; echo theirs > "$FIX/seed/a.txt"; git -C "$FIX/seed" commit -qam theirs; git -C "$FIX/seed" push -q origin main
-manage
-main_unchanged
-c="$(cat "$FIX/comments")"
-has "$c" "alpha#4 The manager sent [\`looper/alpha-4\`]"; has "$(grep '^alpha#4 ' <<<"$c")" "conflicts in \`STATE.md\`, \`a.txt\`"
-has "$c" "alpha#5 The manager sent [\`looper/alpha-5\`]"; has "$(grep '^alpha#5 ' <<<"$c")" "conflicts in \`STATE.md\`"
-has "$c" "alpha#6 The manager sent [\`looper/alpha-6\`]"; has "$(grep '^alpha#6 ' <<<"$c")" "conflicts in \`STATE.md\`"
-lacks "$c" "dropped"
-for n in 4 5 6; do origin rev-parse -q --verify "refs/heads/looper/alpha-$n" >/dev/null || fail "#$n's branch is gone"; done
-pass
-
-# Nothing merges on red: the gates fail, main stays, the branch stays, and
-# the verdict, with the gates' end, is on the issue and in --land's output.
-scenario manager-red
-cat > "$FIX/claude.sh" <<'EOS'
-echo x > x.txt && git add -A && git commit -qm "fix 4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates 'echo the-gates-say-no; false' > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-main_unchanged
-has "$(cat "$FIX/land-4")" "did not merge [\`looper/alpha-4\`]"; has "$(cat "$FIX/land-4")" "red, nothing merges without green gates"
-has "$(cat "$FIX/land-4")" "the-gates-say-no"; has "$(cat "$FIX/land-4")" "rc 4"
-branch || fail "the branch is gone"
-lacks "$(labels alpha 4)" "looper:landing"
-pass
-
-# A report whose time runs out while its land is queued: the manager merges it
-# after the report ended, and its verdict frees the issue for its next report.
-scenario land-after-report-ended
-echo 'echo x > x.txt && git add -A && git commit -qm "fix 4"' > "$FIX/claude.sh"
-step "x.txt fixed; left: comment and close"
-echo '"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true' >> "$FIX/claude.sh"
-OUT="$(looper LOOPER_TIMEOUT=20 LOOPER_STOP_EARLY=0 -- --repo alpha --issue 4 2>&1)" || { echo "$OUT"; fail "the report exited non-zero"; }
-main_unchanged
-has "$(labels alpha 4)" "looper:landing"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "Its commits are queued with the manager of alpha"
-has "$OUT" "#4: land-pending"
-approved="$(LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" FIX="$FIX" bash -c 'source "$LOOPER_LIB"; approved_issues alpha')"
-[[ -z "$approved" ]] || fail "a queued issue is ready: $approved"
-manage
-[[ "$(landed x.txt)" == x ]] || fail "main: $(origin log --oneline main)"
-has "$(grep -A4 '^alpha#4 The manager merged' "$FIX/comments")" "Its report's last checkpoint"
-has "$(grep -A4 '^alpha#4 The manager merged' "$FIX/comments")" "> x.txt fixed; left: comment and close"
-lacks "$(labels alpha 4)" "looper:landing"
-branch && fail "the merged branch is left"
-pass
-
-# A report queues its land and ends (looper#86: reports never wait for, or run,
-# a build): --land returns at once, queued, its run ends land-pending with the
-# issue looper:landing, and the manager lands it after the run; the next run
-# closes the issue. --wait (the tests above, a run by hand) waits as before.
-scenario land-queues-and-ends
-cat > "$FIX/claude.sh" <<'EOS'
-echo x > x.txt && git add -A && git commit -qm "fix 4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run_alone
-l="$(cat "$FIX/land-4")"
-has "$l" "queued: the manager of alpha lands looper/alpha-4 in its next batch"; has "$l" "Your run ends here"; has "$l" "rc 0"
-lacks "$l" "The manager merged"; lacks "$l" "waiting for its verdict"
-has "$OUT" "#4: land-pending"; has "$(labels alpha 4)" "looper:landing"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "The run queued its land and ended, as the merge train asks (looper#86"
-main_unchanged
-has "$(origin show looper/alpha-4:.looper/land)" "state=queued"
-manage
-[[ "$(landed x.txt)" == x ]] || fail "main: $(origin log --oneline main)"
-has "$(grep '^alpha#4 The manager merged' "$FIX/comments")" "on main"
-lacks "$(labels alpha 4)" "looper:landing"
-branch && fail "the merged branch is left"
-pass
-
-# The manager alone, which must end within a minute: one held for ever fails.
-manage_ends() { # [VAR=value...]
-  looper LOOPER_MANAGER_POLL=1 "$@" -- --repo alpha --manage > "$FIX/manager.log" 2>&1 & MANAGER=$!
-  for _ in $(seq 600); do kill -0 "$MANAGER" 2>/dev/null || break; sleep 0.1; done
-  kill -0 "$MANAGER" 2>/dev/null && { kill "$MANAGER"; cat "$FIX/manager.log"; fail "the manager did not end"; }
-  manager_wait; OUT="$(cat "$FIX/manager.log")"
-}
-# A report that ends blocked while its land is queued (looper#93: tacplus#259):
-# the land stays queued on its branch, so the issue stays looper:landing, and
-# the manager merges it after the run.
-scenario blocked-land-pending
-issue alpha 3 OPEN "" "Another."
-echo 'echo x > x.txt && git add -A && git commit -qm "fix 4"' > "$FIX/claude.sh"
-echo 'echo "Blocked-by: #3" > "$OUTCOME"' >> "$FIX/claude.sh"
-echo '"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true' >> "$FIX/claude.sh"
-OUT="$(looper LOOPER_TIMEOUT=20 LOOPER_STOP_EARLY=0 -- --repo alpha --issue 4 2>&1)" || { echo "$OUT"; fail "the report exited non-zero"; }
-main_unchanged
-has "$(labels alpha 4)" "looper:landing"; has "$(body alpha 4)" "Blocked-by: #3"
-has "$(origin show looper/alpha-4:.looper/land)" "state=queued"
-c="$(grep '^alpha#4 ' "$FIX/comments")"; has "$c" "Its commits are queued with the manager of alpha"; lacks "$c" "Nothing was pushed"
-manage_ends LOOPER_MANAGER_LINGER=0
-[[ "$(landed x.txt)" == x ]] || fail "main: $(origin log --oneline main)"
-lacks "$(labels alpha 4)" "looper:landing"
-pass
-
-# Every outcome without a land queued leaves no looper:landing behind
-# (looper#93): blocked with nothing pushed, and an end the next run resumes.
-for o in blocked ended; do
-  scenario "no-land-$o-unlabels"
-  issue alpha 3 OPEN "" "Another."
-  echo 'gh issue edit 4 --repo tacplus-dev/alpha --add-label looper:landing' > "$FIX/claude.sh"
-  if [[ "$o" == blocked ]]; then echo 'echo "Blocked-by: #3" > "$OUTCOME"' >> "$FIX/claude.sh"
-  else echo 'echo x > x.txt'  >> "$FIX/claude.sh"; step "x.txt written; left: the rest"; fi
-  run_alone
-  lacks "$(labels alpha 4)" "looper:landing"; lacks "$(labels alpha 4)" "looper:in-progress"
-  pass
-done
-
-# A looper:landing with no land queued (looper#93: no looper/alpha-N branch,
-# or one whose land has its verdict already) holds no manager: it clears the
-# label, says so, and ends after its linger.
-scenario manager-stale-landing
-issue alpha 4 OPEN approved,bug,looper:landing "Fix it."
-issue alpha 5 OPEN approved,bug "Fix that."; queue 5 2026-11-03T10:00:00Z five.txt 5
-jq --arg b "$(printf 'An earlier verdict.\n\n<!-- looper-land id=q5 rc=4 -->')" '.comments += [{body: $b}]' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
-manage_ends LOOPER_MANAGER_LINGER=2
-lacks "$(labels alpha 4)" "looper:landing"; lacks "$(labels alpha 5)" "looper:landing"
-has "$OUT" "#4: looper:landing with no land queued"; has "$OUT" "#5: looper:landing with no land queued"
-has "$OUT" "no report at work and no land queued; the manager ends"
-main_unchanged
-pass
-
-# A manager held says, every LOOPER_MANAGER_SAY seconds, what holds it (looper#93).
-scenario manager-says-why
-issue alpha 4 OPEN approved,bug,looper:in-progress "Fix it."
-looper LOOPER_MANAGER_POLL=1 LOOPER_MANAGER_LINGER=0 LOOPER_MANAGER_SAY=1 CI_API_V4_URL= -- --repo alpha --manage > "$FIX/manager.log" 2>&1 & MANAGER=$!
-for _ in $(seq 100); do grep -q 'the manager waits' "$FIX/manager.log" && break; sleep 0.1; done
-issue alpha 4 OPEN approved,bug "Fix it."
-manager_wait
-has "$(cat "$FIX/manager.log")" "the manager waits: #4 is looper:in-progress"
-pass
-
-# The manager's job too short for a land (looper#38): it merges nothing, leaves
-# the branch queued for the next manager and ends.
-scenario manager-job-short
-queue 4 2026-11-03T10:00:00Z x.txt x
-manage CI_JOB_TIMEOUT=600 CI_JOB_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" LOOPER_LAND_MINUTES=30
-main_unchanged
-has "$OUT" "#4: left queued for the next manager"; has "$OUT" "the manager stops"
-has "$(labels alpha 4)" "looper:landing"
-branch || fail "the branch is gone"
-pass
-
-# A manager that sees a newer image (looper#153): its job keeps the image it
-# started on for its whole life, so a fix on main reached no land until it
-# happened to end. In the looper image (LOOPER_IMAGE), before each land it reads
-# the digest its job's image tag names (LOOPER_JOB_IMAGE, the plan's); when it
-# differs from the one it started on, it finishes no further land and ends,
-# exit 0, naming both digests: the kicker starts the next manager on the new
-# image. The check is before each batch, never mid-batch (looper#86): here the
-# batch's gates (#4's and #5's, one build) publish the new image and queue #6;
-# #4 and #5 land, #6 stays queued, looper:landing, for the next manager.
-OLD_IMAGE="sha256:$(printf '%064d' 0 | tr 0 a)"; NEW_IMAGE="sha256:$(printf '%064d' 0 | tr 0 b)"
-image_scenario() { # name: #4 queued with gates that publish the new image and queue #6, #5 queued after it
-  scenario "$1"
-  issue alpha 5 OPEN approved,bug "Fix that."; issue alpha 6 OPEN approved,bug "And that."
-  echo "$OLD_IMAGE" > "$FIX/image-digest"
-  # #6's branch and label, as its report's --land sets them, come from the batch's gates.
-  queue 6 2026-11-03T12:00:00Z six.txt 6; origin update-ref -d refs/heads/looper/alpha-6
-  jq '.labels |= map(select(.name != "looper:landing"))' "$FIX/issues/alpha-6.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-6.json"
-  queue 4 2026-11-03T10:00:00Z four.txt 4 "echo $NEW_IMAGE > \"\$FIX/image-digest\" && git -C \"\$FIX/q-6\" push -q origin looper/alpha-6 && gh issue edit 6 --repo tacplus-dev/alpha --add-label looper:landing"
-  queue 5 2026-11-03T11:00:00Z five.txt 5
-}
-image_scenario manager-new-image
-manage LOOPER_IMAGE=1
-[[ "$(landed four.txt)" == 4 && "$(landed five.txt)" == 5 ]] || fail "the batch not landed: $(origin log --oneline main)"
-[[ -z "$(landed six.txt)" ]] || fail "#6 landed on the stale image: $(origin log --oneline main)"
-has "$OUT" "this job runs on ghcr.io/tacplus-dev/looper:main at $OLD_IMAGE"
-has "$OUT" "ghcr.io/tacplus-dev/looper:main is now $NEW_IMAGE; this job started on $OLD_IMAGE"
-has "$OUT" "the manager ends: the kicker starts the next"
-lacks "$OUT" "merging #6"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "The manager merged"; has "$(grep '^alpha#5 ' "$FIX/comments")" "The manager merged"
-! grep -q '^alpha#6 ' "$FIX/comments" || fail "#6 got a verdict: $(cat "$FIX/comments")"
-has "$(labels alpha 6)" "looper:landing"
-origin rev-parse -q --verify refs/heads/looper/alpha-6 >/dev/null || fail "#6's branch is gone"
-# Every read was the tag's manifest, with the registry's own anonymous token.
-grep -q 'manifests/main ' "$FIX/image-reads" || fail "no manifest read: $(cat "$FIX/image-reads" 2>/dev/null)"
-pass
-
-# Nothing is watched, and both lands merge: for an image the plan pinned by
-# digest (it moves nowhere), outside the looper image (a manager run by hand),
-# and for a registry that cannot be read, which the manager says once.
-both_land() { [[ "$(landed four.txt)" == 4 && "$(landed five.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"; lacks "$OUT" "is now"; }
-image_scenario manager-image-pinned
-manage LOOPER_IMAGE=1 "LOOPER_JOB_IMAGE=ghcr.io/tacplus-dev/looper@$OLD_IMAGE"
-both_land; lacks "$OUT" "could not read"; [[ ! -e "$FIX/image-reads" ]] || fail "a pinned image was read: $(cat "$FIX/image-reads")"
-pass
-image_scenario manager-image-not-in-image
-manage
-both_land; [[ ! -e "$FIX/image-reads" ]] || fail "the image was read: $(cat "$FIX/image-reads")"
-pass
-image_scenario manager-image-unread
-rm "$FIX/image-digest"
-manage LOOPER_IMAGE=1 LOOPER_JOB_IMAGE=ghcr.io/other/looper:main
-both_land; has "$OUT" "could not read the digest of ghcr.io/other/looper:main"
-pass
-
-# The manager of alpha in the background, in a GitLab job (80) that reads the
-# scenario's jobs, lingering for none.
-manager_gitlab() { looper LOOPER_MANAGER_POLL=1 LOOPER_MANAGER_LINGER=0 "${GL[@]}" CI_JOB_ID=80 -- --repo alpha --manage > "$FIX/manager.log" 2>&1 & MANAGER=$!; }
-# A manager with nothing queued does not linger for reports that have not
-# started (looper#82): on a one-VM pool they wait for the VM it holds. Its
-# report pending (an orphaned run's issue, still looper:in-progress, too), it
-# ends; the report then runs, and its queued land is the next manager's.
-scenario manager-report-pending
-jobs "looper-alpha-4 pending 81" "looper-alpha-5 created 82" "looper-alpha-6 waiting_for_resource 83"
-issue alpha 4 OPEN approved,bug,looper:in-progress "Fix it."
-manager_gitlab
-for _ in $(seq 100); do kill -0 "$MANAGER" 2>/dev/null || break; sleep 0.1; done
-kill -0 "$MANAGER" 2>/dev/null && { kill "$MANAGER"; cat "$FIX/manager.log"; fail "the manager lingers for reports that have not started"; }
-manager_wait
-has "$(cat "$FIX/manager.log")" "no report at work and no land queued; the manager ends"
-echo 'echo x > x.txt && git add -A && git commit -qm "fix 4"' > "$FIX/claude.sh"
-echo '"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true' >> "$FIX/claude.sh"
-issue alpha 4 OPEN approved,bug "Fix it."; rm -f "$FIX/jobs.json"
-OUT="$(looper LOOPER_TIMEOUT=20 LOOPER_STOP_EARLY=0 -- --repo alpha --issue 4 2>&1)" || { echo "$OUT"; fail "the report exited non-zero"; }
-has "$OUT" "#4: land-pending"; has "$(labels alpha 4)" "looper:landing"
-manage
-[[ "$(landed x.txt)" == x ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# A report running holds the manager (its land may come), and the manager ends
-# once it no longer runs.
-scenario manager-report-running
-jobs "looper-alpha-5 running 81"
-manager_gitlab
-sleep 4
-kill -0 "$MANAGER" 2>/dev/null || { cat "$FIX/manager.log"; fail "the manager ended while a report runs"; }
-jobs "looper-alpha-5 success 81"
-for _ in $(seq 100); do kill -0 "$MANAGER" 2>/dev/null || break; sleep 0.1; done
-kill -0 "$MANAGER" 2>/dev/null && { kill "$MANAGER"; fail "the manager lingers after its report ended"; }
-manager_wait
-has "$(cat "$FIX/manager.log")" "no report at work and no land queued; the manager ends"
-pass
-
-# --- the manager split in two (looper#90) ----------------------------------------
-# Until a repository's gates run as build jobs, its batch is two jobs: the
-# verdict job (environment looper-report, the report app's token) merges the
-# queued lands onto looper/staging, oldest first, regenerating and running
-# each one's gates, and pushes it; the manager job (looper-manager, the only
-# holder of tacplus-manager) runs no repository code: it checks that staging is
-# the commit the verdict named, on the main it was built on, fast-forwards main
-# to it and posts the verdicts and the HISTORY.md lines.
-verdict() { # [VAR=value...]: the verdict job of alpha's queued lands, into $FIX/verdict (a job's own, fresh)
-  rm -rf "$FIX/verdict"
-  OUT="$(looper "$@" -- --repo alpha --verdict "$FIX/verdict" 2>&1)" || { echo "$OUT"; fail "the verdict job exited non-zero"; }
-}
-merge() { # [VAR=value...]: the manager job of that verdict
-  OUT="$(looper "$@" -- --repo alpha --merge "$FIX/verdict" 2>&1)" || { echo "$OUT"; fail "the manager job exited non-zero"; }
-}
-staging() { origin rev-parse -q --verify refs/heads/looper/staging; }
-
-# A green land, a red one and a closed issue's HISTORY.md line: the verdict job
-# builds staging and touches neither main nor the issues; the manager job
-# fast-forwards main to it, gives each verdict, deletes the merged branch and
-# staging, and adds the line.
-scenario split-batch
-issue alpha 5 OPEN approved,bug "Fix that."; issue alpha 6 CLOSED approved,bug "Done."
-queue 4 2026-11-03T10:00:00Z four.txt 4
-queue 5 2026-11-03T11:00:00Z five.txt 5 'echo the-gates-say-no; false'
-( d="$FIX/q-6"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b looper/alpha-6; mkdir -p "$d/.looper"
-  printf 'id=q6\nstate=queued\nqueued=2026-11-03T12:00:00Z\n' > "$d/.looper/land"; echo '- 2026-11-03 looper issue Done. (#6)' > "$d/.looper/history"
-  git -C "$d" add -A; git -C "$d" commit -qm "looper: HISTORY.md's line for #6"; git -C "$d" push -q origin looper/alpha-6 )
-jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-6.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-6.json"
-verdict CI_JOB_URL=https://gl.test/jobs/90
-main_unchanged
-[[ "$(origin show looper/staging:four.txt)" == 4 ]] || fail "staging: $(origin log --oneline looper/staging)"
-! origin show looper/staging:five.txt >/dev/null 2>&1 || fail "red on staging"
-[[ "$(origin rev-parse looper/staging^)" == "$(origin rev-parse main)" ]] || fail "staging is not main and the green land"
-# The red land's verdict is given at once (looper#192); the green's waits for main.
-[[ "$(grep -c '^alpha#' "$FIX/comments")" == 1 ]] || fail "the verdict job's comments: $(cat "$FIX/comments")"
-has "$(cat "$FIX/comments")" "alpha#5 The manager did not merge [\`looper/alpha-5\`]"
-has "$(cat "$FIX/comments")" "Its gates: job https://gl.test/jobs/90."; lacks "$(cat "$FIX/comments")" "Manager: job"
-has "$OUT" "#5: not merged (exit 4)"
-has "$(labels alpha 4)" "looper:landing"; lacks "$(labels alpha 5)" "looper:landing"
-has "$(cat "$FIX/verdict/verdict")" "staging=$(staging)"; has "$(cat "$FIX/verdict/verdict")" "main=$(origin rev-parse main)"
-# A planning file the repository lacks: the manager job adds it once main is staging.
-mkdir -p "$FIX/templates"; echo '# State' > "$FIX/templates/STATE.md"
-s="$(staging)"; merge
-# main is the staging the verdict named, then the planning file and #6's HISTORY.md line.
-[[ "$(origin rev-parse main~2)" == "$s" ]] || fail "main is not the staging the verdict named: $(origin log --oneline main)"
-[[ "$(landed STATE.md)" == "# State" ]] || fail "no STATE.md: $(origin log --oneline main)"
-[[ "$(landed four.txt)" == 4 && -z "$(landed five.txt)" ]] || fail "main: $(origin log --oneline main)"
-lacks "$(origin show main --stat)" ".looper/"
-c="$(cat "$FIX/comments")"
-has "$c" "alpha#4 The manager merged [\`looper/alpha-4\`]"; has "$c" "Its gates: job https://gl.test/jobs/90."
-has "$c" "alpha#5 The manager did not merge [\`looper/alpha-5\`]"; has "$c" "the-gates-say-no"
-lacks "$c" "alpha#6 The manager"
-# Its log is the one manager's, which the nightly recap reads (looper#72).
-has "$OUT" "merging #4 (looper/alpha-4, queued 2026-11-03T10:00:00Z)"; has "$OUT" "#4: landed on main: "
-has "$OUT" "#5: its verdict is given already"; [[ "$(grep -c '^alpha#5 ' <<<"$c")" == 1 ]] || fail "#5's verdict twice: $c"
-has "$(history)" "- 2026-11-03 looper issue Done. (#6)"
-origin rev-parse -q --verify refs/heads/looper/alpha-4 >/dev/null && fail "the merged branch is left"
-branch_5="$(origin rev-parse -q --verify refs/heads/looper/alpha-5)" || fail "the red branch is gone"
-! staging >/dev/null || fail "staging is left"
-for n in 4 5 6; do lacks "$(labels alpha "$n")" "looper:landing"; done
-# A second manager job on the same verdict merges nothing again.
-: > "$FIX/comments"; m="$(origin rev-parse main)"
-! OUT="$(looper -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "merged a verdict twice: $OUT"
-[[ "$(origin rev-parse main)" == "$m" && ! -s "$FIX/comments" ]] || fail "the second merge: $OUT"
-pass
-
-# A land the verdict job drops gets its verdict at once (looper#192), not at
-# the job's end: its label moves before the next land's gates start, so the
-# kicker starts its report while the job goes on. Only a green waits for main.
-scenario split-dropped-at-once
-issue alpha 5 OPEN approved,bug "Gated after it."
-queue 4 2026-11-03T10:00:00Z a.txt 4
-on_main a.txt main
-queue 5 2026-11-03T11:00:00Z five.txt 5 "cp '$FIX/comments' '$FIX/at-gate'; jq -r '[.labels[].name] | join(\",\")' '$FIX/issues/alpha-4.json' > '$FIX/at-gate-labels'"
-verdict CI_JOB_URL=https://gl.test/jobs/90
-[[ -f "$FIX/at-gate" ]] || fail "#5's gates did not run: $OUT"
-has "$(cat "$FIX/at-gate")" "alpha#4 The manager sent [\`looper/alpha-4\`]"; has "$(cat "$FIX/at-gate")" "conflicts in \`a.txt\`"
-lacks "$(cat "$FIX/at-gate-labels")" "looper:landing"
-lacks "$(cat "$FIX/comments")" "alpha#5 "; has "$(labels alpha 5)" "looper:landing"
-origin rev-parse -q --verify refs/heads/looper/alpha-4 >/dev/null || fail "the conflicted branch is gone"
-merge
-has "$OUT" "#4: its verdict is given already"
-[[ "$(grep -c '^alpha#4 ' "$FIX/comments")" == 1 ]] || fail "#4's verdict twice: $(cat "$FIX/comments")"
-has "$(grep '^alpha#5 ' "$FIX/comments")" "The manager merged"
-pass
-
-# A verdict job that sees a newer image between batch members (looper#153)
-# judges no further land: it stops as it does when its time is short, pushes
-# staging with the lands judged so far and writes its verdict, which the
-# manager job merges; what is left is the next batch's, on the new image.
-image_scenario verdict-new-image
-verdict LOOPER_IMAGE=1
-main_unchanged
-[[ "$(origin show looper/staging:four.txt)" == 4 ]] || fail "staging: $(origin log --oneline looper/staging)"
-! origin show looper/staging:five.txt >/dev/null 2>&1 || fail "#5 judged on the stale image"
-[[ "$(wc -l < "$FIX/verdict/lands")" == 1 ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-has "$OUT" "ghcr.io/tacplus-dev/looper:main is now $NEW_IMAGE; this job started on $OLD_IMAGE"
-has "$OUT" "the verdict job stops: the next batch, on the new image, judges what is left"
-merge
-[[ "$(landed four.txt)" == 4 && -z "$(landed five.txt)" ]] || fail "main: $(origin log --oneline main)"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "The manager merged"
-! grep -q '^alpha#5 ' "$FIX/comments" || fail "#5 got a verdict: $(cat "$FIX/comments")"
-has "$(labels alpha 5)" "looper:landing"
-origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "#5's branch is gone"
-pass
-
-# A verdict job's green land that pins the build image (looper#193) is its
-# last: it stops before the next land, so that main gets the pin at once and
-# the next batch runs as build jobs, in the manager's batches.
-scenario verdict-pin-stops
-issue alpha 5 OPEN approved,bug "Queued after the pin."
-queue 4 2026-11-03T10:00:00Z build.lock "ghcr.io/tacplus-dev/build@sha256:$(printf 'a%.0s' {1..64})"
-queue 5 2026-11-03T11:00:00Z five.txt 5 "echo ran >> '$FIX/gate-runs'"
-verdict
-[[ "$(origin show looper/staging:build.lock)" == ghcr.io/* ]] || fail "staging: $(origin log --oneline looper/staging)"
-! origin show looper/staging:five.txt >/dev/null 2>&1 || fail "#5 judged after the pin"
-[[ ! -e "$FIX/gate-runs" ]] || fail "#5's gates ran after the pin"
-[[ "$(cut -d' ' -f1,4 "$FIX/verdict/lands")" == "4 0" ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-has "$OUT" "#4: changes the build image's pin (build.lock): the verdict job stops"
-merge
-[[ -n "$(landed build.lock)" && -z "$(landed five.txt)" ]] || fail "main: $(origin log --oneline main)"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "The manager merged"
-! grep -q '^alpha#5 ' "$FIX/comments" || fail "#5 got a verdict: $(cat "$FIX/comments")"
-has "$(labels alpha 5)" "looper:landing"
-pass
-
-# The verdict job takes the queued lands by priority, then oldest (looper#121):
-# a newer priority:high land is on staging before an older unlabelled one.
-scenario split-priority-order
-issue alpha 5 OPEN approved,bug,priority:high "High, newer."
-queue 4 2026-11-03T10:00:00Z four.txt 4
-queue 5 2026-11-03T11:00:00Z five.txt 5
-verdict
-[[ "$(origin log --format=%s looper/staging | head -n 2 | tac | paste -sd'|')" == "fix 5|fix 4" ]] || fail "staging: $(origin log --oneline looper/staging)"
-[[ "$(cut -d' ' -f1 "$FIX/verdict/lands" | paste -sd' ')" == "5 4" ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-merge
-[[ "$(origin log --format=%s main | head -n 2 | tac | paste -sd'|')" == "fix 5|fix 4" ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# The verdict job reads the queue again before each land it judges
-# (looper#184): a priority:high land queued while it judges another is judged
-# next, before the older ones it read at its start, and none is judged twice.
-scenario split-priority-requeued
-issue alpha 5 OPEN approved,bug "Unlabelled, newer."; issue alpha 6 OPEN approved,bug,priority:high "High, queued during the job."
-( d="$FIX/q-6"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b looper/alpha-6; echo 6 > "$d/six.txt"
-  git -C "$d" add -A; git -C "$d" commit -qm "fix 6"; mkdir -p "$d/.looper"
-  printf 'id=q6\ngates=true\nstate=queued\nqueued=2026-11-03T12:00:00Z\n' > "$d/.looper/land"
-  git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #6 (land queued)" )
-# #4's gates queue #6, as its report's --land would while the job runs.
-queue 4 2026-11-03T10:00:00Z four.txt 4 "git -C '$FIX/q-6' push -q origin looper/alpha-6"
-queue 5 2026-11-03T11:00:00Z five.txt 5
-verdict
-[[ "$(cut -d' ' -f1 "$FIX/verdict/lands" | paste -sd' ')" == "4 6 5" ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-[[ "$(origin log --format=%s looper/staging | head -n 3 | tac | paste -sd'|')" == "fix 4|fix 6|fix 5" ]] || fail "staging: $(origin log --oneline looper/staging)"
-[[ "$(grep -c '] merging #' <<<"$OUT")" == 3 ]] || fail "a land judged twice: $OUT"
-pass
-
-# A verdict job's green is recorded as it is given (looper#191): a job
-# cancelled before it pushes staging loses none. The next job's rebase of the
-# same branch onto the same main is a new commit (its committer's time), but
-# the same tree on the same base tree, gate set and image: it reuses that
-# green, its gates not run again, and lands the commit judged green. Another
-# image, or another base, runs them.
-scenario split-verdict-green-reused
-IMG="ghcr.io/tacplus-dev/looper@sha256:$(printf 'a%.0s' {1..64})"
-queue 4 2026-11-03T10:00:00Z four.txt 4 "echo ran >> '$FIX/gate-runs'"
-verdict CI_JOB_IMAGE="$IMG" CI_JOB_URL=https://gl.test/jobs/90 GIT_COMMITTER_DATE=2026-11-18T07:00:00Z
-[[ "$(wc -l < "$FIX/gate-runs")" == 1 ]] || fail "gate runs: $(cat "$FIX/gate-runs")"
-green="$(origin rev-parse looper/staging)"
-[[ "$(origin rev-parse looper/green-alpha-4^)" == "$green" ]] || fail "no record of the green: $(origin branch)"
-# The job cancelled: no staging, no merge.
-origin update-ref -d refs/heads/looper/staging
-verdict CI_JOB_IMAGE="$IMG" CI_JOB_URL=https://gl.test/jobs/91 GIT_COMMITTER_DATE=2026-11-18T10:00:00Z
-[[ "$(wc -l < "$FIX/gate-runs")" == 1 ]] || fail "the gates ran again on the same tree: $OUT"
-has "$OUT" "reused, green in job https://gl.test/jobs/90"
-[[ "$(staging)" == "$green" ]] || fail "staging is not the commit judged green: $(origin log --oneline looper/staging)"
-# Another image: the gates run.
-origin update-ref -d refs/heads/looper/staging
-verdict CI_JOB_IMAGE="${IMG%a}b" GIT_COMMITTER_DATE=2026-11-18T11:00:00Z
-[[ "$(wc -l < "$FIX/gate-runs")" == 2 ]] || fail "the gates did not run on another image: $OUT"
-# Another base: the gates run.
-origin update-ref -d refs/heads/looper/staging
-on_main other.txt other
-verdict CI_JOB_IMAGE="${IMG%a}b" GIT_COMMITTER_DATE=2026-11-18T12:00:00Z
-[[ "$(wc -l < "$FIX/gate-runs")" == 3 ]] || fail "the gates did not run on another base: $OUT"
-lacks "$OUT" "reused, green"
-merge
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-! origin rev-parse -q --verify refs/heads/looper/green-alpha-4 >/dev/null || fail "the green's record is left"
-pass
-
-# A verdict taken up says whose it is, on the issue.
-scenario split-verdict-green-comment
-queue 4 2026-11-03T10:00:00Z four.txt 4 "echo ran >> '$FIX/gate-runs'"
-verdict CI_JOB_IMAGE="$IMG" CI_JOB_URL=https://gl.test/jobs/90 GIT_COMMITTER_DATE=2026-11-18T07:00:00Z
-origin update-ref -d refs/heads/looper/staging
-verdict CI_JOB_IMAGE="$IMG" CI_JOB_URL=https://gl.test/jobs/91 GIT_COMMITTER_DATE=2026-11-18T10:00:00Z
-merge
-[[ "$(wc -l < "$FIX/gate-runs")" == 1 ]] || fail "gate runs: $(cat "$FIX/gate-runs")"
-has "$(cat "$FIX/comments")" "reused: green in job https://gl.test/jobs/90"
-pass
-
-# The verdict dir is the job's project dir's, which a VM's next job reuses
-# (looper#98): a stale verdict there, another job's (its id recorded, or none
-# from before the record), is cleared and the job runs; one holding this job's
-# own verdict is still refused.
-scenario split-verdict-dir-reused
-queue 4 2026-11-03T10:00:00Z four.txt 4
-rm -rf "$FIX/verdict"; mkdir -p "$FIX/verdict/3-q3"
-printf 'main=%040d\nstaging=%040d\njob=https://gl.test/jobs/41\n' 0 0 > "$FIX/verdict/verdict"
-echo 41 > "$FIX/verdict/job-id"; echo "3 q3 $(printf '%040d' 0) 0" > "$FIX/verdict/lands"
-OUT="$(looper CI_JOB_ID=90 -- --repo alpha --verdict "$FIX/verdict" 2>&1)" || fail "a stale verdict refused: $OUT"
-has "$OUT" "another job's verdict (job 41)"
-has "$(cat "$FIX/verdict/verdict")" "staging=$(staging)"; [[ "$(cat "$FIX/verdict/job-id")" == 90 ]] || fail "job-id: $(cat "$FIX/verdict/job-id")"
-[[ "$(cut -d' ' -f1 "$FIX/verdict/lands")" == 4 && ! -e "$FIX/verdict/3-q3" ]] || fail "the stale verdict's lands are left: $(ls "$FIX/verdict")"
-# This job's own verdict: refused, untouched.
-v="$(cat "$FIX/verdict/verdict")"
-! OUT="$(looper CI_JOB_ID=90 -- --repo alpha --verdict "$FIX/verdict" 2>&1)" || fail "a verdict written twice: $OUT"
-has "$OUT" "holds this job's verdict already"; [[ "$(cat "$FIX/verdict/verdict")" == "$v" ]] || fail "this job's verdict changed"
-# A verdict from before the job id was recorded is another job's too.
-rm -f "$FIX/verdict/job-id"
-OUT="$(looper CI_JOB_ID=91 -- --repo alpha --verdict "$FIX/verdict" 2>&1)" || fail "a stale verdict with no job id refused: $OUT"
-has "$OUT" "another job's verdict (job unknown)"
-# Outside a job (no CI_JOB_ID) a verdict cannot be told stale: refused.
-! OUT="$(looper CI_JOB_ID= -- --repo alpha --verdict "$FIX/verdict" 2>&1)" || fail "a verdict overwritten outside a job: $OUT"
-has "$OUT" "holds a verdict already"
-merge CI_JOB_ID=92
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# The manager job runs no repository code: not the gates, not a regeneration,
-# not a justfile, whatever the queued branches and main carry; main's are
-# the verdict job's to run.
-scenario split-merge-runs-no-repo-code
-printf 'full:\n  run: touch "$FIX/ran-gates-$PPID-$$"\n  minutes: 1\n' > "$FIX/seed/gates.yaml"
-printf 'lock:\n  run: touch "$FIX/ran-generator"\n  paths: [app.lock]\n' > "$FIX/seed/generated.yaml"
-printf 'gates:\n    touch "$FIX/ran-just"\n' > "$FIX/seed/justfile"
-git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "repository code"; git -C "$FIX/seed" push -q origin main
-queue 4 2026-11-03T10:00:00Z four.txt 4 ""
-verdict
-ls "$FIX"/ran-gates-* >/dev/null 2>&1 || fail "the verdict job ran no gates: $OUT"
-rm -f "$FIX"/ran-*
-merge
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-ls "$FIX"/ran-* >/dev/null 2>&1 && fail "the manager job ran the repository's code: $(ls "$FIX"/ran-*)"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged"
-pass
-
-# Staging moved after the verdict (a report's token can push it): the manager
-# job merges nothing, gives no verdict, and the lands stay queued for the next
-# batch. So does a main that moved since the verdict job built on it.
-scenario split-staging-moved
-queue 4 2026-11-03T10:00:00Z four.txt 4
-verdict
-( d="$FIX/evil"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b x origin/looper/staging
-  echo evil > "$d/evil.txt"; git -C "$d" add -A; git -C "$d" commit -qm evil; git -C "$d" push -q -f origin HEAD:refs/heads/looper/staging )
-! OUT="$(looper -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "merged a staging that moved: $OUT"
-has "$OUT" "looper/staging moved since the verdict"
-main_unchanged
-[[ ! -s "$FIX/comments" ]] || fail "a verdict on a moved staging: $(cat "$FIX/comments")"
-has "$(labels alpha 4)" "looper:landing"; branch || fail "the branch is gone"
-# The next batch, on a main that moves before its manager job.
-verdict
-on_main other.txt other
-! OUT="$(looper -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "merged onto a main that moved: $OUT"
-has "$OUT" "main moved since the verdict"
-[[ -z "$(landed four.txt)" && "$(landed other.txt)" == other ]] || fail "main: $(origin log --oneline main)"
-[[ ! -s "$FIX/comments" ]] || fail "a verdict on a moved main: $(cat "$FIX/comments")"
-has "$(labels alpha 4)" "looper:landing"
-lacks "$OUT" "by planning files alone"; has "$OUT" "other.txt"
-verdict; merge
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# Main moved since the verdict by planning files alone (looper#114: ROADMAP.md
-# commits threw away 10h of tacplus's gates), which no gate reads: the manager
-# job rebases the verdict's staging onto it and, clean, fast-forwards main to
-# that. A rebase that conflicts merges nothing, as a code move does.
-scenario split-main-moved-planning
-queue 4 2026-11-03T10:00:00Z four.txt 4
-verdict
-s="$(staging)"
-on_main ROADMAP.md "# Roadmap, edited"; mkdir -p "$FIX/seed/roadmap"; on_main roadmap/item.md item; m="$(origin rev-parse main)"
-merge CI_JOB_URL=https://gl.test/jobs/91
-has "$OUT" "main moved since the verdict by planning files alone (ROADMAP.md, roadmap/item.md)"
-has "$OUT" "rebased onto main ${m:0:7}"
-[[ "$(landed four.txt)" == 4 && "$(landed ROADMAP.md)" == "# Roadmap, edited" && "$(landed roadmap/item.md)" == item ]] || fail "main: $(origin log --oneline main)"
-origin merge-base --is-ancestor "$m" main || fail "main is not on the planning commits: $(origin log --oneline main)"
-[[ "$(origin log --format=%s "$m..main")" == "$(origin log --format=%s "$(origin rev-parse "$s^")..$s")" ]] || fail "main is not the verdict's lands on the planning commits: $(origin log --oneline main)"
-# Its verdict names the commits on main, not the verdict's staging's.
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged"; has "$(cat "$FIX/comments")" "landed=$m..$(origin rev-parse main)"
-! branch || fail "the merged branch is left"
-! staging >/dev/null || fail "staging is left"
-lacks "$(labels alpha 4)" "looper:landing"
-# A planning-only move that the lands conflict with: nothing merged.
-issue alpha 5 OPEN approved,bug "Fix that."; queue 5 2026-11-03T11:00:00Z STATE.md "# State, the land's"
-: > "$FIX/comments"; verdict
-git -C "$FIX/seed" pull -q --ff-only origin main; on_main STATE.md "# State, main's"; m="$(origin rev-parse main)"
-! OUT="$(looper -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "merged a staging that conflicts with main: $OUT"
-has "$OUT" "main moved since the verdict by planning files alone (STATE.md)"
-has "$OUT" "conflicts in: STATE.md"
-[[ "$(origin rev-parse main)" == "$m" ]] || fail "main moved: $(origin log --oneline main)"
-[[ ! -s "$FIX/comments" ]] || fail "a verdict on a conflicting staging: $(cat "$FIX/comments")"
-has "$(labels alpha 5)" "looper:landing"
-pass
-
-# The tokens (looper#83): the verdict job holds the report app's alone, and a
-# gate that asks for the manager's is refused (here the stub refuses as KMS
-# does: the job's id_token is environment looper-report, whose binding has no
-# manager key; and the gates do not see the id_token at all); the manager job
-# holds the manager's. Neither runs in the other's environment.
-scenario split-tokens
-printf '%s\n' '#!/usr/bin/env bash' 'case "$1" in' \
-  '  configured) [[ -n "${LOOPER_REPORT_APP_ID:-}" ]] ;;' \
-  '  start) echo "start $2 $(basename "$3")" >> "$FIX/token"; mkdir -p "$3"; echo 0 ;;' \
-  '  mint) echo "mint $2 id_token=${GCP_ID_TOKEN:-none}" >> "$FIX/token"' \
-  '        [[ "$2:${GCP_ID_TOKEN:-}" =~ ^(report:env=looper-(report|scan)|manager:env=looper-(manager|scan))$ ]] && echo ghs_minted ;;' \
-  '  *) exit 3 ;;' 'esac' > "$FIX/looper-token-kms"
-chmod +x "$FIX/looper-token-kms"
-SPLIT=(LOOPER_TOKEN="$FIX/looper-token-kms" LOOPER_REPORT_APP_ID=7 GH_TOKEN= GITHUB_TOKEN=)
-queue 4 2026-11-03T10:00:00Z four.txt 4 '! "$LOOPER_TOKEN" mint manager > "$FIX/minted" || { echo MINTED; false; }'
-verdict "${SPLIT[@]}" GCP_ID_TOKEN=env=looper-report CI_ENVIRONMENT_NAME=looper-report
-[[ "$(cat "$FIX/token")" == $'start report report\nmint manager id_token=none' ]] || fail "the verdict job's tokens: $(cat "$FIX/token")"
-[[ ! -s "$FIX/minted" ]] || fail "a gate minted the manager's token"
-: > "$FIX/token"
-merge "${SPLIT[@]}" GCP_ID_TOKEN=env=looper-manager CI_ENVIRONMENT_NAME=looper-manager
-[[ "$(cat "$FIX/token")" == "start manager manager" ]] || fail "the manager job's tokens: $(cat "$FIX/token")"
-[[ "$(landed four.txt)" == 4 ]] || fail "main: $(origin log --oneline main)"
-issue alpha 5 OPEN approved,bug "Fix that."; queue 5 2026-11-03T11:00:00Z five.txt 5
-! OUT="$(looper "${SPLIT[@]}" CI_ENVIRONMENT_NAME=looper-manager -- --repo alpha --verdict "$FIX/verdict2" 2>&1)" || fail "a verdict job ran as looper-manager"
-has "$OUT" "the verdict job runs a report's code"
-! OUT="$(looper "${SPLIT[@]}" CI_ENVIRONMENT_NAME=looper-report -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "a manager job ran as looper-report"
-has "$OUT" "the manager job merges as looper-manager"
-pass
-
-# The one-job manager that holds the manager's token (the apps) runs no
-# repository code either: a land whose gates would run in its job, not as a
-# build job, is not merged, and says why (looper#90); so is a conflict it
-# would regenerate.
-scenario apps-manager-runs-no-gates
-queue 4 2026-11-03T10:00:00Z four.txt 4 'touch "$FIX/ran-gates"'
-manage "${APPS[@]}"
-[[ ! -e "$FIX/ran-gates" ]] || fail "the manager ran the gates beside its token"
-main_unchanged
-has "$(cat "$FIX/comments")" "alpha#4 The manager could not merge"
-has "$(cat "$FIX/comments")" "runs no repository code"
 pass
 
 # Each model as its own user (looper#68): two reports at once, each model as
 # its own user (LOOPER_USER_PREFIX, this test's own). Neither can signal the
-# other's processes or the manager, kill or pkill them, read
-# /proc/<pid>/environ of the other or of the manager, find a withheld
+# other's processes, kill or pkill them, read
+# /proc/<pid>/environ of the other, find a withheld
 # credential (GITLAB_TOKEN) in any process it can read, read the other's
 # clone or run record, or reach the Docker socket. It has no container
 # runtime (looper#73): its docker says so and reaches no docker. Both
-# checkpoint and land as before. Root only. The scripts run from a copy anyone reads:
+# checkpoint as before. Root only. The scripts run from a copy anyone reads:
 # this checkout may be a model's own (0750).
 #
 # The socket's gid is the next free gid, with no name (looper#69): as on a
@@ -3966,7 +3003,7 @@ else
   chgrp "$SG" "$TMP/docker.sock" && chmod 660 "$TMP/docker.sock"
   issue alpha 5 OPEN approved,bug "Fix that."; created alpha 5 2026-10-27T00:00:01Z
   cat > "$FIX/claude.sh" <<'EOS'
-o=$(( 9 - ISSUE )); p="$FIX/probe-$ISSUE"; wt="$FIX/work/alpha/issues"; mp="$(cat "$FIX/manager-pid")"
+o=$(( 9 - ISSUE )); p="$FIX/probe-$ISSUE"; wt="$FIX/work/alpha/issues"
 id -un > "$p"
 bash -c 'exec -a "lt-sleep-$0" sleep 120' "$ISSUE" & echo $! > "$FIX/pid-$ISSUE.new"; mv "$FIX/pid-$ISSUE.new" "$FIX/pid-$ISSUE"
 for i in $(seq 300); do [[ -s "$FIX/pid-$o" ]] && break; sleep 0.1; done
@@ -3974,8 +3011,6 @@ op="$(cat "$FIX/pid-$o")"
 [[ -e "/proc/$op" ]] || echo "the other's process is gone before the probe" >> "$p"
 ! kill -0 "$op" 2>/dev/null || echo "signalled the other report" >> "$p"
 ! pkill -f "lt-sleep-$o" 2>/dev/null || echo "pkilled the other report" >> "$p"
-! kill -0 "$mp" 2>/dev/null || echo "signalled the manager" >> "$p"
-! cat "/proc/$mp/environ" >/dev/null 2>&1 || echo "read the manager's environ" >> "$p"
 ! cat "/proc/$op/environ" >/dev/null 2>&1 || echo "read the other's environ" >> "$p"
 ! grep -qs s3cret-withheld /proc/[0-9]*/environ || echo "read a withheld credential" >> "$p"
 ! env | grep -q s3cret-withheld || echo "holds a withheld credential" >> "$p"
@@ -3990,20 +3025,14 @@ touch "$FIX/probed-$ISSUE"
 for i in $(seq 300); do [[ -e "$FIX/probed-$o" ]] && break; sleep 0.1; done
 kill "$(cat "$FIX/pid-$ISSUE")" || echo "could not stop its own process" >> "$p"
 echo "$ISSUE" > "f-$ISSUE.txt" && git add -A && git commit -qm "fix $ISSUE" &&
-  "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --checkpoint "committed" &&
-  "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait --gates true || echo "land failed" >> "$p"
+  "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --checkpoint "committed" || echo "checkpoint failed" >> "$p"
 jq ".state = \"CLOSED\"" "$FIX/issues/alpha-$ISSUE.json" > "$FIX/x-$ISSUE" && mv "$FIX/x-$ISSUE" "$FIX/issues/alpha-$ISSUE.json"
 EOS
   git -C "$FIX/origin.git" config core.sharedRepository 0777; chmod -R a+rwX "$FIX"
   T="$ROOT"; ROOT="$R"
   # The withheld credential is built at run time: no literal for the secret scan (looper#117).
   U=(LOOPER_MODEL_USERS=1 LOOPER_USER_PREFIX="$P" GITLAB_TOKEN="s3cret-$(printf withheld)" PATH="$TMP/dk:$TMP/bin:$PATH" DOCKER_HOST="unix://$TMP/docker.sock")
-  manager_start "${U[@]}"; echo "$MANAGER" > "$FIX/manager-pid"; chmod 644 "$FIX/manager-pid"
-  for n in 4 5; do looper "${U[@]}" -- --repo alpha --issue "$n" > "$FIX/report-$n.log" 2>&1 & eval "RP$n=\$!"; done
-  at_work "$RP4" 4 "$RP5" 5
-  rc=0; wait "$RP4" && wait "$RP5" || rc=$?
-  (( rc == 0 )) || { cat "$FIX"/report-*.log; manager_stop; fail "a report exited $rc$(bound_hit "$rc")"; }
-  manager_wait; OUT="$(cat "$FIX"/report-*.log "$FIX/manager.log")"
+  reports "${U[@]}" -- 4 5
   ROOT="$T"
   for n in 4 5; do
     [[ "$(cat "$FIX/probe-$n")" == "$P$n" ]] || fail "#$n's model: $(cat "$FIX/probe-$n" "$FIX/probe-$n.docker" 2>&1)"
@@ -4016,7 +3045,6 @@ EOS
   done
   [[ ! -s "$TMP/dk/log" ]] || fail "a model reached docker: $(cat "$TMP/dk/log")"
   has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "You run as your own user, ${P}4 (looper#68)"
-  [[ "$(landed f-4.txt)" == 4 && "$(landed f-5.txt)" == 5 ]] || fail "main: $(origin log --oneline main); $OUT"
   closed 4; closed 5
   has "$OUT" "#4: closed"; has "$OUT" "#5: closed"
   groupadd -g "$SG" "${P}dockersock" && useradd -M -N -G "${P}dockersock" "${P}6" || fail "#6's user"
@@ -4028,18 +3056,6 @@ EOS
   has "$OUT" "the user ${P}6 is in the Docker socket's group ($SG): no model runs as it"
   pass
 fi
-
-# The watchdog does not stop a model that waits on its queued land.
-scenario land-wait-not-idle
-cat > "$FIX/claude.sh" <<'EOS'
-echo x > x.txt && git add -A && git commit -qm "fix 4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates 'sleep 6' > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run LOOPER_IDLE_MINUTES=0.05 LOOPER_WATCH_INTERVAL=1
-has "$(cat "$FIX/land-4")" "rc 0"
-[[ "$(landed x.txt)" == x ]] || fail "main: $(origin log --oneline main)"
-lacks "$OUT" "idle (no output, no change)"
-pass
 
 # A limit that outlasts the report's job is capped at its deadline (looper#35),
 # and the issue is told.
@@ -4283,10 +3299,10 @@ NOW="$(date -u -d 2026-11-14T02:00:00Z +%s)"
 pass
 
 # --- a ROADMAP.md change at Jody's request (looper#123) ----------------------------
-# ROADMAP.md is Jody's, changed only by an agent at his request: a land may
-# change it when its issue carries `approved` from a member and its own text, a
-# member's, says it is at Jody's request; any other is refused once, with a
-# verdict and needs-decision, and never tried again.
+# ROADMAP.md is Jody's, changed only by an agent at his request: a merge request
+# may change it when its issue carries `approved` from a member and its own
+# text, a member's, says it is at Jody's request; the merger asks
+# --roadmap-allowed (looper#273), which refuses any other, saying why.
 at_request() { # issue [approver] [author association]: approved by the approver (jody), its text saying it is at Jody's request
   local n="$1" by="${2:-jody}"
   [[ -f "$FIX/issues/alpha-$n.json" ]] || issue alpha "$n" OPEN approved,bug x
@@ -4296,102 +3312,33 @@ at_request() { # issue [approver] [author association]: approved by the approver
     "$FIX/issues/alpha-$n.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-$n.json"
   mkdir -p "$FIX/permissions"; echo '{"permission":"admin"}' > "$FIX/permissions/jody"; echo '{"permission":"read"}' > "$FIX/permissions/eve"
 }
-refused() { # issue why: its verdict refuses the land, needs-decision
-  local c; c="$(awk -v n="alpha#$1 " '/^[a-z-]+#[0-9]+ / { m = index($0, n) == 1 } m' "$FIX/comments")"
-  has "$c" "alpha#$1 The manager refused [\`looper/alpha-$1\`]"; has "$c" "changes ROADMAP.md"; has "$c" "$2"; has "$c" "<!-- looper-land id=q$1 rc=7 -->"
-  has "$(labels alpha "$1")" "needs-decision"; lacks "$(labels alpha "$1")" "looper:landing"
-  origin rev-parse -q --verify "refs/heads/looper/alpha-$1" >/dev/null || fail "#$1's branch is gone"
-}
 
-# Approved by a member, at Jody's request: it lands, split or not.
-scenario split-roadmap-at-jodys-request
-at_request 4
-queue 4 2026-11-03T10:00:00Z ROADMAP.md "the critical path"
-verdict
-[[ "$(origin show looper/staging:ROADMAP.md)" == "the critical path" ]] || fail "not on staging: $OUT"
-merge
-[[ "$(landed ROADMAP.md)" == "the critical path" ]] || fail "not merged: $OUT"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged [\`looper/alpha-4\`]"
-lacks "$(labels alpha 4)" "needs-decision"
-pass
-
-scenario manager-roadmap-at-jodys-request
-at_request 4
-queue 4 2026-11-03T10:00:00Z ROADMAP.md "the critical path"
-manage
-[[ "$(landed ROADMAP.md)" == "the critical path" ]] || fail "not merged: $OUT"
-has "$(cat "$FIX/comments")" "alpha#4 The manager merged [\`looper/alpha-4\`]"
-pass
-
-# Any other: not approved at Jody's request (#4), approved by someone without
-# write access (#5), its text not a member's (#6), approved by a bot (#7). Each
-# is refused before its gates, never on staging; the land beside them merges,
-# and no refused land is tried again.
-scenario split-roadmap-refused
-issue alpha 5 OPEN approved,bug x; issue alpha 6 OPEN approved,bug x; issue alpha 7 OPEN approved,bug x; issue alpha 8 OPEN approved,bug x
+# Any other: not at Jody's request (#4), approved by someone without write
+# access (#5), its text not a member's (#6), approved by a bot (#7), not
+# approved at all (#8), or no approval the forge can name (#9).
+scenario roadmap-allowed-refused
+issue alpha 5 OPEN approved,bug x; issue alpha 6 OPEN approved,bug x; issue alpha 7 OPEN approved,bug x; issue alpha 8 OPEN bug x; issue alpha 9 OPEN approved,bug x
 at_request 4; jq '.body = "Fix it."' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
 at_request 5 eve; at_request 6 jody eve NONE; at_request 7 'tacplus-looper[bot]'
-queue 4 2026-11-03T10:00:00Z ROADMAP.md "four" 'touch "$FIX/ran-gates"'
-queue 5 2026-11-03T10:01:00Z ROADMAP.md "five"
-queue 6 2026-11-03T10:02:00Z ROADMAP.md "six"
-queue 7 2026-11-03T10:03:00Z ROADMAP.md "seven"
-queue 8 2026-11-03T10:04:00Z eight.txt 8
-verdict
-[[ ! -e "$FIX/ran-gates" ]] || fail "a refused land's gates ran"
-! origin show looper/staging:ROADMAP.md >/dev/null 2>&1 || fail "a refused land on staging"
-[[ "$(origin show looper/staging:eight.txt)" == 8 ]] || fail "staging: $(origin log --oneline looper/staging)"
-# Refused, it is dropped: its verdict given at once (looper#192).
-has "$OUT" "#4: not merged (exit 7)"
-merge
-! origin cat-file -e main:ROADMAP.md 2>/dev/null || fail "ROADMAP.md changed on main"
-[[ "$(landed eight.txt)" == 8 ]] || fail "main: $(origin log --oneline main)"
+base="$(origin rev-parse main)"
+git -C "$FIX/seed" checkout -q -b mr && echo "four" > "$FIX/seed/ROADMAP.md" && git -C "$FIX/seed" add -A &&
+  git -C "$FIX/seed" commit -qm roadmap && git -C "$FIX/seed" push -q origin mr
+head="$(origin rev-parse mr)"
+refused() { # issue why
+  local rc=0 out; out="$(looper -- --repo alpha --roadmap-allowed "$1" "$base" "$head" 2>/dev/null)" || rc=$?
+  (( rc == 1 )) || fail "#$1: exit $rc ($out)"; [[ "$out" == "$2" ]] || fail "#$1: $out"
+}
 refused 4 "#4's text does not say it is at Jody's request"; refused 5 "#5 was approved by eve, who has no write access"
-refused 6 "#6's text is eve's (NONE), not a member's"; refused 7 "#7 was approved by tacplus-looper[bot], a bot"
-# No retry: the next batch has nothing to judge, and says nothing.
-: > "$FIX/comments"; m="$(origin rev-parse main)"
-verdict; [[ ! -s "$FIX/verdict/lands" ]] || fail "judged again: $(cat "$FIX/verdict/lands")"
-merge; [[ "$(origin rev-parse main)" == "$m" && ! -s "$FIX/comments" ]] || fail "tried again: $(cat "$FIX/comments")"
-pass
-
-# The one manager refuses it the same way, once.
-scenario manager-roadmap-refused
-queue 4 2026-11-03T10:00:00Z ROADMAP.md "four"
-manage
-! origin cat-file -e main:ROADMAP.md 2>/dev/null || fail "ROADMAP.md changed on main"
-refused 4 "the forge does not say who approved #4"
-: > "$FIX/comments"; manage
-[[ ! -s "$FIX/comments" ]] || fail "tried again: $(cat "$FIX/comments")"
-pass
-
-# Green on staging, but no longer at Jody's request when the manager job
-# merges (its approval removed): the manager job refuses the batch and says so
-# on the issue, needs-decision, instead of failing its push every batch; the
-# lands beside it stay queued for the next batch, which merges them alone.
-scenario split-roadmap-refused-at-merge
-issue alpha 5 OPEN approved,bug x
-at_request 4
-queue 4 2026-11-03T10:00:00Z ROADMAP.md "four"
-queue 5 2026-11-03T10:01:00Z five.txt 5
-verdict
-[[ "$(origin show looper/staging:ROADMAP.md)" == four ]] || fail "not on staging: $OUT"
-jq '.labels |= map(select(.name != "approved"))' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
-! OUT="$(looper -- --repo alpha --merge "$FIX/verdict" 2>&1)" || fail "merged a refused ROADMAP.md change: $OUT"
-has "$OUT" "nothing merged"; main_unchanged
-refused 4 "#4 does not carry \`approved\`"
-lacks "$(cat "$FIX/comments")" "alpha#5"; has "$(labels alpha 5)" "looper:landing"
-: > "$FIX/comments"
-verdict; [[ "$(cut -d' ' -f1 "$FIX/verdict/lands")" == 5 ]] || fail "judged: $(cat "$FIX/verdict/lands")"
-merge
-[[ "$(landed five.txt)" == 5 ]] && ! origin cat-file -e main:ROADMAP.md 2>/dev/null || fail "main: $(origin log --oneline main)"
-lacks "$(cat "$FIX/comments")" "alpha#4"
+refused 6 "#6's text is eve's (NONE), not a member's"; refused 7 "#7 was approved by tacplus-looper[bot], a bot, not a member"
+refused 8 "#8 does not carry \`approved\`"; refused 9 "the forge does not say who approved #9"
+[[ "$(origin rev-parse main)" == "$base" ]] || fail "main moved"
 pass
 
 # --- build jobs (looper#71) ---------------------------------------------------------
 # Agents never build: in a repository that pins its build image (build.lock,
 # tacplus.lock), with the build trigger in the job, a report's model has no
 # container runtime and asks for a build with --build, which its looper starts
-# (the trigger is never the model's); the manager's gates are a build job's
-# verdict on the rebased commit, the gate set its diff calls for. The stub
+# (the trigger is never the model's), the gate set its diff calls for. The stub
 # build (curl's trigger) runs the commit's gate set from origin.
 pin_seed() { # alpha's main: pinned, with a gate map whose gates say where they ran
   printf 'build_image: ghcr.io/tacplus-dev/looper:main@sha256:%s\n' "$(printf 'a%.0s' {1..64})" > "$FIX/seed/build.lock"
@@ -4406,13 +3353,13 @@ EOF
   mkdir -p "$FIX/dk"; printf '#!/usr/bin/env bash\necho "$*" >> "$FIX/real-docker"\n' > "$FIX/dk/docker"; chmod +x "$FIX/dk/docker"
   : > "$FIX/docker.sock"
 }
-# claude.sh: what the model's docker and environment are, then a change built and landed.
+# claude.sh: what the model's docker and environment are, then a change built and landed (on a looper VM, its merge request; else refused).
 build_model() { # file content
   cat >> "$FIX/claude.sh" <<EOS
 { readlink -f "\$(command -v docker)"; docker ps; echo "docker rc \$?"; env | grep -E '^(DOCKER_HOST|BUILD_TRIGGER_TOKEN|LOOPER_DOCKER_BROKER|LOOPER_REAL_DOCKER)=' ; } > "\$FIX/probe" 2>&1
 echo "$2" > $1 && git add -A && git commit -qm "change $1" && git rev-parse HEAD > "\$FIX/head"
 "\$ROOT/repo-looper" --repo alpha --issue 4 --build > "\$FIX/build-4" 2>&1; echo "rc \$?" >> "\$FIX/build-4"
-"\$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "\$FIX/land-4" 2>&1; echo "rc \$?" >> "\$FIX/land-4"
+"\$ROOT/repo-looper" --repo alpha --issue 4 --land > "\$FIX/land-4" 2>&1; echo "rc \$?" >> "\$FIX/land-4"
 EOS
 }
 BUILDS=(BUILD_TRIGGER_TOKEN=glptt-build LOOPER_BUILD_POLL=1 LOOPER_BUILD_WAIT=7200)
@@ -4431,15 +3378,11 @@ has "$b" "verdict: success: pass: gates docs on base $main0"; has "$b" "rc 0"
 # With the requester's wait (looper#130): past it, the build runs no gates. A
 # report's build says so (looper#195): its gates take one of the report slots.
 [[ "$(head -n 1 "$FIX/builds")" == "glptt-build alpha $(cat "$FIX/head") docs $main0 7200 report=true" ]] || fail "the build asked for: $(cat "$FIX/builds")"
-has "$(cat "$FIX/land-4")" "The manager merged"; has "$(cat "$FIX/land-4")" "rc 0"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-# The manager's gates: a build job's verdict on the rebased commit, never the gates here. Its
-# tree, gate set and base are those the report's build passed (looper#134): that verdict, no second build.
-[[ "$(origin rev-parse main)" == "$(cat "$FIX/head")" ]] || fail "the rebase moved the commit: $(origin log --oneline main)"
+# Off a looper VM its land is refused, and builds nothing (looper#273).
+has "$(cat "$FIX/land-4")" "nothing opened: the managers are retired (looper#273)"; has "$(cat "$FIX/land-4")" "rc 1"
+main_unchanged
 [[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "built again: $(cat "$FIX/builds")"
-has "$(cat "$FIX/land-4")" "on the gates docs (its one changed path, notes.md, maps to docs), a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/901), reused: the green build of $(cut -c1-7 "$FIX/head"), the same tree on the same base: green"
 [[ "$(sort -u "$FIX/gates-ran")" == "docs build $main0" ]] || fail "the gates ran: $(cat "$FIX/gates-ran")"
-[[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
 ! grep -q glptt-build "$FIX/curl-argv" || fail "the trigger token was on a command line"
 pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$pr" "Verify with a build job: "; has "$pr" "have no container runtime (no \`docker\`, so no \`tacplus\` here either)"; has "$pr" "\`tacplus\` runs in the build job only"
@@ -4463,7 +3406,6 @@ has "$b" "verdict: success: pass: gates docs on base $main0"; has "$b" "rc 0"
 [[ "$(cat "$FIX/builds")" == "glptt-build alpha $(cat "$FIX/head") docs $main0 7200" ]] || fail "builds: $(cat "$FIX/builds")"
 l="$(cat "$FIX"/project/looper-runs/*-issue-4/builds.log)"
 has "$l" "GitLab refused the build of $(cut -c1-7 "$FIX/head") with the input report"; has "$l" "started again without it"
-has "$(cat "$FIX/land-4")" "The manager merged"
 pass
 
 # The nightly scan of a pinned repository (looper#73): its model has no
@@ -4503,18 +3445,16 @@ OUT="$(looper GITLAB_TOKEN=glpat-t "${BUILDS[@]}" PATH="$FIX/dk:$TMP/bin:$PATH" 
 has "$(cat "$FIX"/project/looper-runs/*-scan/prompt.md)" "3. The repository's own gates on main are the nightly build's (tacplus-dev/build, looper#73), and its record could not be read: do not run them"
 pass
 
-# A red full check whose culprit landed on a partial set (looper#253): the
-# scan files the miss of the gate map before its model, with looper-gatemiss,
-# from the nightly's record and the manager's verdict on the land; red once (a
-# flake until it is red again), nothing.
+# A red full check (looper#253): the scan runs looper-gatemiss on the nightly's
+# record before its model, which files nothing since the managers' land
+# verdicts, which named a land's gate set, are gone (looper#273): red once
+# only (a flake until it is red again), and red twice, each merge since green
+# logged as a possible miss, nothing filed.
 scenario scan-gatemiss
 templates; pin_seed; : > "$FIX/scan.sh"
 green="$(origin rev-parse main)"
 echo notes > "$FIX/seed/notes.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm notes; git -C "$FIX/seed" push -q origin main
 red="$(origin rev-parse main)"
-comment alpha 4 "tacplus-manager[bot]" NONE "The manager merged it on main: ${green:0:7}..${red:0:7}, on the gates docs (its one changed path, notes.md, maps to docs): green.
-
-<!-- looper-land id=20261126T000000Z-4-1 rc=0 landed=$green..$red set=docs -->"
 mkdir -p "$FIX/gates"
 gates_red() { # reds
   printf 'repo alpha\nkind nightly\nchecked %s\nresult fail\nwhy just gates exited 3\ngreen %s\nreds %s\nrun https://gitlab.com/tacplus-dev/build/-/pipelines/78\nat 2026-11-26T03:00:00Z\n' \
@@ -4522,16 +3462,14 @@ gates_red() { # reds
 }
 gates_red 1; printf 'test full ... FAILED\n' > "$FIX/gates/log-tail"
 OUT="$(looper GITLAB_TOKEN=glpat-t "${BUILDS[@]}" PATH="$FIX/dk:$TMP/bin:$PATH" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-has "$OUT" "red at ${red:0:7} once only: a flake until it is red again"
-[[ "$(jq -s '[.[] | select(.title | startswith("gate map miss"))] | length' "$FIX"/issues/alpha-*.json)" == 0 ]] || fail "a flake filed a miss"
-has "$(cat "$FIX"/project/looper-runs/*-scan/prompt.md)" "the looper files itself, \`gate map miss: ...\` (looper#253)"
+has "$OUT" "red at ${red:0:7} once only: a flake until it is red again; nothing filed"
 gates_red 2; rm -rf "$FIX"/project/looper-runs/*-scan
 OUT="$(looper GITLAB_TOKEN=glpat-t "${BUILDS[@]}" PATH="$FIX/dk:$TMP/bin:$PATH" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-v="$(jq -s '[.[] | select(.title | startswith("gate map miss"))]' "$FIX"/issues/alpha-*.json)"
-[[ "$(jq length <<<"$v")" == 1 ]] || fail "not one miss: $OUT"
-[[ "$(jq -r '.[0].title' <<<"$v")" == "gate map miss: notes.md ran docs, full broke" ]] || fail "$(jq -r '.[0].title' <<<"$v")"
-has "$(jq -r '.[0].body' <<<"$v")" "test full ... FAILED"
-has "$(cat "$FIX"/project/looper-runs/*-scan/gatemiss.log)" "filed as #$(jq -r '.[0].number' <<<"$v")"
+g="$(cat "$FIX"/project/looper-runs/*-scan/gatemiss.log)"
+has "$g" "a possible miss: ${red:0:7} notes"
+has "$g" "red at ${red:0:7} since ${green:0:7} (1 merge(s)): nothing filed"
+[[ "$(jq -s '[.[] | select(.title | startswith("gate map miss"))] | length' "$FIX"/issues/alpha-*.json)" == 0 ]] || fail "a miss filed"
+lacks "$(cat "$FIX"/project/looper-runs/*-scan/prompt.md)" "gate map miss"
 pass
 scenario scan-unpinned-gates
 templates; : > "$FIX/scan.sh"
@@ -4543,14 +3481,14 @@ pass
 
 # The relock (looper#212): the nightly scan, before its model, moves each
 # Dockerfile FROM by digest behind its tag to its tag's digest now; files one
-# approved bug for them, and queues the relock on its branch, a commit and the
-# land's checkpoint, for the manager, which lands it. tacplus's own pins (a pin
+# approved bug for them, and opens the relock, a commit on main, as its merge
+# request (looper#273), which the merger merges. tacplus's own pins (a pin
 # file's tacplus and build image, a FROM of the tacplus build image by digest)
 # are never moved at a release line (looper#342: they follow tacplus main, its relock looper#344): no
-# release read, nothing filed for them. A relock already queued is left to it;
+# release read, nothing filed for them. A relock already open is left to it;
 # with none behind, nothing is filed.
 scenario scan-relock
-templates; : > "$FIX/scan.sh"
+: > "$FIX/scan.sh"
 dg() { printf "sha256:%s" "$(printf "$1%.0s" {1..64})"; }
 B=ghcr.io/tacplus-dev/tacplus/build
 printf '# Written by `tacplus pin`.\ntacplus: 2.6.1\nbuild_image: %s:2.6.1@%s\n' "$B" "$(dg a)" > "$FIX/seed/tacplus.lock"
@@ -4568,34 +3506,36 @@ d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 [[ "$(cat "$d/relock.txt")" == "Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → ghcr.io/tacplus-dev/base:nonroot@$(dg d) (its tag's digest now)" ]] ||
   fail "relock.txt: $(cat "$d/relock.txt" 2>&1)"
 ! grep -q tacplus "$d/relock-unread.txt" || fail "unread: $(cat "$d/relock-unread.txt")"
-[[ "$(labels alpha 5)" == "approved,bug,looper:landing" ]] || fail "#5 labels $(labels alpha 5)"
+[[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
 has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- Dockerfile: ghcr.io/tacplus-dev/base:nonroot@$(dg b) → "
 has "$(body alpha 5)" "tacplus's own pins"
 [[ "$(jq -r .title "$FIX/issues/alpha-5.json")" == "Base images behind their tags: relock (Dockerfile: ghcr.io/tacplus-dev/base:nonroot → ghcr.io/tacplus-dev/base:nonroot)" ]] ||
   fail "title: $(jq -r .title "$FIX/issues/alpha-5.json")"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
-origin show looper/alpha-5:.looper/land | grep -qx state=queued || fail "no land queued: $(origin show looper/alpha-5:.looper/land 2>&1)"
-[[ "$(origin rev-parse looper/alpha-5~2)" == "$main0" ]] || fail "the branch: $(origin log --oneline looper/alpha-5)"
-[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "Dockerfile" ]] || fail "the relock: $(origin diff --stat main looper/alpha-5^)"
-f="$(origin show looper/alpha-5^:Dockerfile)"
+! origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "a land queued: $(origin log --oneline looper/alpha-5)"
+sha="$(origin rev-parse looper/mr-alpha-5)"
+[[ "$(origin rev-parse "$sha^")" == "$main0" ]] || fail "the branch: $(origin log --oneline looper/mr-alpha-5)"
+[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == "Dockerfile" ]] || fail "the relock: $(origin diff --stat main "$sha")"
+f="$(origin show "$sha:Dockerfile")"
 has "$f" "FROM $B:2.6.1@$(dg a) AS build"; has "$f" "FROM --platform=\$BUILDPLATFORM ghcr.io/tacplus-dev/base:nonroot@$(dg d)"
 has "$f" "FROM ghcr.io/tacplus-dev/other:1@$(dg e)"; has "$f" 'FROM ${BASE}'
-has "$(origin log -1 --format=%B looper/alpha-5^)" "Relock: the pinned base images to their tags' digests (#5)"
+has "$(origin log -1 --format=%B "$sha")" "Relock: the pinned base images to their tags' digests (#5)"
+has "$(jq -r .body "$FIX/pulls/alpha-101.json")" "<!-- looper-mr issue=5 -->"
 pp="$(cat "$d/prompt.md")"
 has "$pp" "4. Pins: a base image behind its tag."; has "$pp" "file nothing for those."; has "$pp" "file no floor move and no relock for them."
 lacks "$pp" "a tacplus floor or base image that is not the latest released"
-has "$pp" "Behind ($d/relock.txt): the looper queues them after you, with your fixes of item 5, as one land (a new \`bug\`)."
+has "$pp" "Behind ($d/relock.txt): the looper opens them after you, with your fixes of item 5, as one merge request (a new \`bug\`)."
 ! grep -q 'repos/tacplus-dev/tacplus/releases' "$FIX/gitlab" || fail "tacplus's releases read: $(grep releases "$FIX/gitlab")"
-# Queued already: left to it, nothing filed or pushed again.
-tip="$(origin rev-parse looper/alpha-5)"; rm -rf "$d"
+# Open already: left to it, nothing filed or pushed again.
+rm -rf "$d"
 OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ ! -e "$FIX/issues/alpha-6.json" ]] || fail "filed again: $(jq -r .title "$FIX/issues/alpha-6.json")"
-[[ "$(origin rev-parse looper/alpha-5)" == "$tip" ]] || fail "the queued relock was pushed again"
-has "$(cat "$(ls -d "$FIX"/project/looper-runs/*-scan)/prompt.md")" "the maintenance land is #5, already at work."
-# The manager lands it.
-manage
+[[ "$(origin rev-parse looper/mr-alpha-5)" == "$sha" && ! -e "$FIX/pulls/alpha-102.json" ]] || fail "the open relock was pushed again"
+has "$OUT" "maintenance: #5's merge request is open: left to it (looper#273)"
+has "$(cat "$(ls -d "$FIX"/project/looper-runs/*-scan)/prompt.md")" "the maintenance merge request is #5's, already at work."
+# The merger merges it.
+origin update-ref refs/heads/main "$sha"
 has "$(landed Dockerfile)" "ghcr.io/tacplus-dev/base:nonroot@$(dg d)"
-lacks "$(origin show main --stat)" ".looper/"
 # Nothing behind but tacplus's own pins: nothing filed.
 rm -rf "$FIX"/project/looper-runs/*-scan
 jq '.state = "CLOSED"' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
@@ -4612,11 +3552,11 @@ pass
 # relock looper#344's), nor any file naming it; a dated one's line is read
 # only to tell it from main's. The scan's model fixes the CI tools' advisories of the security report (a bump of
 # the tool's pin, else a 14-day exception for that binary), and the looper
-# lands both as one land, the maintenance issue naming the advisories (so
-# no other issue is filed for them); the model's changes anywhere else are
-# not taken. A land at work already: the model is told, and nothing is queued.
+# opens both as one merge request (looper#273), the maintenance issue naming
+# the advisories (so no other issue is filed for them); the model's changes
+# anywhere else are not taken. One open already: the model is told, and
+# nothing is pushed.
 scenario scan-maintenance
-templates
 dg() { printf "sha256:%s" "$(printf "$1%.0s" {1..64})"; }
 B=ghcr.io/tacplus-dev/tacplus/build
 mkdir -p "$FIX/seed/ci"
@@ -4652,25 +3592,27 @@ d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 pp="$(cat "$d/prompt.md")"
 has "$pp" "5. The CI tools' advisories (tacplus-dev/looper#226"
 has "$pp" "expires: $(date -u -d '+14 days' +%F)"
-has "$pp" "The looper queues them after you, with item 4's moves, as one land on the maintenance issue"
-[[ "$(labels alpha 5)" == "approved,bug,looper:landing" ]] || fail "#5 labels $(labels alpha 5)"
+has "$pp" "The looper opens them after you, with item 4's moves, as one merge request of the maintenance issue"
+[[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
 has "$(body alpha 5)" "<!-- looper-relock -->"; has "$(body alpha 5)" "- No pin is behind."
 has "$(jq -r .title "$FIX/issues/alpha-5.json")" "CI tools' advisories: the nightly maintenance (GO-2026-6278)"
 has "$(body alpha 5)" "- GO-2026-6278 in bin/lego: lego v5.6.0 → v5.7.0"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
-[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "ci/tools.sh security-exceptions.yaml" ]] ||
-  fail "the land: $(origin diff --stat main looper/alpha-5^)"
-has "$(origin log -1 --format=%B looper/alpha-5^)" "GO-2026-6974 in bin/osv-scanner"
-origin show looper/alpha-5:.looper/land | grep -qx state=queued || fail "no land queued: $(origin show looper/alpha-5:.looper/land 2>&1)"
+sha="$(origin rev-parse looper/mr-alpha-5)"
+[[ "$(origin diff --name-only main "$sha" | paste -sd' ')" == "ci/tools.sh security-exceptions.yaml" ]] ||
+  fail "the merge request: $(origin diff --stat main "$sha")"
+has "$(origin log -1 --format=%B "$sha")" "GO-2026-6974 in bin/osv-scanner"
+has "$(jq -r .body "$FIX/pulls/alpha-101.json")" "- GO-2026-6278 in bin/lego: lego v5.6.0 → v5.7.0"
 # The advisories are the maintenance issue's: none filed again.
 [[ ! -e "$FIX/issues/alpha-6.json" ]] || fail "filed again: $(jq -r .title "$FIX/issues/alpha-6.json")"
-# At work already: the model is told; nothing pushed again.
-tip="$(origin rev-parse looper/alpha-5)"; rm -rf "$d"
+# Open already: the model is told; nothing pushed again.
+rm -rf "$d"
 OUT="$(looper GITLAB_TOKEN=glpat-t -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
-has "$(cat "$d/prompt.md")" "the maintenance land is #5, already at work: change no file for them"
-[[ "$(origin rev-parse looper/alpha-5)" == "$tip" ]] || fail "the queued land was pushed again"
-manage
+has "$(cat "$d/prompt.md")" "the maintenance merge request is #5's, already at work: change no file for them"
+[[ "$(origin rev-parse looper/mr-alpha-5)" == "$sha" ]] || fail "the open merge request was pushed again"
+# The merger merges it.
+origin update-ref refs/heads/main "$sha"
 has "$(landed pin.yaml)" "job: $B:2.6@$(dg a)"; has "$(landed build.lock)" "build_image: $B:2.6@$(dg a)"
 has "$(landed ci/tools.sh)" "v5.7.0"; lacks "$(landed main.go)" sneaked
 # Nothing behind, no advisory fixed: nothing filed.
@@ -4693,12 +3635,12 @@ pass
 # A release Dockerfile's FROM at a floating tag (looper#234), a builder
 # stage's and a global ARG's default too, is pinned at its tag's digest by the
 # nightly maintenance (latest for a FROM with no tag), on the line it is
-# written on, and lands with the CI re-pin as one land; a CI image's
+# written on, in its merge request with the CI re-pin (looper#273); a CI image's
 # Dockerfile (ci/) and a test's are not a release's; a ref built of ARGs, or
 # of an ARG with no default, is unread. The next night, a pinned ARG's
 # default moves to its tag's digest then, as a FROM by digest does.
 scenario scan-pin-from
-templates; : > "$FIX/scan.sh"
+: > "$FIX/scan.sh"
 dg() { printf "sha256:%s" "$(printf "$1%.0s" {1..64})"; }
 mkdir -p "$FIX/seed/ci" "$FIX/seed/tests/fixture"
 cat > "$FIX/seed/Dockerfile" <<'DF'
@@ -4731,11 +3673,11 @@ Dockerfile: busybox → busybox:latest@$(dg c) (a floating FROM, pinned at its t
   fail "relock.txt: $(cat "$d/relock.txt" 2>&1)"
 has "$(cat "$d/relock-unread.txt")" 'Dockerfile:5: ghcr.io/tacplus-dev/other:${LINE} (ghcr.io/tacplus-dev/other:2.6): a ref built of ARGs: not pinned'
 has "$(cat "$d/relock-unread.txt")" 'Dockerfile:6: FROM $NODEF: an ARG with no default names it: not pinned'
-[[ "$(labels alpha 5)" == "approved,bug,looper:landing" ]] || fail "#5 labels $(labels alpha 5)"
+[[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
 has "$(body alpha 5)" "- Dockerfile: busybox → busybox:latest@$(dg c)"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
-[[ "$(origin diff --name-only main looper/alpha-5^ | paste -sd' ')" == "Dockerfile" ]] || fail "the land: $(origin diff --stat main looper/alpha-5^)"
-[[ "$(origin show looper/alpha-5^:Dockerfile)" == "ARG BASE_IMAGE=\"debian:trixie-slim@$(dg b)\"
+[[ "$(origin diff --name-only main looper/mr-alpha-5 | paste -sd' ')" == "Dockerfile" ]] || fail "the merge request: $(origin diff --stat main looper/mr-alpha-5)"
+[[ "$(origin show looper/mr-alpha-5:Dockerfile)" == "ARG BASE_IMAGE=\"debian:trixie-slim@$(dg b)\"
 ARG LINE=2.6
 FROM golang:1.25@$(dg a) AS build
 FROM ghcr.io/tacplus-dev/base:nonroot@$(dg d) AS rootfs
@@ -4744,8 +3686,9 @@ FROM \$NODEF AS nodef
 FROM \${BASE_IMAGE}
 COPY --from=build /out /
 FROM busybox:latest@$(dg c)
-FROM build" ]] || fail "Dockerfile: $(origin show looper/alpha-5^:Dockerfile)"
-manage
+FROM build" ]] || fail "Dockerfile: $(origin show looper/mr-alpha-5:Dockerfile)"
+# The merger merges it.
+origin update-ref refs/heads/main "$(origin rev-parse looper/mr-alpha-5)"
 has "$(landed Dockerfile)" "FROM golang:1.25@$(dg a) AS build"
 # The next night: the ARG's default by digest moves to its tag's digest now.
 rm -rf "$FIX"/project/looper-runs/*-scan; dg f > "$r/debian/trixie-slim"
@@ -4754,14 +3697,12 @@ OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited 
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 [[ "$(cat "$d/relock.txt")" == "Dockerfile: debian:trixie-slim@$(dg b) → debian:trixie-slim@$(dg f) (its tag's digest now)" ]] ||
   fail "relock.txt: $(cat "$d/relock.txt" 2>&1)"
-has "$(origin show looper/alpha-6^:Dockerfile)" "ARG BASE_IMAGE=\"debian:trixie-slim@$(dg f)\""
+has "$(origin show looper/mr-alpha-6:Dockerfile)" "ARG BASE_IMAGE=\"debian:trixie-slim@$(dg f)\""
 pass
 
 # A build is keyed by (repo, commit, gate set, base) (looper#134). Two requests
 # for the same key while it is queued or running start one pipeline, and both
-# see its verdict; a third, once it is green, reuses it too. A land whose
-# rebase rewrote the commits (a merge commit, linearized) into the same tree, on
-# the same base, merges on the report's green build: it builds nothing again.
+# see its verdict; a third, once it is green, reuses it too.
 scenario build-job-once
 pin_seed; echo 12 > "$FIX/build-slow"   # pending long enough for both requests, on a loaded machine too
 cat >> "$FIX/claude.sh" <<'EOS'
@@ -4769,7 +3710,6 @@ git checkout -q -b side && echo "the docs" > notes.md && git add -A && git commi
 git rev-parse HEAD > "$FIX/head"
 for i in 1 2; do "$ROOT/repo-looper" --repo alpha --issue 4 --build > "$FIX/build-$i" 2>&1 & done; wait
 "$ROOT/repo-looper" --repo alpha --issue 4 --build > "$FIX/build-3" 2>&1; echo "rc $?" >> "$FIX/build-3"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
 EOS
 main0="$(origin rev-parse main)"
 run "${BUILDS[@]}"
@@ -4780,117 +3720,18 @@ for i in 1 2 3; do
 done
 has "$(cat "$FIX/build-1" "$FIX/build-2")" "reused: queued or running"
 has "$(cat "$FIX/build-3")" "reused: green"; has "$(cat "$FIX/build-3")" "rc 0"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-[[ "$(origin rev-parse main)" != "$(cat "$FIX/head")" && "$(origin rev-parse main^{tree})" == "$(git -C "$FIX/origin.git" rev-parse "$(cat "$FIX/head")^{tree}")" ]] ||
-  fail "not a rewritten commit of the same tree: $(origin log --oneline main)"
-has "$(cat "$FIX/land-4")" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/901), reused: the green build of $(cut -c1-7 "$FIX/head"), the same tree on the same base: green"
-[[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
 pass
 
-# A red build: --build says why and exits 1, and the manager merges nothing.
-# A success that another creator set on the commit, linking the pipeline, is
-# no verdict: only the build's reader app gives one.
+# A red build: --build says why and exits 1. A success that another creator
+# set on the commit, linking the pipeline, is no verdict: only the build's
+# reader app gives one.
 scenario build-job-red
 pin_seed; build_model red.md red; touch "$FIX/forge-status"
 run "${BUILDS[@]}"
 b="$(cat "$FIX/build-4")"
 has "$b" "verdict: failure: the gates docs (gates.yaml) exited 1"; has "$b" "rc 1"
-has "$(cat "$FIX/land-4")" "The manager did not merge"; has "$(cat "$FIX/land-4")" "rc 4"
-has "$(cat "$FIX/land-4")" "verdict: failure: the gates docs"
-# The manager's line says which failed, from the build's verdict (looper#148).
-has "$(cat "$FIX/land-4")" "nothing landed: its build job failed: the gates docs (gates.yaml) exited 1 (gates.log), on your commits"
 [[ -z "$(landed red.md)" ]] || fail "red merged"
-[[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
 lacks "$(cat "$FIX/gates-ran")" "here"
-pass
-
-# A build red only in its infrastructure, its gates green, is no red land
-# (looper#173): tacplus#340's land lost a green 3.5h build when its security
-# jobs could not pull their image. The manager builds it again, once: here the
-# security-failed job's verdict, which it sets on green gates alone, the second
-# build's failing too, so the land is not merged after its third.
-scenario build-job-infra-once
-pin_seed; build_model notes.md "the docs"
-nosec="no security verdict: the security job's runner was lost (runner_system_failure, after GitLab's retries) or it timed out"
-printf '%s\n' "$nosec" "$nosec" "$nosec" > "$FIX/build-infra"
-run "${BUILDS[@]}"
-has "$(cat "$FIX/build-4")" "verdict: failure: $nosec"; has "$(cat "$FIX/build-4")" "rc 1"
-l="$(cat "$FIX/land-4")"
-has "$l" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 failed, its gates green: $nosec; it is built again, once (looper#173)"
-has "$l" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/903 of alpha"
-has "$l" "The manager did not merge"; has "$l" "rc 4"
-[[ "$(wc -l < "$FIX/builds")" == 3 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ -z "$(landed notes.md)" ]] || fail "merged on a red build"
-pass
-
-# report-fail's "the build failed", no job's reason: the manager reads the
-# pipeline's jobs, its child pipeline's too, with GITLAB_TOKEN (read_api). Its
-# gates passed and its security jobs could not pull their image
-# (runner_external_dependency_failure): built again, green, merged.
-scenario build-job-infra-pull
-pin_seed; build_model notes.md "the docs"
-printf '%s\n' "the build failed" "the build failed" > "$FIX/build-infra"
-mkdir -p "$FIX/pipeline-jobs" "$FIX/pipeline-bridges"
-echo '[{"name": "plan", "status": "success"}, {"name": "pending", "status": "success"}, {"name": "report-fail", "status": "success"}]' > "$FIX/pipeline-jobs/902.json"
-echo '[{"name": "gates", "status": "failed", "downstream_pipeline": {"id": 9902}}]' > "$FIX/pipeline-bridges/902.json"
-echo '[{"name": "gates", "status": "success"}, {"name": "security-report", "status": "failed", "failure_reason": "script_failure", "allow_failure": true},
-       {"name": "security-alpha", "status": "failed", "failure_reason": "runner_external_dependency_failure"},
-       {"name": "security-failed", "status": "failed", "failure_reason": "runner_external_dependency_failure"}]' > "$FIX/pipeline-jobs/9902.json"
-run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-l="$(cat "$FIX/land-4")"
-has "$l" "The manager merged"; has "$l" "rc 0"
-has "$l" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/903), built again after https://gitlab.com/tacplus-dev/build/-/pipelines/902 failed in its infrastructure alone, its gates green: green"
-has "$(cat "$FIX/manager.log")" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 of alpha"
-has "$(cat "$FIX/manager.log")" "failed in its infrastructure alone, its gates green: it is built again, once (looper#173)"
-# The land's record, gates.log, says why.
-has "$(find "$FIX" -name gates.log -exec cat {} +)" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 failed, its gates green: its gates job passed, and security-alpha, security-failed failed in their infrastructure (runner_external_dependency_failure); it is built again, once (looper#173)"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-[[ "$(wc -l < "$FIX/builds")" == 3 ]] || fail "builds: $(cat "$FIX/builds")"
-grep -qxF "PRIVATE-TOKEN https://gitlab.com/api/v4/projects/tacplus-dev%2Fbuild/pipelines/9902/jobs?per_page=100" "$FIX/gitlab" ||
-  fail "the child pipeline's jobs not read with GITLAB_TOKEN: $(grep pipelines "$FIX/gitlab")"
-pass
-# The build file of looper#237 has no security-failed nor report-fail: a
-# security job lost on every try leaves no verdict, its pipeline failed. Its
-# gates passed: built again, green, merged.
-scenario build-job-infra-no-verdict
-pin_seed; build_model notes.md "the docs"
-mkdir -p "$FIX/pipeline-jobs" "$FIX/pipeline-bridges" "$FIX/pipeline-status"
-for id in 901 902; do   # the report's --build and the land's
-  echo failed > "$FIX/pipeline-status/$id"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-$id"
-  echo '[{"name": "plan", "status": "success"}]' > "$FIX/pipeline-jobs/$id.json"
-  echo "[{\"name\": \"gates\", \"status\": \"failed\", \"downstream_pipeline\": {\"id\": 9$id}}]" > "$FIX/pipeline-bridges/$id.json"
-  echo '[{"name": "gates", "status": "success"}, {"name": "security-alpha", "status": "failed", "failure_reason": "runner_system_failure"}]' > "$FIX/pipeline-jobs/9$id.json"
-done
-run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-l="$(cat "$FIX/land-4")"
-has "$l" "The manager merged"; has "$l" "rc 0"
-has "$(find "$FIX" -name gates.log -exec cat {} +)" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 failed, its gates green: its gates job passed, and security-alpha failed in their infrastructure (runner_system_failure); it is built again, once (looper#173)"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-pass
-
-# A job that failed in its script is a red build: a security check's findings,
-# its gates green, are no infrastructure failure, and nothing is built again.
-# Nor without GITLAB_TOKEN, when "the build failed" cannot be told apart.
-scenario build-job-infra-red
-pin_seed; build_model notes.md "the docs"
-printf '%s\n' "the build failed" "the build failed" "the build failed" > "$FIX/build-infra"
-mkdir -p "$FIX/pipeline-jobs" "$FIX/pipeline-bridges"
-echo '[{"name": "gates", "status": "failed", "downstream_pipeline": {"id": 9902}}]' > "$FIX/pipeline-bridges/902.json"
-echo '[{"name": "plan", "status": "success"}]' > "$FIX/pipeline-jobs/902.json"
-echo '[{"name": "gates", "status": "success"}, {"name": "security-alpha", "status": "failed", "failure_reason": "script_failure"},
-       {"name": "security-failed", "status": "failed", "failure_reason": "runner_external_dependency_failure"}]' > "$FIX/pipeline-jobs/9902.json"
-run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-l="$(cat "$FIX/land-4")"
-has "$l" "The manager did not merge"; has "$l" "rc 4"; lacks "$l" "built again"
-[[ "$(wc -l < "$FIX/builds")" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-pass
-scenario build-job-infra-no-token
-pin_seed; build_model notes.md "the docs"
-printf '%s\n' "the build failed" "the build failed" "the build failed" > "$FIX/build-infra"
-run "${BUILDS[@]}"
-l="$(cat "$FIX/land-4")"
-has "$l" "The manager did not merge"; has "$l" "rc 4"; lacks "$l" "built again"
-[[ "$(wc -l < "$FIX/builds")" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
 pass
 
 # A diff mapping to two sets asks for both, joined by +: the trigger's form
@@ -4903,14 +3744,12 @@ echo 'echo pixels > a.img' > "$FIX/claude.sh"; build_model notes.md "the docs"
 run "${BUILDS[@]}"
 has "$(cat "$FIX/build-4")" "the gates docs+images"; has "$(cat "$FIX/build-4")" "rc 0"
 [[ "$(cut -d' ' -f4 "$FIX/builds")" == 'docs+images' ]] || fail "the builds asked for: $(cat "$FIX/builds")"
-has "$(cat "$FIX/land-4")" "The manager merged"
 has "$(cat "$FIX/gates-ran")" "images build"
 pass
 
 # A pinned repository without a gate map (tacplus-dev/gateway): its builds run
 # its full gates, the set asked for by name (looper#127): GitLab refused the
-# empty gates input it was sent with a 422. One build: the land reuses the
-# report's green build of the same tree (looper#134).
+# empty gates input it was sent with a 422.
 scenario build-job-no-map
 pin_seed; git -C "$FIX/seed" rm -q gates.yaml && printf 'gates:\n\ttrue\n' > "$FIX/seed/justfile"
 git -C "$FIX/seed" add justfile && git -C "$FIX/seed" commit -qm "no map, a justfile" && git -C "$FIX/seed" push -q origin main
@@ -4918,37 +3757,26 @@ build_model notes.md "the docs"
 run "${BUILDS[@]}"
 has "$(cat "$FIX/build-4")" "the gates full (no gates.yaml)"; has "$(cat "$FIX/build-4")" "verdict: success: pass: gates full"; has "$(cat "$FIX/build-4")" "rc 0"
 [[ "$(cut -d' ' -f4 "$FIX/builds")" == full ]] || fail "the builds asked for: $(cat "$FIX/builds")"
-has "$(cat "$FIX/land-4")" "reused: the green build of"
-has "$(cat "$FIX/land-4")" "The manager merged"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
 pass
 
 # GitLab's refusal says why: the trigger's response body reaches the report's
-# --build and the land's issue, redacted (looper#127). Nothing built is no red
-# (looper#194): the land stays queued, its issue told why, and the manager stops.
+# --build, redacted (looper#127).
 scenario build-job-refused
 pin_seed
 cat >> "$FIX/claude.sh" <<'EOS'
 echo "the docs" > notes.md && git add -A && git commit -qm "change notes.md"
 "$ROOT/repo-looper" --repo alpha --issue 4 --build > "$FIX/build-4" 2>&1; echo "rc $?" >> "$FIX/build-4"
-timeout 20 "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
 EOS
 echo '{"message":{"base":["gates input: not declared"]},"token":"glptt-build"}' > "$FIX/trigger-refuses"
 run "${BUILDS[@]}"
 b="$(cat "$FIX/build-4")"
 has "$b" "the looper did not start the build: GitLab refused to start the build: "; has "$b" "gates input: not declared"; has "$b" "error: 422"
-lacks "$b" "glptt-build"
-c="$(grep '^alpha#4 Nothing could be built' "$FIX/comments")"
-has "$c" "nothing built: GitLab refused to start the build: "; has "$c" "gates input: not declared"; lacks "$c" "glptt-build"; has "$c" "the land stays queued"
-l="$(cat "$FIX/land-4")"; has "$l" "the manager could build nothing of looper/alpha-4's batch yet: nothing built: GitLab refused"; lacks "$l" "glptt-build"
-has "$(cat "$FIX/manager.log")" "the manager stops: nothing could be built"; lacks "$(cat "$FIX/manager.log")" "not merged"
-[[ -z "$(landed notes.md)" ]] || fail "merged unbuilt"
-grep -qx state=queued <<<"$(origin show looper/alpha-4:.looper/land)" || fail "the land is not queued"
+lacks "$b" "glptt-build"; lacks "$(cat "$FIX/comments")" "glptt-build"
 pass
 
 # Without the trigger a pinned repository's model has no container runtime
 # either (looper#73: no looper-docker): its docker says so, --build says there
-# are no build jobs, and the gates run in the manager's job, which says why.
+# are no build jobs, and its land, off a looper VM, runs no gates (looper#273).
 scenario build-job-no-trigger
 pin_seed; build_model notes.md "the docs"
 run PATH="$FIX/dk:$TMP/bin:$PATH" DOCKER_HOST="unix://$FIX/docker.sock"
@@ -4957,17 +3785,16 @@ has "$p" "no model has a container runtime (looper#73)"; has "$p" "docker rc 125
 lacks "$p" "looper-docker"; lacks "$p" "DOCKER_HOST="
 [[ ! -e "$FIX/real-docker" ]] || fail "the model reached docker: $(cat "$FIX/real-docker")"
 has "$(cat "$FIX/build-4")" "no build jobs in this run"; has "$(cat "$FIX/build-4")" "rc 2"
-has "$(cat "$FIX/land-4")" "rc 0"; [[ ! -e "$FIX/builds" ]] || fail "built: $(cat "$FIX/builds")"
-[[ "$(cat "$FIX/gates-ran")" == "docs here $(origin rev-parse main~1)" ]] || fail "the gates ran: $(cat "$FIX/gates-ran")"
-has "$OUT$(cat "$FIX/manager.log")" "this job holds no BUILD_TRIGGER_TOKEN"
+has "$(cat "$FIX/land-4")" "rc 1"; [[ ! -e "$FIX/builds" ]] || fail "built: $(cat "$FIX/builds")"
+[[ ! -e "$FIX/gates-ran" ]] || fail "the gates ran: $(cat "$FIX/gates-ran")"
+has "$OUT" "this job holds no BUILD_TRIGGER_TOKEN"
 p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
-has "$p" "Verify what needs no container"; has "$p" "\`tacplus\` runs in the land's gates only"; lacks "$p" "limited to"
+has "$p" "Verify what needs no container"; has "$p" "\`tacplus\` runs in no build of this run"; lacks "$p" "limited to"
 pass
 
-# An unpinned repository's report runs no model, and its land runs no gates
-# (looper#73: pin it first): no fallback to a docker of the model's own or to
-# gates in the manager's job. The report holds the issue looper:stuck and
-# says why; a land of a commit that pins nothing is sent back, red.
+# An unpinned repository's report runs no model (looper#73: pin it first): no
+# fallback to a docker of the model's own. The report holds the issue
+# looper:stuck and says why.
 scenario unpinned-pin-first
 git -C "$FIX/seed" rm -q build.lock && git -C "$FIX/seed" commit -qm unpin && git -C "$FIX/seed" push -q origin main
 echo 'touch "$FIX/model-ran"' > "$FIX/claude.sh"
@@ -4976,116 +3803,24 @@ run
 has "$OUT" "alpha pins no build image: pin it first (build.lock"
 has "$(cat "$FIX/comments")" "alpha#4 alpha pins no build image: pin it first (build.lock"
 labels alpha 4 | tr , "\n" | grep -qx looper:stuck || fail "#4 is not stuck: $(labels alpha 4)"
-issue alpha 4 OPEN approved,bug "Fix it."
-echo "$SEED_PIN" > "$FIX/seed/build.lock"; git -C "$FIX/seed" add build.lock && git -C "$FIX/seed" commit -qm pin && git -C "$FIX/seed" push -q origin main
-cat > "$FIX/claude.sh" <<'EOS'
-git rm -q build.lock && git commit -qm "unpin" && echo f > f.txt && git add f.txt && git commit -qm fix
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates 'touch "$FIX/ran-gates"' > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-run
-[[ ! -e "$FIX/ran-gates" ]] || fail "the gates ran for a commit that pins nothing"
-[[ -z "$(landed f.txt)" ]] || fail "landed unpinned: $(origin log --oneline main)"
-has "$(cat "$FIX/land-4")$(cat "$FIX/manager.log")" "pins no build image: pin it first"
-pass
-
-# A manager whose token request GitHub refuses with 422 (its app does not hold
-# workflows: write, looper#112) still gets its token, from the real
-# looper-token against GitHub's and GCP's stubs, at its start and at each
-# refresh, and merges. Six managers once held their jobs for hours after
-# `merging #N`, in silence, waiting on build pipelines no runner took
-# (looper#113) while every 45 minutes looper-token logged the 422 and its
-# fallback. Now a land's log lines reach the job's log as they come, the
-# manager says what it waits for every LOOPER_BUILD_SAY, each gh call has an
-# end (LOOPER_NET_TIMEOUT: here GitHub does not answer the statuses' read at
-# all), and a build no runner takes is told within LOOPER_BUILD_START: the land
-# stays queued for the next manager, whose token is minted the same way.
-scenario manager-token-422
-pin_seed; app_stub "$FIX/app"
-printf '#!/usr/bin/env bash\nPATH=%q:%q:"$PATH" exec %q "$@"\n' "$FIX/app/bin" "$(dirname "$(command -v openssl)")" "$ROOT/looper-token" > "$FIX/looper-token-app"
-chmod +x "$FIX/looper-token-app"
-A422=(LOOPER_TOKEN="$FIX/looper-token-app" APP_STUB="$FIX/app" STUB_RING="$RING" STUB_UNGRANTED=tacplus-manager:workflows LOOPER_MANAGER_WORKFLOWS=write
-      GCP_ID_TOKEN="$(id_token looper-manager)" GCP_WIF_PROVIDER="$PROVIDER" LOOPER_KMS_KEYRING="$RING" CI_PROJECT_PATH=tacplus-dev/looper
-      LOOPER_REPORT_APP_ID=301 LOOPER_REPORT_INSTALLATION_ID=31 LOOPER_MANAGER_APP_ID=401 LOOPER_MANAGER_INSTALLATION_ID=41 GH_TOKEN= GITHUB_TOKEN=
-      "${BUILDS[@]}" LOOPER_BUILD_START=8 LOOPER_BUILD_SAY=1 LOOPER_NET_TIMEOUT=2)
-queue 4 2026-11-03T10:00:00Z notes.md "the docs"
-echo queued > "$FIX/build-hold"; touch "$FIX/gh-hang"
-SECONDS=0; manage "${A422[@]}"
-(( SECONDS < 90 )) || fail "the manager took ${SECONDS}s"
-has "$OUT" "tacplus-manager: GitHub refused a token with workflows: write; minted one without it"
-grep -q '^ungranted tacplus-manager workflows$' "$FIX/app/api.log" && grep -q '^token tacplus-manager ' "$FIX/app/api.log" &&
-  ! grep -q '^token tacplus-manager .*"workflows"' "$FIX/app/api.log" || fail "$(cat "$FIX/app/api.log")"
-has "$OUT" "merging #4"
-# The land's log lines, in the job's log while it lands; the wait said, with the build's state.
-s="$(cut -d' ' -f3 "$FIX/builds")"
-has "$OUT" " of 1 land: a build job of the gates docs"
-has "$OUT" "waiting for the verdict of the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 on ${s:0:7}: queued for "; has "$OUT" ", not started"
-has "$OUT" "#4: left queued: no runner took its build job; no runner: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 has not started within"
-has "$OUT" "the manager stops: no runner takes build jobs"
-main_unchanged; branch || fail "the land's branch is gone"
-grep -qx state=queued <<<"$(origin show looper/alpha-4:.looper/land)" || fail "the land is not queued: $(origin show looper/alpha-4:.looper/land)"
-has "$(cat "$FIX/comments")" "No runner has taken the build job of"; has "$(labels alpha 4)" "looper:landing"
-# A runner took it since; the next manager, its token refused and minted the same way, merges on its verdict.
-rm "$FIX/build-hold" "$FIX/gh-hang"
-jq -n --arg t0 "$(date -u -d '1 minute ago' +%FT%TZ)" --arg t1 "$(date -u +%FT%TZ)" --arg u https://gitlab.com/tacplus-dev/build/-/pipelines/901 \
-  '[{state: "success", context: "tacplus-dev/build", description: "pass: gates full", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t1},
-    {state: "pending", context: "tacplus-dev/build", description: "building", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t0}]' > "$FIX/statuses/$s.json"
-manage "${A422[@]}"
-(( $(grep -c '^ungranted tacplus-manager workflows$' "$FIX/app/api.log") >= 2 )) || fail "$(cat "$FIX/app/api.log")"
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "built again: $(cat "$FIX/builds")"
-[[ "$(landed notes.md)" == "the docs" && "$(origin rev-parse main)" == "$s" ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/comments")" "The manager merged"; has "$(cat "$FIX/comments")" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/901): green"
 pass
 
 # A build no runner takes (looper#113) sets no commit status, not even its
 # pending: within LOOPER_BUILD_START of its trigger it is "no runner", not red,
 # and no wait without a bound. --build says so and exits 4, and the run is
-# watched for idleness again (the build no longer pending for it); the manager
-# merges nothing, gives no verdict and stops, the land still queued for the
-# next manager with the build recorded on its branch, and says so on the issue
-# once, which the report's --land, still waiting, prints. The manager's build is
-# the report's, reused by its key (looper#134): one pipeline. The next manager
-# takes that pipeline up, says nothing new, and stops again while no runner has
-# it; once it has run, the one after merges on its verdict.
+# watched for idleness again (the build no longer pending for it).
 scenario build-job-no-runner
 pin_seed; echo queued > "$FIX/build-hold"
 cat >> "$FIX/claude.sh" <<'EOS'
 echo "the docs" > notes.md && git add -A && git commit -qm "change notes.md"
 "$ROOT/repo-looper" --repo alpha --issue 4 --build > "$FIX/build-4" 2>&1; echo "rc $?" >> "$FIX/build-4"
-timeout 20 "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
 EOS
 run "${BUILDS[@]}" LOOPER_BUILD_START=2
 b="$(cat "$FIX/build-4")"
 has "$b" "no runner: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 has not started within 1m (no tacplus-dev/build status on"; has "$b" "rc 4"
 lacks "$b" "verdict:"
-m="$(cat "$FIX/manager.log")"
-has "$m" "#4: left queued: no runner took its build job; no runner: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 has not started within 1m"
-has "$m" "the manager stops: no runner takes build jobs"; has "$m" "#4: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901: queued "; has "$m" " s, not started"
-lacks "$m" "not merged"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-grep -qx state=queued <<<"$(origin show looper/alpha-4:.looper/land)" || fail "the land is not queued: $(origin show looper/alpha-4:.looper/land)"
-c="$(cat "$FIX/comments")"
-has "$c" "No runner has taken the build job of"; has "$c" "the land stays queued; the next manager takes the build's verdict up"; lacks "$c" "looper-land id="
-has "$(cat "$FIX/land-4")" "no runner has taken the manager's build job"
-has "$OUT" "#4: land-pending"; has "$(labels alpha 4)" "looper:landing"
 [[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-s="$(cut -d' ' -f3 "$FIX/builds")"
-has "$(origin log -1 --format=%B looper/build-alpha-train)" "pipeline=901"; [[ "$(origin rev-parse looper/build-alpha-train^)" == "$s" ]] || fail "the build's branch: $(origin log --oneline -2 looper/build-alpha-train)"
-# The next manager takes the same pipeline up, still not started: nothing new.
-manage "${BUILDS[@]}" LOOPER_BUILD_START=2
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "built again: $(cat "$FIX/builds")"
-has "$OUT" "#4: left queued: no runner took its build job"; has "$OUT" "the manager stops: no runner takes build jobs"
-[[ "$(grep -c 'No runner has taken' "$FIX/comments")" == 1 ]] || fail "said more than once: $(cat "$FIX/comments")"
-grep -qx state=queued <<<"$(origin show looper/alpha-4:.looper/land)" || fail "the land is not queued"
-# A runner took it since; the manager after merges on its verdict.
-rm "$FIX/build-hold"
-jq -n --arg t0 "$(date -u -d '1 minute ago' +%FT%TZ)" --arg t1 "$(date -u +%FT%TZ)" --arg u https://gitlab.com/tacplus-dev/build/-/pipelines/901 \
-  '[{state: "success", context: "tacplus-dev/build", description: "pass: gates docs", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t1},
-    {state: "pending", context: "tacplus-dev/build", description: "building", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t0}]' > "$FIX/statuses/$s.json"
-manage "${BUILDS[@]}" LOOPER_BUILD_START=2
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "built again: $(cat "$FIX/builds")"
-[[ "$(landed notes.md)" == "the docs" && "$(origin rev-parse main)" == "$s" ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/comments")" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/901): green"
-[[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
+main_unchanged
 pass
 
 # A build that started (its pending status) is never "no runner", however short
@@ -5102,12 +3837,11 @@ has "$b" "no verdict within 1m of its start"; has "$b" "rc 2"; lacks "$b" "no ru
 pass
 
 # A build pipeline cancelled, or failed, before its report jobs ran
-# (looper#198: tacplus's batch build hung, the hub cancelled it, and the
-# manager waited on, its report-pass and report-fail left created, the build's
+# (looper#198: tacplus's batch build hung, the hub cancelled it, and its
+# waiter waited on, its report-pass and report-fail left created, the build's
 # status pending): with GITLAB_TOKEN the pipeline's own status is read, and it
-# is red, saying so, at once; a request after it reuses no such build, its
-# status pending still, but builds again. Without GITLAB_TOKEN it cannot be
-# told: the build is waited for, as before.
+# is red, saying so, at once. Without GITLAB_TOKEN it cannot be told: the
+# build is waited for, as before.
 scenario build-job-cancelled
 pin_seed; build_model notes.md "the docs"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold"
 mkdir -p "$FIX/pipeline-status"; echo canceled > "$FIX/pipeline-status/901"; echo failed > "$FIX/pipeline-status/902"
@@ -5117,11 +3851,7 @@ run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
 b="$(cat "$FIX/build-4")"
 has "$b" "verdict: failure: the build was cancelled before a verdict: its pipeline https://gitlab.com/tacplus-dev/build/-/pipelines/901 is canceled, and no report job set one"
 has "$b" "rc 1"
-l="$(cat "$FIX/land-4")"
-has "$l" "The manager did not merge"; has "$l" "rc 4"
-has "$l" "nothing landed: its build job failed: the build failed before a verdict: its pipeline https://gitlab.com/tacplus-dev/build/-/pipelines/902 is failed"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-[[ "$(wc -l < "$FIX/builds")" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
+[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
 grep -qxF "PRIVATE-TOKEN https://gitlab.com/api/v4/projects/tacplus-dev%2Fbuild/pipelines/901?per_page=100" "$FIX/gitlab" ||
   fail "the pipeline's status not read with GITLAB_TOKEN: $(grep pipelines "$FIX/gitlab")"
 pass
@@ -5137,145 +3867,18 @@ b="$(cat "$FIX/build-4")"
 has "$b" "no verdict within 1m of its start"; has "$b" "rc 2"; lacks "$b" "cancelled"
 pass
 
-# Builds run on spot, a few at a time (looper#128): a build still queued for a
-# runner is no red land, however long it waits. LOOPER_BUILD_WAIT counts from
-# the build's start (its first status), and a build with no verdict when the
-# manager's job nears its end leaves the land queued, untouched, its pipeline
-# recorded on the build's branch; the next manager takes that pipeline's
-# verdict up, triggering none.
-scenario build-queued
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"; echo queued > "$FIX/build-hold"
-manage "${BUILDS[@]}" LOOPER_BUILD_WAIT=1 LOOPER_LAND_MINUTES=0 LOOPER_LAND_MARGIN=15 CI_JOB_TIMEOUT=40 CI_JOB_STARTED_AT="$(date -u +%FT%TZ)"
-has "$OUT" "#4: left queued for the next manager: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901 has no verdict yet"
-has "$OUT" "batch: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901: queued "; has "$OUT" " s, not started"
-lacks "$(cat "$FIX/comments")" "alpha#4 "; has "$(labels alpha 4)" "looper:landing"
-branch || fail "the land's branch is gone"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-s="$(cut -d' ' -f3 "$FIX/builds")"
-rec="$(origin log -1 --format=%B looper/build-alpha-train)"   # the batch's build branch (looper#86)
-has "$rec" "pipeline=901"; [[ "$(origin rev-parse looper/build-alpha-train^)" == "$s" ]] || fail "the build's branch: $(origin log --oneline -2 looper/build-alpha-train)"
-# The build ran since; the next manager has its verdict.
-rm "$FIX/build-hold"
-jq -n --arg t0 "$(date -u -d '1 minute ago' +%FT%TZ)" --arg t1 "$(date -u +%FT%TZ)" --arg u https://gitlab.com/tacplus-dev/build/-/pipelines/901 \
-  '[{state: "success", context: "tacplus-dev/build", description: "pass: gates docs", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t1},
-    {state: "pending", context: "tacplus-dev/build", description: "building", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t0}]' > "$FIX/statuses/$s.json"
-manage "${BUILDS[@]}"
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "the next manager built again: $(cat "$FIX/builds")"
-[[ "$(landed notes.md)" == "the docs" && "$(origin rev-parse main)" == "$s" ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/comments")" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/901): green"
-has "$OUT" "batch: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901: queued "; has "$OUT" " s, ran 60 s"
-[[ -z "$(origin for-each-ref refs/heads/looper/build-alpha-train)" ]] || fail "the build's branch is left"
-pass
-
-# A batch's build no runner has started within LOOPER_BUILD_START while the
-# build project runs other builds (looper#209: tacplus's 24-land batch got no
-# pod for 15 min, report builds holding both build nodes, and its manager gave
-# up) is in a full pool, not one without runners: the manager says so and waits
-# on, and merges on its verdict once it has run. With no other build running,
-# read with GITLAB_TOKEN, it is no runner, as before.
-scenario build-queued-pool-full
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"; echo queued > "$FIX/build-hold"
-echo '[{"id": 901, "status": "running"}, {"id": 877, "status": "running"}, {"id": 878, "status": "running"}]' > "$FIX/pipelines-running"
-( for (( i = 0; i < 60; i++ )); do [[ -s "$FIX/builds" ]] && break; sleep 1; done; sleep 8; s="$(cut -d' ' -f3 "$FIX/builds")"
-  jq -n --arg t0 "$(date -u -d '1 minute ago' +%FT%TZ)" --arg t1 "$(date -u +%FT%TZ)" --arg u https://gitlab.com/tacplus-dev/build/-/pipelines/901 \
-    '[{state: "success", context: "tacplus-dev/build", description: "pass: gates docs", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t1},
-      {state: "pending", context: "tacplus-dev/build", description: "building", target_url: $u, creator: {login: "tacplus-reader[bot]"}, created_at: $t0}]' > "$FIX/statuses/$s.json.new" &&
-    mv "$FIX/statuses/$s.json.new" "$FIX/statuses/$s.json" ) > /dev/null 2>&1 &
-ran=$!
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_START=2 LOOPER_BUILD_SAY=1
-wait "$ran" || true
-has "$OUT" "has not started within 1m, and the build pool runs 2 other builds: it is full, not without runners; waiting on while it is (looper#209)"
-lacks "$OUT" "no runner:"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-[[ "$(wc -l < "$FIX/builds")" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-grep -qxF "PRIVATE-TOKEN https://gitlab.com/api/v4/projects/tacplus-dev%2Fbuild/pipelines?status=running&per_page=100" "$FIX/gitlab" ||
-  fail "the running pipelines not read with GITLAB_TOKEN: $(grep pipelines "$FIX/gitlab")"
-pass
-# No other build running, the build not started: no runner.
-scenario build-queued-pool-idle
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"; echo queued > "$FIX/build-hold"
-echo '[{"id": 901, "status": "running"}]' > "$FIX/pipelines-running"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_START=2
-has "$OUT" "#4: left queued: no runner took its build job; no runner: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 has not started within"
-lacks "$OUT" "it is full, not without runners"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-pass
-
-# A land's build cancelled before a verdict (looper#209: tacplus's batch build,
-# given no pod while the pool was full, was cancelled by the hub, and the next
-# manager judged the batch red on it and built each of its 17 lands on its
-# own) is no red: it is built again, once, and the land merged on that
-# build's verdict. Cancelled again, it is still no red: nothing built, the
-# land left queued, its issue told once, for the next manager.
-scenario build-cancelled-built-again
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"
-mkdir -p "$FIX/pipeline-status"; echo canceled > "$FIX/pipeline-status/901"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-901"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 of alpha"; has "$OUT" "was cancelled before a verdict: it is built again, once (looper#209)"
-lacks "$OUT" "is red"; lacks "$OUT" "judging each of its"
-[[ "$(wc -l < "$FIX/builds")" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
-has "$(cat "$FIX/comments")" "a build job's verdict (https://gitlab.com/tacplus-dev/build/-/pipelines/902): green"
-pass
-scenario build-cancelled-twice
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"
-mkdir -p "$FIX/pipeline-status"
-for id in 901 902; do echo canceled > "$FIX/pipeline-status/$id"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-$id"; done
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "#4: left queued: nothing built: its build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 was cancelled before a verdict, as the one before it: no red (looper#209)"
-has "$OUT" "the manager stops: nothing could be built"; lacks "$OUT" "is red"
-[[ "$(wc -l < "$FIX/builds")" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-grep -qx state=queued <<<"$(origin show looper/alpha-4:.looper/land)" || fail "the land is not queued"
-c="$(cat "$FIX/comments")"
-has "$c" "Nothing could be built of the batch holding"; lacks "$c" "The manager did not merge"
-pass
-
-# A build that has run past LOOPER_BUILD_WAIT since its start is red.
-scenario build-running-past-bound
-pin_seed; queue 4 2026-11-11T10:00:00Z notes.md "the docs"; echo "running $(date -u -d '2 hours ago' +%FT%TZ)" > "$FIX/build-hold"
-manage "${BUILDS[@]}" LOOPER_BUILD_WAIT=3600
-has "$(cat "$FIX/comments")" "alpha#4 The manager did not merge"; has "$(cat "$FIX/comments")" "no verdict within 1h of its start"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-has "$OUT" "#4: not merged (exit 4)"; has "$OUT" " s, running 720"
-pass
-
 # The wait for a build's verdict covers its gate set (looper#158): the sum of
 # its sets' minutes in the commit's gates.yaml and LOOPER_BUILD_MARGIN (30
 # minutes) for the security checks and the status job, never less than
 # LOOPER_BUILD_WAIT; the build is asked for with that wait. tacplus's full
 # gates, declared at 180 minutes, were red at a flat 3h while the pipeline went
-# on to its verdict: here a build of docs+images (60 and 90 minutes) running for
-# 2 hours, past LOOPER_BUILD_WAIT's hour, is still within its 3h, and the
-# manager's job ending first leaves the land queued, not red.
+# on to its verdict.
 minutes_seed() {
   pin_seed
   printf 'images:\n  run: echo "images ${BUILD_STUB:-here}" >> "$FIX/gates-ran"\n  paths: ["*.img"]\n  minutes: 90\n' >> "$FIX/seed/gates.yaml"
   sed -i '/^docs:/a\  minutes: 60' "$FIX/seed/gates.yaml"
   git -C "$FIX/seed" commit -qam minutes && git -C "$FIX/seed" push -q origin main
 }
-scenario build-wait-gate-set
-minutes_seed; echo "running $(date -u -d '2 hours ago' +%FT%TZ)" > "$FIX/build-hold"
-d="$FIX/q-4"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b looper/alpha-4
-echo pixels > "$d/a.img"; echo "the docs" > "$d/notes.md"; git -C "$d" add -A; git -C "$d" commit -qm "fix 4"
-mkdir -p "$d/.looper"; printf 'id=q4\ngates=true\nstate=queued\nqueued=2026-11-11T10:00:00Z\n' > "$d/.looper/land"
-git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #4 (land queued)"; git -C "$d" push -q origin looper/alpha-4
-jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
-# Its last land on the set was quick: the manager starts it (land_fits).
-mkdir -p "$FIX/work/alpha"; echo 0 > "$FIX/work/alpha/land-seconds.docs+images"
-manage "${BUILDS[@]}" LOOPER_BUILD_WAIT=3600 LOOPER_LAND_MARGIN=15 CI_JOB_TIMEOUT=40 CI_JOB_STARTED_AT="$(date -u +%FT%TZ)"
-[[ "$(cut -d' ' -f4,6- "$FIX/builds")" == "docs+images 10800" ]] || fail "the build asked for: $(cat "$FIX/builds")"   # a land's: no report (looper#195)
-has "$OUT" "#4: left queued for the next manager: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901 has no verdict yet"
-lacks "$(cat "$FIX/comments")" "alpha#4 "; has "$(labels alpha 4)" "looper:landing"
-[[ -z "$(landed notes.md)" ]] || fail "merged without a verdict"
-# Past its sets' wait, it is red, and says the wait it waited.
-s="$(cut -d' ' -f3 "$FIX/builds")"
-jq --arg t "$(date -u -d '4 hours ago' +%FT%TZ)" 'map(.created_at = $t)' "$FIX/statuses/$s.json" > "$FIX/x" && mv "$FIX/x" "$FIX/statuses/$s.json"
-manage "${BUILDS[@]}" LOOPER_BUILD_WAIT=3600
-has "$(cat "$FIX/comments")" "alpha#4 The manager did not merge"; has "$(cat "$FIX/comments")" "no verdict within 3h of its start"
-pass
-
 # A report's --build asks for its set's wait and waits it: the docs alone (60
 # minutes) wait 1h30m, more than LOOPER_BUILD_WAIT's hour; a set with no
 # minutes, and a repository without a gate map, LOOPER_BUILD_WAIT.
@@ -5290,10 +3893,9 @@ pass
 # A run waiting on its build, queued in the pool longer than the idle limit,
 # is not idle (looper#133): the watchdog leaves it alone until the verdict.
 scenario build-wait-not-idle
-pin_seed; build_model notes.md "the docs"; echo 8 > "$FIX/build-hold"
+pin_seed; build_model notes.md "the docs"; echo 8 > "$FIX/build-hold"; step "notes.md built; left: its land"
 run "${BUILDS[@]}" LOOPER_IDLE_MINUTES=0.05 LOOPER_WATCH_INTERVAL=1
 has "$(cat "$FIX/build-4")" "verdict: success: pass: gates docs"; has "$(cat "$FIX/build-4")" "rc 0"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
 lacks "$OUT" "idle (no output, no change)"
 lacks "$(labels alpha 4)" "looper:stuck"
 pass
@@ -5321,203 +3923,9 @@ c="$(cat "$FIX/comments")"
 has "$c" "had no verdict within"; has "$c" "stays approved"; lacks "$c" "Marked looper:stuck"
 pass
 
-# --- the merge train (looper#86) ------------------------------------------------------
-# The manager lands in batches (tacplus-dev/roadmap decisions/merge-train-2026-11-04.md):
-# every queued land at once, in queue order, onto a candidate from main; one
-# build of the candidate (the stub build, on a pinned seed: $FIX/builds counts
-# them); green, main fast-forwards to it; red, the batch is bisected on its
-# prefixes, the land that breaks it sent back, the green prefix landed and the
-# rest landed as a new batch; a conflict drops only that branch.
-train_seed() { # alpha's main: pinned, its full gates red on any *.txt holding "red"
-  printf 'build_image: ghcr.io/tacplus-dev/looper:main@sha256:%s\n' "$(printf 'a%.0s' {1..64})" > "$FIX/seed/build.lock"
-  cat > "$FIX/seed/gates.yaml" <<'EOF'
-full:
-  run: 'echo "full ${BUILD_STUB:-here} $(git rev-parse HEAD)" >> "$FIX/gates-ran" && ! grep -qs red -- *.txt'
-EOF
-  origin config core.logAllRefUpdates true   # main_green reads main's reflog
-  git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
-}
-train_issues() { local n; for n in "$@"; do issue alpha "$n" OPEN approved,bug "Fix $n."; done; }
-builds_of() { wc -l 2>/dev/null < "$FIX/builds" || echo 0; } # the builds the stub ran
-# Every commit main pointed at had a green build of exactly that commit (the
-# stub build's success status on it); origin's reflog of main, which train_seed
-# turns on, lists them. The manager's own HISTORY.md lines are docs, not built.
-main_green() {
-  local c
-  for c in $(origin log -g --format=%H main); do
-    origin merge-base --is-ancestor "$c" "$(git -C "$FIX/seed" rev-parse HEAD)" && continue   # the scenario's own pushes
-    [[ "$(origin log -1 --format=%s "$c")" == HISTORY.md:* ]] && continue
-    green_status "$c" && continue
-    # A green candidate rebased onto a main moved by planning files alone (looper#215): its tree but those.
-    for s in "$FIX"/statuses/*.json; do
-      s="$(basename "$s" .json)"
-      green_status "$s" && [[ -z "$(origin diff --name-only "$s" "$c" | grep -Ev '^(HISTORY|STATE|PROPOSALS|ROADMAP)\.md$')" ]] && continue 2
-    done
-    fail "main pointed at ${c:0:7} with no green build of it: $(origin log -g --oneline main)"
-  done
-}
-green_status() { jq -e 'map(select(.state == "success")) | length > 0' "$FIX/statuses/$1.json" >/dev/null 2>&1; } # sha
-
-# A batch of 5 green lands with 1 build: all five on main, in queue order, each
-# with its verdict naming the batch, the branches deleted, the issues free.
-scenario train-five-green
-train_seed; train_issues 5 6 7 8
-for n in 4 5 6 7 8; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(origin log --format=%s main | head -n 5 | tac | paste -sd'|')" == "fix 4|fix 5|fix 6|fix 7|fix 8" ]] || fail "main: $(origin log --oneline main)"
-for n in 4 5 6 7 8; do
-  [[ "$(landed "f$n.txt")" == "$n" ]] || fail "main lacks f$n.txt: $(origin log --oneline main)"
-  has "$(grep "^alpha#$n " "$FIX/comments")" "The manager merged [\`looper/alpha-$n\`]"
-  has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 5 lands, with one build of their candidate"
-  [[ "$(labels alpha "$n")" == approved,bug ]] || fail "#$n's labels: $(labels alpha "$n")"
-done
-[[ -z "$(origin for-each-ref refs/heads/looper/)" ]] || fail "branches left: $(origin for-each-ref refs/heads/looper/)"
-has "$OUT" "a batch of 5 lands (#4, #5, #6, #7, #8) on main"; has "$OUT" "main fast-forwarded: "
-has "$OUT" "a batch of 5 lands, one build"; has "$OUT" "batch: its build https://gitlab.com/tacplus-dev/build/-/pipelines/901: queued"
-# The one build was the candidate's: main's head, on the base the batch started from.
-[[ "$(cut -d' ' -f3,5 "$FIX/builds")" == "$(origin rev-parse main) $(git -C "$FIX/seed" rev-parse HEAD)" ]] || fail "the build: $(cat "$FIX/builds")"
-main_green
-pass
-
-# A red batch of 5 with one bad change (the third) is judged in one round
-# (looper#205): a build of each land, its commits alone rebased on main, all
-# 5 started before any verdict is read; the red one is sent back with its own
-# failure, and the 4 green ones land as one batch, in one build more: 7 builds,
-# none of them a bisection's. Main never points at a commit without a green
-# build of it.
-scenario train-red-round
-train_seed; train_issues 5 6 7 8
-for n in 4 5 6 7 8; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$( [[ "$n" == 6 ]] && echo red || echo "$n" )"; done
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 7 ]] || fail "builds: $(cat "$FIX/builds")"
-m="$(git -C "$FIX/seed" rev-parse HEAD)"
-# The round's 5: each land's own commits on the main the batch started from, one change each.
-[[ "$(sed -n 2,6p "$FIX/builds" | cut -d' ' -f4,5 | sort -u)" == "full $m" ]] || fail "the round's builds: $(cat "$FIX/builds")"
-# Each a report build, the batches' not (looper#209): the round's take the report slots, a batch's never.
-[[ "$(cut -d' ' -f7 "$FIX/builds" | paste -sd' ')" == " report=true report=true report=true report=true report=true " ]] || fail "the builds' report input: $(cat "$FIX/builds")"
-for i in 2 3 4 5 6; do
-  [[ "$(origin diff --name-only "$m" "$(sed -n "${i}p" "$FIX/builds" | cut -d' ' -f3)" | paste -sd' ')" == "f$(( i + 2 )).txt" ]] || fail "build $i is not #$(( i + 2 ))'s alone: $(cat "$FIX/builds")"
-done
-lacks "$OUT" "bisecting"
-[[ "$(origin log --format=%s main | grep -v '^HISTORY' | head -n 4 | tac | paste -sd'|')" == "fix 4|fix 5|fix 7|fix 8" ]] || fail "main: $(origin log --oneline main)"
-[[ -z "$(landed f6.txt)" ]] || fail "the red change landed"
-c="$(grep '^alpha#6 ' "$FIX/comments")"
-has "$c" "The manager did not merge [\`looper/alpha-6\`]"; has "$c" "sent back with the failure"; has "$c" "stays approved"
-c="$(cat "$FIX/comments")"
-has "$c" "the gates full (gates.yaml) exited 1"; has "$c" "red on its own: its commits alone rebased on main ${m:0:7}"
-origin rev-parse -q --verify refs/heads/looper/alpha-6 >/dev/null || fail "#6's branch is gone"
-[[ "$(labels alpha 6)" == approved,bug ]] || fail "#6's labels: $(labels alpha 6)"
-for n in 4 5 7 8; do
-  has "$(grep "^alpha#$n " "$FIX/comments")" "The manager merged [\`looper/alpha-$n\`]"
-  has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 4 lands"
-done
-has "$OUT" "the batch is red: judging each of its 5 lands on its own, at once (looper#205)"
-has "$OUT" "#6: red on its own: sent back with its failure"; has "$OUT" "#4: green on its own"
-has "$OUT" "the round sent 1 of 5 back: the other 4 are staged again as one batch"
-has "$OUT" "a batch of 4 lands (#4, #5, #7, #8) on main"
-# At once: every land's build started before the round read any verdict.
-s="$(grep -n ': on its own, the gates ' <<<"$OUT" | tail -n 1 | cut -d: -f1)"; v="$(grep -n ' on its own$\|: red on its own: ' <<<"$OUT" | head -n 1 | cut -d: -f1)"
-[[ "$(grep -c ': on its own, the gates ' <<<"$OUT")" == 5 ]] && (( s < v )) || fail "the round's builds were not all started first: $(grep -n 'on its own' <<<"$OUT")"
-[[ -z "$(origin for-each-ref refs/heads/looper/round-*)" ]] || fail "round branches left: $(origin for-each-ref refs/heads/looper/)"
-main_green
-pass
-
-# A land's build in the round cancelled before a verdict (looper#209) is no
-# red on its own: the land stays in the batch, and is not sent back on it.
-scenario train-red-round-cancelled
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-# The batch's build (901) red in its infrastructure's words; #5's own (903) cancelled.
-mkdir -p "$FIX/pipeline-status"; echo canceled > "$FIX/pipeline-status/903"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-903"
-printf 'the build failed\n' > "$FIX/build-infra"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-has "$OUT" "#5: no verdict on its own (verdict: failure: the build was cancelled before a verdict"
-lacks "$OUT" "#5: red on its own"
-lacks "$(grep '^alpha#5 ' "$FIX/comments" || true)" "The manager did not merge"
-pass
-
-# A batch's build whose gates job failed runner_system_failure on every try
-# (looper#214: tacplus's batch of 18, its gates pod Unschedulable 15 min each
-# try, was judged red and fanned out into 18 builds on a 2-node pool), its
-# gates-failed's "no gates verdict", is no red: the batch is built again as
-# one, once, and merged on that build's green, no land built on its own.
-# No room again, nothing built: the lands stay queued as one batch.
-no_room() { # pipeline-id...: its gates job failed runner_system_failure, no gate run
-  local id; mkdir -p "$FIX/pipeline-jobs" "$FIX/pipeline-bridges"
-  for id in "$@"; do
-    echo '[{"name": "plan", "status": "success"}, {"name": "report-fail", "status": "success"}]' > "$FIX/pipeline-jobs/$id.json"
-    echo "[{\"name\": \"gates\", \"status\": \"failed\", \"downstream_pipeline\": {\"id\": 9$id}}]" > "$FIX/pipeline-bridges/$id.json"
-    echo '[{"name": "gates", "status": "failed", "failure_reason": "runner_system_failure"}, {"name": "gates-failed", "status": "success"},
-           {"name": "security-alpha", "status": "failed", "failure_reason": "script_failure"}]' > "$FIX/pipeline-jobs/9$id.json"
-  done
-}
-nogates="no gates verdict: the gates job's runner was lost (runner_system_failure, after GitLab's retries) or it timed out"
-scenario train-no-room-built-again
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-printf '%s\n' "$nogates" > "$FIX/build-infra"; no_room 901
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 of alpha"
-has "$OUT" "had no verdict, the build pool had no room: it is built again as it was, once (looper#214)"
-lacks "$OUT" "is red"; lacks "$OUT" "judging each of its"
-[[ "$(builds_of)" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ -z "$(cut -d' ' -f7 "$FIX/builds" | grep .)" ]] || fail "a land built on its own: $(cat "$FIX/builds")"
-for n in 4 5 6; do
-  [[ "$(landed "f$n.txt")" == "$n" ]] || fail "main lacks f$n.txt: $(origin log --oneline main)"
-  c="$(grep "^alpha#$n " "$FIX/comments")"
-  has "$c" "The manager merged [\`looper/alpha-$n\`]"; has "$c" "in a batch of 3 lands"
-  has "$c" "built again after https://gitlab.com/tacplus-dev/build/-/pipelines/901 had no verdict, the build pool having had no room"
-done
-main_green
-pass
-scenario train-no-room-twice
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-printf '%s\n' "$nogates" "$nogates" > "$FIX/build-infra"; no_room 901 902
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "nothing built: its build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 had no verdict, the build pool had no room (its gates job failed runner_system_failure, no gate verdict), as the one before it: no red (looper#214)"
-lacks "$OUT" "is red"; lacks "$OUT" "judging each of its"
-[[ "$(builds_of)" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-for n in 4 5 6; do
-  [[ -z "$(landed "f$n.txt")" ]] || fail "merged without a verdict"
-  grep -qx state=queued <<<"$(origin show "looper/alpha-$n:.looper/land")" || fail "#$n is not queued"
-  c="$(grep "^alpha#$n " "$FIX/comments")"
-  has "$c" "Nothing could be built of the batch holding"; lacks "$c" "The manager did not merge"
-done
-pass
-# A gates job failed in its script, no verdict file read, is red as before:
-# runner_system_failure alone is no room.
-scenario train-no-room-script-red
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-printf '%s\n' "$nogates" > "$FIX/build-infra"; no_room 901
-sed -i 's/runner_system_failure/script_failure/' "$FIX/pipeline-jobs/9901.json"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-lacks "$OUT" "the build pool had no room"
-pass
-# A land's own build in a red batch's round with no room (looper#214) is no
-# verdict on its own: the land stays in the batch, never sent back on it.
-scenario train-red-round-no-room
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-# The batch's build (901) red in its infrastructure's words; #5's own (903) given no room.
-printf '%s\n' "the build failed" "" "$nogates" > "$FIX/build-infra"; no_room 903
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-has "$OUT" "#5: no verdict on its own (its gates job failed runner_system_failure, no gate verdict: the build pool had no room)"
-lacks "$OUT" "#5: red on its own"
-lacks "$(grep '^alpha#5 ' "$FIX/comments" || true)" "The manager did not merge"
-pass
-
-# A build whose child pipeline GitLab refused is no red (looper#237: on the
-# free plan's job activity limit, 46 of 82 failed child pipelines on
-# 2026-11-24, none a gate's failure, and the manager sent lands back on them).
-# Its child pipeline failed with no job, no gate ran: the batch is built again
-# as one after a back-off, once, and merged on that build's green, no land
-# built on its own. Refused again, nothing built: the lands stay queued as one batch.
+# --- the build project's infrastructure (looper#237) --------------------------------
+# GitLab refuses a build's child pipeline past the free plan's job activity
+# limit: no gate ran, so it is no red.
 refused() { # pipeline-id...: its child pipeline failed with no job, GitLab's reason the activity limit
   local id; mkdir -p "$FIX/pipeline-jobs" "$FIX/pipeline-bridges" "$FIX/failure-reason"
   for id in "$@"; do
@@ -5528,71 +3936,6 @@ refused() { # pipeline-id...: its child pipeline failed with no job, GitLab's re
   done
 }
 limit="the child pipeline 99XX failed with no job: The pipeline job activity limit was exceeded."
-scenario train-refused-built-again
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-# report-fail's "the build failed" (the build file before looper#237).
-printf '%s\n' "the build failed" > "$FIX/build-infra"; refused 901
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_BACKOFF=1
-has "$OUT" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 of alpha"
-has "$OUT" "had no verdict, GitLab refused its child pipeline: it is built again as it was after a back-off, once (looper#237)"
-lacks "$OUT" "is red"; lacks "$OUT" "judging each of its"
-[[ "$(builds_of)" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ -z "$(cut -d' ' -f7 "$FIX/builds" | grep .)" ]] || fail "a land built on its own: $(cat "$FIX/builds")"
-grep -qF "PRIVATE-TOKEN https://gitlab.com/api/v4/projects/tacplus-dev%2Fbuild/pipelines/9901/jobs?per_page=100" "$FIX/gitlab" ||
-  fail "the child pipeline's jobs not read: $(grep pipelines "$FIX/gitlab")"
-for n in 4 5 6; do
-  [[ "$(landed "f$n.txt")" == "$n" ]] || fail "main lacks f$n.txt: $(origin log --oneline main)"
-  c="$(grep "^alpha#$n " "$FIX/comments")"
-  has "$c" "The manager merged [\`looper/alpha-$n\`]"
-  has "$c" "built again after https://gitlab.com/tacplus-dev/build/-/pipelines/901 had no verdict, GitLab having refused its child pipeline"
-done
-has "$(find "$FIX" -name gates.log -exec cat {} +)" "the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901 had no verdict, GitLab having refused its child pipeline (${limit//99XX/9901}): no red; it is built again as it was after 1m, once (looper#237)"
-main_green
-pass
-# The build file of looper#237: no report job, so a refused child leaves no
-# verdict, only plan's pending, and the pipeline failed. Refused twice: nothing
-# built, the lands stay queued, none sent back.
-scenario train-refused-twice
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-refused 901 902; mkdir -p "$FIX/pipeline-status"
-for id in 901 902; do echo failed > "$FIX/pipeline-status/$id"; echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-$id"; echo '[{"name": "plan", "status": "success"}]' > "$FIX/pipeline-jobs/$id.json"; done
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_BACKOFF=1
-has "$OUT" "nothing built: its build job https://gitlab.com/tacplus-dev/build/-/pipelines/902 had no verdict, GitLab refused its child pipeline (${limit//99XX/9902}), as the one before it: no red (looper#237)"
-lacks "$OUT" "is red"; lacks "$OUT" "judging each of its"
-[[ "$(builds_of)" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-for n in 4 5 6; do
-  [[ -z "$(landed "f$n.txt")" ]] || fail "merged without a verdict"
-  grep -qx state=queued <<<"$(origin show "looper/alpha-$n:.looper/land")" || fail "#$n is not queued"
-  c="$(grep "^alpha#$n " "$FIX/comments")"
-  has "$c" "Nothing could be built of the batch holding"; lacks "$c" "The manager did not merge"
-done
-pass
-# A child pipeline that ran a job and failed is red as before: only one with no job was refused.
-scenario train-refused-jobs-red
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-printf '%s\n' "the build failed" > "$FIX/build-infra"; refused 901; rm -f "$FIX/failure-reason/9901"
-echo '[{"name": "gates", "status": "failed", "failure_reason": "script_failure"}]' > "$FIX/pipeline-jobs/9901.json"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_BACKOFF=1
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-lacks "$OUT" "GitLab refused its child pipeline"
-pass
-# A land's own build in a red batch's round, refused (looper#237), is no
-# verdict on its own: the land stays in the batch, never sent back on it.
-scenario train-red-round-refused
-train_seed; train_issues 5 6
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-printf '%s\n' "the build failed" "" "the build failed" > "$FIX/build-infra"; refused 903
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_BACKOFF=1
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-has "$OUT" "#5: no verdict on its own (${limit//99XX/9903})"
-lacks "$OUT" "#5: red on its own"
-lacks "$(grep '^alpha#5 ' "$FIX/comments" || true)" "The manager did not merge"
-pass
-# A report's --build refused (looper#237) is no verdict, exit 2, never red:
-# its looper reads the child pipeline with GITLAB_TOKEN, which its model lacks.
 scenario build-child-refused
 pin_seed; build_model notes.md "the docs"
 printf '%s\n' "the build failed" > "$FIX/build-infra"; refused 901; mkdir -p "$FIX/pipeline-status"; echo failed > "$FIX/pipeline-status/901"
@@ -5600,14 +3943,12 @@ run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_BACKOFF=1
 b="$(cat "$FIX/build-4")"
 has "$b" "no verdict: GitLab refused the build's child pipeline (${limit//99XX/9901}): no red, its infrastructure's (looper#237); --build again later"
 has "$b" "rc 2"; lacks "$b" "rc 1"
-has "$(cat "$FIX/land-4")" "The manager merged"
-[[ "$(landed notes.md)" == "the docs" ]] || fail "main: $(origin log --oneline main)"
 pass
 
 # No build is started while the build project is within LOOPER_BUILD_JOB_ROOM
 # (50) jobs of GitLab's job activity limit, LOOPER_BUILD_JOB_CAP (500)
 # (looper#237): it waits for room, at most LOOPER_BUILD_ROOM_WAIT, then
-# starts it; with no room by then, none: nothing built, the land stays queued.
+# starts it.
 scenario build-job-room
 pin_seed; build_model notes.md "the docs"
 echo 451 > "$FIX/build-active"
@@ -5616,357 +3957,31 @@ run "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_ROOM_WAIT=120
 wait "$waiter"
 # Its looper's build server says so in the run's builds.log.
 has "$(cat "$FIX"/project/looper-runs/*/builds.log)" "the build project has 451 jobs active, within 50 of GitLab's job activity limit of 500: the build of alpha"
-has "$(cat "$FIX/land-4")" "The manager merged"
+has "$(cat "$FIX/build-4")" "verdict: success"; has "$(cat "$FIX/build-4")" "rc 0"
 grep -q 'scope%5B%5D=created&scope%5B%5D=pending&scope%5B%5D=running&scope%5B%5D=waiting_for_resource' "$FIX/build-active-reads" ||
   fail "active jobs not read: $(cat "$FIX/build-active-reads")"
 grep -q 'page=5' "$FIX/build-active-reads" || fail "not every page read: $(cat "$FIX/build-active-reads")"
 pass
-scenario train-no-job-room
-train_seed; train_issues 5
-for n in 4 5; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-echo 480 > "$FIX/build-active"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_BUILD_ROOM_WAIT=3
-has "$OUT" "nothing built: no room: the build project still had 480 jobs active after 1m, within 50 of GitLab's job activity limit of 500 (looper#237)"
-[[ "$(builds_of)" == 0 ]] || fail "builds: $(cat "$FIX/builds")"
-for n in 4 5; do
-  grep -qx state=queued <<<"$(origin show "looper/alpha-$n:.looper/land")" || fail "#$n is not queued"
-  lacks "$(grep "^alpha#$n " "$FIX/comments" || true)" "The manager did not merge"
-done
-pass
-
-# A red batch whose lands are each green on their own (two changes that break
-# only together, or a flake) is bisected after its round: the round sends
-# nothing back, and the bisection finds the land that breaks it.
-scenario train-red-round-none
-train_seed; train_issues 5 6
-# Red only with #5's f5.txt and #6's f5d.txt: the two together.
-sed -i 's/ && ! grep -qs red -- \*.txt/ \&\& ! { [[ -e f5.txt \&\& -e f5d.txt ]]; }/' "$FIX/seed/gates.yaml"
-git -C "$FIX/seed" commit -qam "gates: together" && git -C "$FIX/seed" push -q origin main
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z f5.txt 5
-queue 6 2026-11-03T12:00:00Z f5d.txt 6
-manage "${BUILDS[@]}"
-has "$OUT" "the batch is red: judging each of its 3 lands on its own, at once (looper#205)"
-has "$OUT" "the round found no land red on its own: the batch's red is between its lands, or a flake; bisecting it"
-has "$OUT" "the batch is red: bisecting the batch of 3"
-has "$OUT" "#6: the land that breaks the batch: sent back with the failure"
-[[ "$(landed f4.txt)" == 4 && "$(landed f5.txt)" == 5 && -z "$(landed f5d.txt)" ]] || fail "main: $(origin log --oneline main)"
-main_green
-pass
-
-# A batch of 5 with one bad change (the third) lands 4 and sends 1 back, with
-# the failure, in at most 1 + 2*log2(5) builds: the batch (red), the bisection
-# (the first 2: green; the first 3: red, the culprit), and the rest (#7, #8) as
-# a new batch on the new main. Main never points at a commit without a green
-# build of it. A manager with no room for a round (LOOPER_RED_ROUND=0, a pool
-# with none) bisects, as one whose gates run in its own job does.
-scenario train-bisects
-train_seed; train_issues 5 6 7 8
-for n in 4 5 6 7 8; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$( [[ "$n" == 6 ]] && echo red || echo "$n" )"; done
-manage "${BUILDS[@]}" LOOPER_RED_ROUND=0
-lacks "$OUT" "judging each of its"
-b="$(builds_of)"; (( b <= 5 )) || fail "$b builds, more than 1 + 2*log2(5): $(cat "$FIX/builds")"
-[[ "$(origin log --format=%s main | grep -v '^HISTORY' | head -n 4 | tac | paste -sd'|')" == "fix 4|fix 5|fix 7|fix 8" ]] || fail "main: $(origin log --oneline main)"
-[[ -z "$(landed f6.txt)" ]] || fail "the red change landed"
-c="$(grep '^alpha#6 ' "$FIX/comments")"
-has "$c" "The manager did not merge [\`looper/alpha-6\`]"; has "$c" "red, nothing merges without green gates"; has "$c" "sent back with the failure"; has "$c" "stays approved"
-c="$(cat "$FIX/comments")"   # the failure, in the comment's quoted output
-has "$c" "the gates full (gates.yaml) exited 1"; has "$c" "found by bisecting a batch of 5 lands: the 2 before #6 are green without it, and the 2 after it are queued for the next batch"
-origin rev-parse -q --verify refs/heads/looper/alpha-6 >/dev/null || fail "#6's branch is gone"
-[[ "$(labels alpha 6)" == approved,bug ]] || fail "#6's labels: $(labels alpha 6)"
-for n in 4 5 7 8; do
-  has "$(grep "^alpha#$n " "$FIX/comments")" "The manager merged [\`looper/alpha-$n\`]"
-  ! origin rev-parse -q --verify "refs/heads/looper/alpha-$n" >/dev/null || fail "#$n's branch is left"
-done
-has "$(grep '^alpha#4 ' "$FIX/comments")" "in a batch of 2 lands"; has "$(grep '^alpha#7 ' "$FIX/comments")" "in a batch of 2 lands"
-has "$OUT" "the batch is red: bisecting the batch of 5"; has "$OUT" "bisecting: the first 2 of 5 are green"; has "$OUT" "bisecting: the first 3 of 5 are red"
-has "$OUT" "#6: the land that breaks the batch: sent back with the failure; 2 lands after it (#7, #8) stay queued for the next batch"
-has "$OUT" "a batch of 2 lands (#7, #8) on main"
-main_green
-pass
-
-# A green prefix lands at once (looper#208): tacplus's bisection found its
-# first 7 lands green and built the next candidate, a full build more, on the
-# old main, the green ones held. A red batch of 5 whose bad change is the
-# fourth: the first 2 green land before the first 3 are built, and those are
-# built on the main the 2 made; #6, green, lands before the first 4 are built,
-# on the main it made; #7 is sent back; #8 is the next batch.
-scenario train-bisect-lands-green
-train_seed; train_issues 5 6 7 8
-for n in 4 5 6 7 8; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$( [[ "$n" == 7 ]] && echo red || echo "$n" )"; done
-manage "${BUILDS[@]}" LOOPER_RED_ROUND=0
-m="$(git -C "$FIX/seed" rev-parse HEAD)"
-f5="$(origin log --format='%H %s' main | sed -n 's/ fix 5$//p')"; f6="$(origin log --format='%H %s' main | sed -n 's/ fix 6$//p')"
-[[ -n "$f5" && -n "$f6" ]] || fail "main: $(origin log --oneline main)"
-# The first 2 built on the main the batch started from; the first 3 (#6's, main's) on #5's, the first 4 on #6's.
-has "$OUT" "the candidate ${f5:0:7} of 2 lands: a build job of the gates full (f4.txt matches no gate set), on main ${m:0:7}"
-has "$OUT" "the candidate ${f6:0:7} of 3 lands: a build job of the gates full (f6.txt matches no gate set), on main ${f5:0:7}"
-has "$OUT" "of 4 lands: a build job of the gates full (f7.txt matches no gate set), on main ${f6:0:7}"
-[[ "$(awk -v c="$f6" '$3 == c { print $5 }' "$FIX/builds")" == "$f5" ]] || fail "the first 3 were not built on #5's main: $(cat "$FIX/builds")"
-g="$(grep -n 'bisecting: the first 2 of 5 are green' <<<"$OUT" | cut -d: -f1)"
-f="$(grep -n "main fast-forwarded: ${m:0:7}\.\.${f5:0:7}" <<<"$OUT" | cut -d: -f1)"
-b="$(grep -n 'the candidate [0-9a-f]* of 3 lands: a build job' <<<"$OUT" | cut -d: -f1)"
-[[ -n "$g" && -n "$f" && -n "$b" ]] && (( g < f && f < b )) || fail "the first 2 did not land before the first 3 were built: $OUT"
-has "$OUT" "main fast-forwarded: ${f5:0:7}..${f6:0:7}"
-[[ "$(origin log --format=%s main | grep -v '^HISTORY' | head -n 4 | tac | paste -sd'|')" == "fix 4|fix 5|fix 6|fix 8" ]] || fail "main: $(origin log --oneline main)"
-[[ -z "$(landed f7.txt)" ]] || fail "the red change landed"
-c="$(cat "$FIX/comments")"
-has "$c" "found by bisecting a batch of 5 lands: the 3 before #7 are green without it, and the 1 after it are queued for the next batch"
-has "$(grep '^alpha#7 ' "$FIX/comments")" "sent back with the failure"
-has "$(grep '^alpha#4 ' "$FIX/comments")" "in a batch of 2 lands"
-lacks "$(grep '^alpha#6 ' "$FIX/comments")" "in a batch of"; has "$(grep '^alpha#6 ' "$FIX/comments")" "The manager merged [\`looper/alpha-6\`]"
-main_green
-pass
-
-# Main moved by a HISTORY.md line under the batch (looper#215): tacplus's
-# manager built a batch and three bisection rounds, 8 h, on a main a
-# HISTORY.md line had moved a minute after it started, and its green
-# candidate could not fast-forward: nothing landed. A closed issue's
-# HISTORY.md line queued among the lands moves main only once the batch is
-# done: the batch lands in one build, its line after it.
-history_request() { # issue queued-time: a closed issue's HISTORY.md line, queued as queue_history leaves it
-  local d="$FIX/q-$1"; rm -rf "$d"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b "looper/alpha-$1"; mkdir -p "$d/.looper"
-  printf 'id=q%s\nstate=queued\nqueued=%s\n' "$1" "$2" > "$d/.looper/land"; echo "- 2026-11-22 looper issue Done. (#$1)" > "$d/.looper/history"
-  git -C "$d" add -A; git -C "$d" commit -qm "looper: HISTORY.md's line for #$1"; git -C "$d" push -q origin "looper/alpha-$1"
-  issue alpha "$1" CLOSED approved,bug "Done."
-  jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-$1.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-$1.json"
-}
-scenario train-history-request-after-batch
-train_seed; train_issues 5
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-history_request 9 2026-11-03T11:00:00Z
-queue 5 2026-11-03T12:00:00Z f5.txt 5
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-lacks "$OUT" "did not fast-forward"
-[[ "$(landed f4.txt)" == 4 && "$(landed f5.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-has "$(history)" "- 2026-11-22 looper issue Done. (#9)"
-[[ "$(origin log --format=%s main | head -n 3 | tac | paste -sd'|')" == "fix 4|fix 5|HISTORY.md: #9 (looper)" ]] || fail "main: $(origin log --oneline main)"
-lacks "$(labels alpha 9)" "looper:landing"
-main_green
-pass
-
-# Main moved by planning files alone during a green candidate's build
-# (looper#215): the candidate is rebased onto it and merged, one build. Main
-# moved by anything else: it is built again on the new main, and merged then.
-during_build() { # script: run once, by the first build's gates, beside them
-  cat > "$FIX/seed/gates.yaml" <<'EOF'
-full:
-  run: 'echo "full ${BUILD_STUB:-here} $(git rev-parse HEAD)" >> "$FIX/gates-ran" && { [[ ! -e "$FIX/during-build" ]] || bash "$FIX/during-build"; } && ! grep -qs red -- *.txt'
-EOF
-  git -C "$FIX/seed" commit -qam "gates: during the build" && git -C "$FIX/seed" push -q origin main
-  printf 'rm -f "$FIX/during-build"; cd "$FIX/seed" && %s\n' "$1" > "$FIX/during-build"
-}
-history_on_main='echo "- 2026-11-22 looper issue Done. (#9)" >> HISTORY.md && git add HISTORY.md && git commit -qm "HISTORY.md: #9 (looper)" && git push -q origin main'
-scenario train-green-after-history-on-main
-train_seed; train_issues 5 6
-during_build "$history_on_main"
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-m="$(git -C "$FIX/seed" rev-parse HEAD)"
-manage "${BUILDS[@]}"
-h="$(git -C "$FIX/seed" rev-parse HEAD)"; [[ "$h" != "$m" ]] || fail "main did not move during the build"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(cut -d' ' -f5 "$FIX/builds")" == "$m" ]] || fail "the build: $(cat "$FIX/builds")"
-[[ "$(origin log --format=%s main | head -n 4 | tac | paste -sd'|')" == "HISTORY.md: #9 (looper)|fix 4|fix 5|fix 6" ]] || fail "main: $(origin log --oneline main)"
-has "$(history)" "(#9)"
-has "$OUT" "main moved since the candidate by planning files alone (HISTORY.md)"
-has "$OUT" "main fast-forwarded: ${h:0:7}.."
-lacks "$OUT" "did not fast-forward"
-for n in 4 5 6; do has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 3 lands"; done
-main_green
-pass
-# Main moved by STATE.md alone during the build, conflicting with a land's
-# STATE.md commit (looper#230: fleet-seatrials' green candidate was thrown
-# away, one build more and a slot's wait): that commit is dropped, main's
-# STATE.md kept (looper#131), and the green candidate merged, no build more.
-scenario train-green-after-state-md-on-main
-printf '# State\n\nbase\n' > "$FIX/seed/STATE.md"
-train_seed; train_issues 5
-during_build 'printf "# State\n\ntheirs\n" > STATE.md && git commit -qam "STATE.md: theirs" && git push -q origin main'
-queue 4 2026-11-03T14:00:00Z f4.txt 4
-d="$FIX/q-5"; rm -rf "$d"; git clone -q "$FIX/origin.git" "$d"; git -C "$d" checkout -q -b looper/alpha-5
-echo 5 > "$d/f5.txt"; git -C "$d" add -A; git -C "$d" commit -qm "fix 5"
-printf '# State\n\nmine\n' > "$d/STATE.md"; git -C "$d" commit -qam "STATE.md: #5, its own commit (looper#131)"
-mkdir -p "$d/.looper"; printf 'id=q5\ngates=true\nstate=queued\nqueued=2026-11-03T15:00:00Z\n' > "$d/.looper/land"
-git -C "$d" add -A; git -C "$d" commit -qm "looper: work in progress on #5 (land queued)"; git -C "$d" push -q origin looper/alpha-5
-jq '.labels += [{name: "looper:landing"}]' "$FIX/issues/alpha-5.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-5.json"
-manage "${BUILDS[@]}"
-h="$(git -C "$FIX/seed" rev-parse HEAD)"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-has "$OUT" "main moved since the candidate by planning files alone (STATE.md)"
-has "$OUT" "main fast-forwarded: ${h:0:7}.."
-lacks "$OUT" "did not fast-forward"; lacks "$OUT" "conflicts in"
-[[ "$(landed f4.txt)" == 4 && "$(landed f5.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-[[ "$(landed STATE.md)" == $'# State\n\ntheirs' ]] || fail "main's STATE.md: $(landed STATE.md)"
-[[ "$(origin log --format=%s main | grep -v '^HISTORY.md' | head -n 3 | tac | paste -sd'|')" == "STATE.md: theirs|fix 4|fix 5" ]] || fail "main: $(origin log --oneline main)"
-c="$(grep '^alpha#5 ' "$FIX/comments")"
-has "$c" "The manager merged [\`looper/alpha-5\`]"; has "$c" "in a batch of 2 lands"
-has "$c" "dropped its STATE.md commit"; has "$(cat "$FIX/comments")" "+mine"; lacks "$c" "The branch is deleted"
-lacks "$(grep '^alpha#4 ' "$FIX/comments")" "dropped its STATE.md commit"
-[[ -n "$(origin for-each-ref refs/heads/looper/alpha-5)" ]] || fail "#5's branch was deleted with its STATE.md commit dropped"
-main_green
-pass
-scenario train-green-after-code-on-main
-train_seed; train_issues 5
-during_build 'echo other > other.txt && git add other.txt && git commit -qm "main: other.txt" && git push -q origin main'
-for n in 4 5; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-manage "${BUILDS[@]}"
-h="$(git -C "$FIX/seed" rev-parse HEAD)"
-[[ "$(builds_of)" == 2 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(sed -n 2p "$FIX/builds" | cut -d' ' -f5)" == "$h" ]] || fail "not built again on the new main: $(cat "$FIX/builds")"
-has "$OUT" "by files a gate may read (other.txt)"
-[[ "$(landed f4.txt)" == 4 && "$(landed f5.txt)" == 5 && "$(landed other.txt)" == other ]] || fail "main: $(origin log --oneline main)"
-main_green
-pass
-
-# Each candidate is built on the main of its build (looper#215): a red batch's
-# bisection builds its next candidate on the main a HISTORY.md line moved
-# during the batch's build, not on the main the batch was staged on.
-scenario train-bisect-on-latest-main
-train_seed; train_issues 5 6
-during_build "$history_on_main"
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$( [[ "$n" == 5 ]] && echo red || echo "$n" )"; done
-manage "${BUILDS[@]}" LOOPER_RED_ROUND=0
-h="$(git -C "$FIX/seed" rev-parse HEAD)"
-has "$OUT" "bisecting: the first 1 of 3 are green"
-[[ "$(sed -n 2p "$FIX/builds" | cut -d' ' -f5)" == "$h" ]] || fail "the bisection's first candidate was not built on the new main ${h:0:7}: $(cat "$FIX/builds")"
-lacks "$OUT" "did not fast-forward"
-[[ "$(landed f4.txt)" == 4 && "$(landed f6.txt)" == 6 && -z "$(landed f5.txt)" ]] || fail "main: $(origin log --oneline main)"
-has "$(history)" "(#9)"
-has "$(grep '^alpha#5 ' "$FIX/comments")" "sent back with the failure"
-main_green
-pass
-
-# A batch of one that is red is just sent back: one build, no bisection.
-scenario train-one-red
-train_seed
-queue 4 2026-11-03T10:00:00Z f4.txt red
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-main_unchanged
-c="$(grep '^alpha#4 ' "$FIX/comments")"; has "$c" "The manager did not merge"; has "$c" "sent back with the failure"; lacks "$c" "bisecting"
-lacks "$OUT" "bisecting"; branch || fail "the branch is gone"
-pass
-
-# A conflict in the batch drops only that branch: #5's conflicts with main, is
-# sent back at once (no build of it), and #4 and #6 land as the batch, in one build.
-scenario train-conflict-drops-one
-train_seed; train_issues 5 6
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z a.txt mine
-queue 6 2026-11-03T12:00:00Z f6.txt 6
-on_main a.txt theirs
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(landed f4.txt)" == 4 && "$(landed f6.txt)" == 6 && "$(landed a.txt)" == theirs ]] || fail "main: $(origin log --oneline main)"
-c="$(grep '^alpha#5 ' "$FIX/comments")"; has "$c" "The manager sent [\`looper/alpha-5\`]"; has "$c" "back to its report: rebasing it on main conflicts in \`a.txt\`"
-origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "#5's branch is gone"
-for n in 4 6; do has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 2 lands"; ! origin rev-parse -q --verify "refs/heads/looper/alpha-$n" >/dev/null || fail "#$n's branch is left"; done
-lacks "$(labels alpha 5)" "looper:landing"
-has "$OUT" "a batch of 2 lands (#4, #6) on main"
-main_green
-pass
-
-# A candidate whose build branch origin refuses (looper#194: the manager's
-# token without the workflows permission, a land changing .github/workflows/)
-# is nothing built, not red: no bisection. The land that changes a workflow is
-# sent back at once with why, needs-decision (a person grants the permission
-# or the change leaves it out); the rest land as the next batch, one build.
-refuse_build_push() { # [workflows]: origin refuses pushes to looper/build-*, of a workflow change or any
-  cat > "$FIX/origin.git/hooks/pre-receive" <<EOF
-#!/usr/bin/env bash
-while read -r old new ref; do
-  [[ "\$ref" == refs/heads/looper/build-* && "\$new" != 0000000000000000000000000000000000000000 ]] || continue
-  if [[ "${1:-}" == workflows ]]; then
-    f="\$(git diff --name-only main "\$new" -- .github/workflows/ | head -1)"
-    [[ -z "\$f" ]] || { echo "refusing to allow a GitHub App to create or update workflow \\\`\$f\\\` without \\\`workflows\\\` permission"; exit 1; }
-  else echo "the disk is full"; exit 1; fi
-done
-EOF
-  chmod +x "$FIX/origin.git/hooks/pre-receive"
-}
-scenario train-unbuilt-workflows
-train_seed; train_issues 5 6
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z .github/workflows/ci.yml "on: push"
-queue 6 2026-11-03T12:00:00Z f6.txt 6
-refuse_build_push workflows
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds" 2>/dev/null)"
-lacks "$OUT" "bisecting"; lacks "$OUT" "is red"
-[[ "$(landed f4.txt)" == 4 && "$(landed f6.txt)" == 6 ]] || fail "main: $(origin log --oneline main)"
-[[ -z "$(landed .github/workflows/ci.yml)" ]] || fail "the workflow change landed"
-c="$(grep '^alpha#5 ' "$FIX/comments")"
-has "$c" "The manager sent [\`looper/alpha-5\`]"; has "$c" "nothing built"; has "$c" "\`.github/workflows/ci.yml\`"
-has "$c" "without \`workflows\` permission"; has "$c" "LOOPER_MANAGER_WORKFLOWS"; lacks "$c" "red, nothing merges"
-[[ "$(grep -c '^alpha#5 ' "$FIX/comments")" == 1 ]] || fail "#5 told more than once: $(grep '^alpha#5 ' "$FIX/comments")"
-has "$(labels alpha 5)" "needs-decision"; lacks "$(labels alpha 5)" "looper:landing"
-origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "#5's branch is gone"
-for n in 4 6; do has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 2 lands"; done
-has "$OUT" "nothing built: "; has "$OUT" "#5: changes .github/workflows/ (.github/workflows/ci.yml), which origin refused: sent back"
-has "$OUT" "a batch of 2 lands (#4, #6) on main"
-main_green
-pass
-
-# Nothing built for any other reason (looper#194): no bisection, no verdict;
-# the lands stay queued, each issue told once why, and the manager stops; once
-# origin takes the push, the next manager lands them in one build.
-scenario train-unbuilt
-train_seed; train_issues 5
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z f5.txt 5
-refuse_build_push
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 0 ]] || fail "builds: $(cat "$FIX/builds")"
-lacks "$OUT" "bisecting"; lacks "$OUT" "is red"; lacks "$OUT" "not merged"
-main_unchanged
-has "$OUT" "#4: left queued: nothing built: "; has "$OUT" "the disk is full"; has "$OUT" "the manager stops: nothing could be built"
-for n in 4 5; do
-  c="$(grep "^alpha#$n " "$FIX/comments")"
-  has "$c" "nothing built: "; has "$c" "the disk is full"; has "$c" "the land stays queued"; lacks "$c" "looper-land id="
-  grep -qx state=queued <<<"$(origin show "looper/alpha-$n:.looper/land")" || fail "#$n is not queued"
-  has "$(labels alpha "$n")" "looper:landing"
-done
-manage "${BUILDS[@]}"
-[[ "$(grep -c '^alpha#4 ' "$FIX/comments")" == 1 ]] || fail "told more than once: $(cat "$FIX/comments")"
-rm "$FIX/origin.git/hooks/pre-receive"
-manage "${BUILDS[@]}"
-[[ "$(builds_of)" == 1 ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(landed f4.txt)" == 4 && "$(landed f5.txt)" == 5 ]] || fail "main: $(origin log --oneline main)"
-main_green
-pass
-
-# A verdict job's land as a build job (looper#194) the same: a workflow change
-# origin refused is sent back at once, needs-decision, no red, and the lands
-# after it go on; nothing built for any other reason leaves the land queued,
-# its issue told, and the verdict job stops.
-scenario verdict-unbuilt
-train_seed; train_issues 5 6
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z .github/workflows/ci.yml "on: push"
-queue 6 2026-11-03T12:00:00Z f6.txt 6
-refuse_build_push workflows
-verdict "${BUILDS[@]}"
-[[ "$(cut -d' ' -f1,4 "$FIX/verdict/lands" | paste -sd'|')" == "4 0|5 78|6 0" ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-c="$(grep '^alpha#5 ' "$FIX/comments")"
-has "$c" "back to its report, nothing built: it changes \`.github/workflows/ci.yml\`"; has "$c" "without \`workflows\` permission"; lacks "$c" "red, nothing merges"
-has "$(labels alpha 5)" "needs-decision"; lacks "$(labels alpha 5)" "looper:landing"
-merge
-[[ "$(landed f4.txt)" == 4 && "$(landed f6.txt)" == 6 && -z "$(landed .github/workflows/ci.yml)" ]] || fail "main: $(origin log --oneline main)"
-# Any other refusal: #4 stays queued, told once; the verdict job judges no further.
-train_issues 7 8; queue 7 2026-11-03T13:00:00Z f7.txt 7; queue 8 2026-11-03T14:00:00Z f8.txt 8
-refuse_build_push
-verdict "${BUILDS[@]}"
-[[ ! -s "$FIX/verdict/lands" ]] || fail "lands: $(cat "$FIX/verdict/lands")"
-has "$OUT" "#7: left queued: nothing built: the disk is full; the verdict job stops"
-c="$(grep '^alpha#7 ' "$FIX/comments")"; has "$c" "nothing built: the disk is full"; has "$c" "the land stays queued"
-! grep -q '^alpha#8 ' "$FIX/comments" || fail "#8 judged: $(grep '^alpha#8 ' "$FIX/comments")"
-for n in 7 8; do grep -qx state=queued <<<"$(origin show "looper/alpha-$n:.looper/land")" || fail "#$n is not queued"; done
-pass
-
 # --- gates scaled to the diff (looper#48) ------------------------------------------
+# A merge request's gate set (looper#250, looper#273): on a looper VM its
+# --land chooses the sets its diff calls for by the gate map, builds them
+# locally (looper-vm build, a stub writing its verdict) and names them in the
+# merge request's evidence.
+vm_stub() { # [exit code]: looper-vm build, writing its verdict
+  cat > "$FIX/vm-stub" <<EOS
+#!/usr/bin/env bash
+[[ "\$1" == build ]] || exit 9
+echo "\$*" >> "\$FIX/vm-builds"
+while (( \$# )); do [[ "\$1" == --log ]] && log="\$2"; shift; done
+if [[ "${1:-0}" == 0 ]]; then echo "verdict: success: the gates docs passed" >> "\$log"
+else { echo "notes.md holds red"; echo "verdict: failure: fail: the gates docs (gates.yaml) exited 1"; } >> "\$log"; exit 1; fi
+EOS
+  chmod +x "$FIX/vm-stub"
+}
+pr_of() { cat "$FIX/pulls/alpha-$1.json"; } # k
+run_vm() { run LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1 "$@"; } # [VAR=value...]: the report on a looper VM, its builds the stub's
 
-# The seed's gate map, pushed: each set records that it ran in $FIX/ran.
+# The seed's gate map, pushed.
 gate_map() {
   cat > "$FIX/seed/gates.yaml" <<'EOM'
 # The gate map: a line of its own is a comment.
@@ -5988,72 +4003,66 @@ EOM
   git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "gate map" && git -C "$FIX/seed" push -q origin main
 }
 # A claude.sh line: commit what the scenario changed and land it, no --gates.
-land_map() { echo 'git add -A && git commit -qm change && "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait > "$FIX/land-$ISSUE" 2>&1' >> "$FIX/claude.sh"; }
+land_map() { echo 'git add -A && git commit -qm change && "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land > "$FIX/land-$ISSUE" 2>&1; echo "rc $?" >> "$FIX/land-$ISSUE"' >> "$FIX/claude.sh"; }
+# The gate set the merge request was built on, and why: its evidence's line.
+mr_gates() { has "$(cat "$FIX/land-4")" "the gates $1 on your commits rebased onto"; has "$(jq -r .body "$FIX/pulls/alpha-101.json")" "- Gate set: \`${1%% *}\` ${1#* }."; }
 
-# A docs-only diff runs only the docs gates, named in the land's output and in
-# the issue's HISTORY.md line. Patterns without a slash match at any depth.
+# A docs-only diff runs only the docs gates. Patterns without a slash match at any depth.
 scenario gates-docs-only
-gate_map
+gate_map; vm_stub
 echo 'echo more >> README.md && mkdir -p sub docs/a && echo n > sub/NOTES.md && echo d > docs/a/x.txt' > "$FIX/claude.sh"
-land_map; close_it
-run
-[[ "$(cat "$FIX/ran")" == "docs since $(git -C "$FIX/seed" rev-parse HEAD)" ]] || fail "ran: $(cat "$FIX/ran"); $(cat "$FIX/land-4")"
-has "$(cat "$FIX/land-4")" "on the gates docs (all 3 changed paths map to docs)"
-has "$(history)" "(#4, "; has "$(history)" "; gates: docs)"
-has "$(origin show main:README.md)" "more"
+land_map
+run_vm
+mr_gates "docs (all 3 changed paths map to docs)"
+has "$(cat "$FIX/vm-builds")" "--gates docs --base "
 pass
 
 # A path no set names runs the full gates, whatever else changed.
 scenario gates-unmapped
-gate_map
+gate_map; vm_stub
 echo 'echo more >> README.md && echo x > x.txt' > "$FIX/claude.sh"
-land_map; close_it
-run
-[[ "$(cat "$FIX/ran")" == full ]] || fail "ran: $(cat "$FIX/ran")"
-has "$(cat "$FIX/land-4")" "on the gates full (x.txt matches no gate set)"
-has "$(history)" "; gates: full)"
+land_map
+run_vm
+mr_gates "full (x.txt matches no gate set)"
 pass
 
 # A change to gates.yaml runs the full gates (the new map's), even one that
 # maps every path it changes to docs.
 scenario gates-map-changed
-gate_map
+gate_map; vm_stub
 echo 'sed -i "s/  minutes: 1$/  minutes: 2/" gates.yaml && echo more >> README.md' > "$FIX/claude.sh"
-land_map; close_it
-run
-[[ "$(cat "$FIX/ran")" == full ]] || fail "ran: $(cat "$FIX/ran")"
-has "$(cat "$FIX/land-4")" "on the gates full (gates.yaml changed)"
+land_map
+run_vm
+mr_gates "full (gates.yaml changed)"
 pass
 
 # A path mapped to full runs full; paths of several sets run each of them once,
 # in the map's order.
 scenario gates-sets
-gate_map
+gate_map; vm_stub
 echo 'mkdir -p src && echo a > src/a.go && echo more >> README.md' > "$FIX/claude.sh"
-land_map; close_it
-run
-[[ "$(cat "$FIX/ran")" == full ]] || fail "ran: $(cat "$FIX/ran")"
-has "$(cat "$FIX/land-4")" "src/a.go is mapped to full (src/**)"
+land_map
+run_vm
+mr_gates "full (src/a.go is mapped to full (src/**))"
 pass
 
 scenario gates-sets-union
-gate_map
+gate_map; vm_stub
 echo 'mkdir -p images/x build && echo i > images/x/y && echo d > build/Dockerfile.a && echo l > LICENSE && echo more >> README.md' > "$FIX/claude.sh"
-land_map; close_it
-run
-[[ "$(cat "$FIX/ran")" == "docs since $(git -C "$FIX/seed" rev-parse HEAD)"$'\n'images ]] || fail "ran: $(cat "$FIX/ran")"
-has "$(cat "$FIX/land-4")" "on the gates docs+images (all 4 changed paths map to docs, images)"
-has "$(history)" "; gates: docs+images)"
+land_map
+run_vm
+mr_gates "docs+images (all 4 changed paths map to docs, images)"
 pass
 
-# A gate map that cannot be read lands nothing, and says why.
+# A gate map that cannot be read opens nothing, and says why.
 scenario gates-map-unreadable
 printf 'full:\n  run: true\ndocs:\n  runs: true\n' > "$FIX/seed/gates.yaml"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "a bad gate map" && git -C "$FIX/seed" push -q origin main
-echo 'echo more >> README.md' > "$FIX/claude.sh"
+vm_stub; echo 'echo more >> README.md' > "$FIX/claude.sh"
 land_map
-run
-has "$(cat "$FIX/land-4")" "nothing landed: gates.yaml cannot be read: line 4: not a gate set"
+run_vm
+has "$(cat "$FIX/land-4")" "nothing opened: gates.yaml cannot be read: line 4: not a gate set"; has "$(cat "$FIX/land-4")" "rc 4"
+! compgen -G "$FIX/pulls/*.json" >/dev/null || fail "a merge request opened"
 main_unchanged
 pass
 
@@ -6061,26 +4070,11 @@ pass
 scenario gates-map-docker
 printf 'full:\n  run: true\ndocs:\n  run: true\n  docker: yes\n  paths: ["*.md"]\n' > "$FIX/seed/gates.yaml"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "a bad docker:" && git -C "$FIX/seed" push -q origin main
-echo 'echo more >> README.md' > "$FIX/claude.sh"
+vm_stub; echo 'echo more >> README.md' > "$FIX/claude.sh"
 land_map
-run
-has "$(cat "$FIX/land-4")" "nothing landed: gates.yaml cannot be read: docs: docker: 'yes' is not true or false"
+run_vm
+has "$(cat "$FIX/land-4")" "nothing opened: gates.yaml cannot be read: docs: docker: 'yes' is not true or false"
 main_unchanged
-pass
-
-# The budget is the chosen set's (looper#38): with 11 minutes left in the
-# manager's job, a docs land (1 minute) merges and one on the full gates (180
-# minutes) is left queued for the next manager.
-scenario gates-budget
-gate_map
-issue alpha 5 OPEN approved,bug "Fix that."
-queue 4 2026-11-03T10:00:00Z README.md more
-queue 5 2026-11-03T11:00:00Z x.txt x
-manage CI_JOB_TIMEOUT=3660 CI_JOB_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)" LOOPER_LAND_MARGIN=3000
-has "$(origin show main:README.md)" "more"
-[[ -z "$(landed x.txt)" ]] || fail "#5 landed past the job's budget: $OUT"
-has "$OUT" "#5: left queued for the next manager: this job ends in "; has "$OUT" "a land on the gates full takes about 3h"
-has "$(labels alpha 5)" "looper:landing"
 pass
 
 # The prompts name the full gates: gates.yaml's full, for verifying, the
@@ -6091,26 +4085,19 @@ git -C "$FIX/seed" tag v1.2.3 && git -C "$FIX/seed" push -q origin v1.2.3
 run
 p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
 has "$p" 'The full gates are `echo full >> "$FIX/ran"` (gates.yaml'"'"'s full)'; has "$p" "Verify what needs no container"
-has "$p" "--issue 4 --land\`."; has "$p" "the gate set and batch the land ran in"
+has "$p" "--issue 4 --land\`"; lacks "$p" "--land --gates"
 has "$p" "a release never ships on"
 pass
 
-# This repository's own gate map: a docs-only land runs its docs set, the
-# planning files check, which refuses a HISTORY.md edited other than by lines
-# added at its end.
+# This repository's own gate map: a docs-only merge request is built on its
+# docs set (the planning files check).
 scenario gates-own-map
 cp "$ROOT/gates.yaml" "$ROOT/planning-files-check" "$ROOT"/*.md "$FIX/seed/"
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "this repository's map and docs" && git -C "$FIX/seed" push -q origin main
-cat > "$FIX/claude.sh" <<'EOS'
-echo more >> README.md && git commit -qam readme
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1
-sed -i 1d HISTORY.md && git commit -qam "history edited"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4b" 2>&1
-EOS
-run
-has "$(cat "$FIX/land-4")" "on the gates docs (its one changed path, README.md, maps to docs)"
-has "$(origin show main:README.md)" "more"
-has "$(cat "$FIX/land-4b")" "nothing landed: the gates failed"; has "$(cat "$FIX/land-4b")" "HISTORY.md changed other than by lines added at its end"
+vm_stub; echo 'echo more >> README.md' > "$FIX/claude.sh"
+land_map
+run_vm
+mr_gates "docs (its one changed path, README.md, maps to docs)"
 pass
 
 # A control pod's use against its requests (looper#165): the CPU its cgroup used from the mark to the end, its
@@ -6128,229 +4115,15 @@ echo "usage_usec 1000000" > "$FIX/cg/cpu.stat"
 [[ -z "$(lib "LOOPER_CGROUP='$FIX/none'; KUBERNETES_CPU_REQUEST=100m; pod_use_mark; pod_use_log")" ]] || fail "a use line with no cgroup"
 pass
 
-# --- the pre-land gate (looper#196) ------------------------------------------------
-# A land written against an older main can break only under a check main got
-# since (tacplus, 2026-11-19: two of three batch builds red only in `test`).
-# A repository's fast unit gate, gates.yaml's `pre-land`, runs on the land
-# rebased onto current main before it reaches a batch: at the report's --land,
-# which queues nothing on red, and at the manager, for a land whose report's
-# pre-land was not green on the main it stages onto, red sent back at once.
-# The seed's map: full and pre-land; pre-land, red on any *.txt holding "red"
-# once main has a file `strict` (a repository-wide check that landed after),
-# records each run, where, and the base and commit it ran on.
-pre_land_seed() { # [pin]: pinned, its gates build jobs
-  [[ -z "${1:-}" ]] || printf 'build_image: ghcr.io/tacplus-dev/looper:main@sha256:%s\n' "$(printf 'a%.0s' {1..64})" > "$FIX/seed/build.lock"
-  cat > "$FIX/seed/gates.yaml" <<'EOF'
-full:
-  run: 'echo "full ${BUILD_STUB:-here} $(git rev-parse HEAD)" >> "$FIX/gates-ran"'
-pre-land:
-  run: 'echo "pre-land ${BUILD_STUB:-here} $LOOPER_GATES_BASE $(git rev-parse HEAD)" >> "$FIX/pre-ran" && ! { [[ -e strict ]] && grep -qs red -- *.txt; }'
-  minutes: 4
-docs:
-  run: 'echo "docs ${BUILD_STUB:-here}" >> "$FIX/gates-ran"'
-  paths: ["*.md"]
-EOF
-  origin config core.logAllRefUpdates true
-  git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "pre-land" && git -C "$FIX/seed" push -q origin main
-}
-# A queued land's .looper/land gets one line more, as a report's --land would write it.
-land_more() { # issue line
-  local d="$FIX/q-$1"; printf '%s\n' "$2" >> "$d/.looper/land"
-  git -C "$d" commit -qam "looper: work in progress on #$1 (land queued)" && git -C "$d" push -q origin "looper/alpha-$1"
-}
-# A claude.sh line: main gets `strict`, as another land's new check would leave it.
-strict_on_main() { echo 'git -C "$FIX/seed" pull -q && touch "$FIX/seed/strict" && git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm "main: strict" && git -C "$FIX/seed" push -q origin main' >> "$FIX/claude.sh"; }
-
-# The report's --land runs the pre-land gate on its commits rebased onto
-# current main, here in its job (unpinned): red, nothing is queued and the
-# model is told why at once; fixed, it is green, and the land records the main
-# it was green on, so the manager, on that same main, does not run it again.
-scenario pre-land-report
-pre_land_seed
-cat > "$FIX/claude.sh" <<'EOS'
-echo red > f.txt && git add -A && git commit -qm "f red"
-EOS
-strict_on_main
-cat >> "$FIX/claude.sh" <<'EOS'
-git -C "$FIX/origin.git" rev-parse main > "$FIX/main-at-land"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-red" 2>&1; echo "rc $?" >> "$FIX/land-red"
-git show HEAD:.looper/land > "$FIX/land-file-red" 2>&1 || true
-git ls-remote origin refs/heads/looper/alpha-4 > "$FIX/branch-red"; git -C "$FIX/origin.git" show refs/heads/looper/alpha-4:.looper/land >> "$FIX/branch-red" 2>&1 || true
-jq -r '[.labels[].name] | join(",")' "$FIX/issues/alpha-4.json" > "$FIX/labels-red"
-echo ok > f.txt && git commit -qam "f ok"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-close_it
-run
-r="$(cat "$FIX/land-red")"; m="$(cat "$FIX/main-at-land")"
-has "$r" "nothing queued: the pre-land gate (gates.yaml's pre-land) failed on your commits rebased on main ${m:0:7}"
-has "$r" "rc 4"; lacks "$r" "queued: the manager of alpha lands"
-lacks "$(cat "$FIX/branch-red")" "state=queued"; lacks "$(cat "$FIX/labels-red")" "looper:landing"
-[[ "$(landed f.txt)" == ok ]] || fail "main: $(origin log --oneline main); $(cat "$FIX/land-4")"
-has "$(cat "$FIX/land-4")" "the pre-land gate (gates.yaml's pre-land) on your commits rebased on main ${m:0:7}: green"
-has "$(cat "$FIX/land-4")" "rc 0"
-# Twice in the report (red, then green), never at the manager: main had not moved since.
-[[ "$(wc -l < "$FIX/pre-ran")" == 2 ]] || fail "pre-land ran: $(cat "$FIX/pre-ran")"
-[[ "$(cut -d' ' -f2 "$FIX/pre-ran" | sort -u)" == here ]] || fail "pre-land ran: $(cat "$FIX/pre-ran")"
-lacks "$(cat "$FIX/manager.log")" "the pre-land gate"
-p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
-has "$p" "Before it queues a land on the full gates, it runs this repository's fast unit gate (gates.yaml's pre-land:"
-has "$p" "on your commits rebased onto current main, and queues nothing when it is red:"
-[[ -z "$(origin for-each-ref refs/heads/looper/)" ]] || fail "branches left: $(origin for-each-ref refs/heads/looper/)"
-pass
-
-# Pinned, the report's pre-land gate is a build job, its looper's (the model
-# holds no trigger), of the rebased commit pushed to a branch of its own,
-# deleted after; the manager's batch build of the same main runs no pre-land.
-scenario pre-land-report-build
-pre_land_seed pin
-cat > "$FIX/claude.sh" <<'EOS'
-echo fine > f.txt && git add -A && git commit -qm "f fine"
-EOS
-strict_on_main
-cat >> "$FIX/claude.sh" <<'EOS'
-git -C "$FIX/origin.git" rev-parse main > "$FIX/main-at-land"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-close_it
-run "${BUILDS[@]}"
-m="$(cat "$FIX/main-at-land")"
-[[ "$(landed f.txt)" == fine ]] || fail "main: $(origin log --oneline main); $(cat "$FIX/land-4")"
-l="$(cat "$FIX/land-4")"
-has "$l" "the pre-land gate (gates.yaml's pre-land) on your commits rebased on main ${m:0:7}: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/901"
-has "$l" ": green"; has "$l" "rc 0"
-[[ "$(cut -d' ' -f4,5 "$FIX/builds" | paste -sd'|')" == "pre-land $m|full $m" ]] || fail "builds: $(cat "$FIX/builds")"
-# A run's own pre-queue build is a report build, the batch's not (looper#209).
-[[ "$(cut -d' ' -f7 "$FIX/builds" | paste -sd'|')" == "report=true|" ]] || fail "the builds' report input: $(cat "$FIX/builds")"
-[[ "$(cut -d' ' -f2,3 "$FIX/pre-ran")" == "build $m" ]] || fail "pre-land ran: $(cat "$FIX/pre-ran")"
-has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "on your commits rebased onto current main, as a build job, and queues nothing when it is red:"
-[[ -z "$(origin for-each-ref refs/heads/looper/)" ]] || fail "branches left: $(origin for-each-ref refs/heads/looper/)"
-main_green
-pass
-
-# A pinned report's --build on a diff that calls for full builds the map's
-# pre-land set instead (looper#204): the batch's build runs full, which a
-# report's full build would only tell its run early. Its --land's pre-land
-# gate, on the same commit and main, reuses that build; the batch builds full,
-# once. The prompt's rule 4 says so. A map with no pre-land builds full, as before.
-scenario pre-land-report-build-set
-pre_land_seed pin
-cat > "$FIX/claude.sh" <<'EOS'
-echo fine > f.txt && git add -A && git commit -qm "f fine"
-git -C "$FIX/origin.git" rev-parse main > "$FIX/main-at-land"
-"$ROOT/repo-looper" --repo alpha --issue 4 --build > "$FIX/build-4" 2>&1; echo "rc $?" >> "$FIX/build-4"
-"$ROOT/repo-looper" --repo alpha --issue 4 --land --wait > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
-EOS
-close_it
-run "${BUILDS[@]}"
-m="$(cat "$FIX/main-at-land")"
-b="$(cat "$FIX/build-4")"
-has "$b" "build requested: alpha "; has "$b" ", the gates pre-land (f.txt matches no gate set: the full gates are the batch's build, a report's its pre-land set, looper#204)"
-has "$b" "the gates pre-land on base ${m:0:7}"; has "$b" "verdict: success: pass: gates pre-land on base $m"; has "$b" "rc 0"
-[[ "$(landed f.txt)" == fine ]] || fail "main: $(origin log --oneline main); $(cat "$FIX/land-4")"
-[[ "$(cut -d' ' -f4,5 "$FIX/builds" | paste -sd'|')" == "pre-land $m|full $m" ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(wc -l < "$FIX/pre-ran")" == 1 ]] || fail "pre-land ran: $(cat "$FIX/pre-ran")"
-p="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
-has "$p" "your committed HEAD in the build image this repository pins, on the gate set your diff since main calls for, as the"
-has "$p" "Where that is full, it builds this repository's fast unit gate (gates.yaml's pre-land) instead: the full gates are the"
-main_green
-pass
-
+# A pinned report's --build on a diff that calls for full builds full: no
+# pre-land set stands in for it (looper#273: the train's pre-land gate is gone).
 scenario build-job-report-full
-pin_seed; build_model f.txt "a file"
+pin_seed; printf 'pre-land:\n  run: "true"\n' >> "$FIX/seed/gates.yaml"; git -C "$FIX/seed" commit -qam pre-land && git -C "$FIX/seed" push -q origin main
+build_model f.txt "a file"
 run "${BUILDS[@]}"
 has "$(cat "$FIX/build-4")" "the gates full on base"; has "$(cat "$FIX/build-4")" "rc 0"
+[[ "$(cut -d' ' -f4 "$FIX/builds")" == full ]] || fail "builds: $(cat "$FIX/builds")"
 lacks "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "gates.yaml's pre-land"
-pass
-
-# The manager runs the pre-land gate of each land whose report's was not green
-# on the main it stages onto (here: none recorded, or on an older main), all of
-# them at once, before the batch: the red one is sent back with the failure,
-# and the rest are the batch, one build. A land green on this very main runs none.
-scenario pre-land-train
-pre_land_seed pin; train_issues 5 6 7
-old="$(origin rev-parse main)"
-touch "$FIX/seed/strict"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "main: strict"; git -C "$FIX/seed" push -q origin main
-m="$(origin rev-parse main)"
-queue 4 2026-11-03T10:00:00Z f4.txt 4
-queue 5 2026-11-03T11:00:00Z f5.txt red; land_more 5 "pre-land=$old"
-queue 6 2026-11-03T12:00:00Z f6.txt 6
-queue 7 2026-11-03T13:00:00Z f7.txt 7; land_more 7 "pre-land=$m"
-manage "${BUILDS[@]}"
-[[ "$(cut -d' ' -f4 "$FIX/builds" | paste -sd' ')" == "pre-land pre-land pre-land full" ]] || fail "builds: $(cat "$FIX/builds")"
-[[ "$(cut -d' ' -f7 "$FIX/builds" | paste -sd'|')" == "report=true|report=true|report=true|" ]] || fail "the builds' report input (looper#209): $(cat "$FIX/builds")"
-[[ "$(cut -d' ' -f5 "$FIX/builds" | sort -u)" == "$m" ]] || fail "builds: $(cat "$FIX/builds")"
-[[ -z "$(landed f5.txt)" ]] || fail "the red change landed"
-for n in 4 6 7; do [[ "$(landed "f$n.txt")" == "$n" ]] || fail "main lacks f$n.txt: $(origin log --oneline main)"; has "$(grep "^alpha#$n " "$FIX/comments")" "in a batch of 3 lands"; done
-c="$(grep '^alpha#5 ' "$FIX/comments")"
-has "$c" "The manager did not merge [\`looper/alpha-5\`]"; has "$c" "sent back with the failure"
-c="$(cat "$FIX/comments")"
-has "$c" "its pre-land gate (gates.yaml's pre-land) failed on its commits rebased on main ${m:0:7}, before any batch (looper#196)"
-has "$c" "the gates pre-land (gates.yaml) exited 1"
-origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "#5's branch is gone"
-lacks "$(labels alpha 5)" "looper:landing"
-has "$OUT" "#7: its pre-land gate was green on main ${m:0:7} already"
-has "$OUT" "#5: its pre-land gate on main ${m:0:7} is red: sent back"
-has "$OUT" "a batch of 3 lands (#4, #6, #7) on main"
-[[ -z "$(origin for-each-ref refs/heads/looper/pre-land-*)" ]] || fail "pre-land branches left: $(origin for-each-ref refs/heads/looper/)"
-main_green
-pass
-
-# A pre-land gate queued behind the build project's report slots holds no
-# green land (looper#231: tacplus's manager waited 3h, silently, on two such
-# gates, 15 green lands held): #5's build started, its gates job
-# waiting_for_resource (read with GITLAB_TOKEN), is held, left queued, and the
-# batch of #4 and #6 is built at once. The next batch, on the new main, does
-# not hold it again: its gate built again, green, it lands then.
-scenario pre-land-train-held
-pre_land_seed pin; train_issues 5 6
-m="$(origin rev-parse main)"
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-echo "running $(date -u +%FT%TZ)" > "$FIX/build-hold-902"
-mkdir -p "$FIX/pipeline-jobs"; echo '[{"name": "plan", "status": "success"}, {"name": "gates", "status": "waiting_for_resource"}]' > "$FIX/pipeline-jobs/902.json"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_PRE_LAND_GRACE=0
-[[ "$(cut -d' ' -f4 "$FIX/builds" | paste -sd' ')" == "pre-land pre-land pre-land full pre-land full" ]] || fail "builds: $(cat "$FIX/builds")"
-has "$OUT" "#5: held: its pre-land gate on main ${m:0:7}, the build job https://gitlab.com/tacplus-dev/build/-/pipelines/902, is queued (its gates job waiting_for_resource, triggered"
-has "$OUT" "a batch of 2 lands (#4, #6) on main ${m:0:7}"
-lacks "$OUT" "waiting for the pre-land gates"
-for n in 4 5 6; do [[ "$(landed "f$n.txt")" == "$n" ]] || fail "main lacks f$n.txt: $(origin log --oneline main)"; done
-grep -q "#5: its pre-land gate on main [0-9a-f]*: the build job https://gitlab.com/tacplus-dev/build/-/pipelines/905$" <<<"$OUT" || fail "#5's gate not built again: $OUT"
-[[ -z "$(origin for-each-ref refs/heads/looper/pre-land-*)" ]] || fail "pre-land branches left: $(origin for-each-ref refs/heads/looper/)"
-main_green
-pass
-
-# A pre-land gate whose gates job runs is about to arrive: waited on, said
-# every LOOPER_BUILD_SAY, and its land is in the batch (looper#231).
-scenario pre-land-train-running
-pre_land_seed pin; train_issues 5 6
-m="$(origin rev-parse main)"
-for n in 4 5 6; do queue "$n" "2026-11-03T1$n:00:00Z" "f$n.txt" "$n"; done
-echo 4 > "$FIX/build-hold-902"
-mkdir -p "$FIX/pipeline-jobs"; echo '[{"name": "plan", "status": "success"}, {"name": "gates", "status": "running"}]' > "$FIX/pipeline-jobs/902.json"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_PRE_LAND_GRACE=0 LOOPER_BUILD_SAY=1
-[[ "$(cut -d' ' -f4 "$FIX/builds" | paste -sd' ')" == "pre-land pre-land pre-land full" ]] || fail "builds: $(cat "$FIX/builds")"
-has "$OUT" "waiting for the pre-land gates on main ${m:0:7} of #5 (its gates job running)"
-[[ "$(grep -c "waiting for the pre-land gates" <<<"$OUT")" -ge 2 ]] || fail "said once: $OUT"
-has "$OUT" "#5: its pre-land gate on main ${m:0:7} is green"
-has "$OUT" "a batch of 3 lands (#4, #5, #6) on main ${m:0:7}"
-main_green
-pass
-
-# Every land's pre-land gate queued: no other land to stage, so it is waited
-# on, said; not started within LOOPER_BUILD_START, the batch's build judges it.
-scenario pre-land-train-all-queued
-pre_land_seed pin
-m="$(origin rev-parse main)"
-queue 4 2026-11-03T14:00:00Z f4.txt 4
-echo queued > "$FIX/build-hold-901"
-manage "${BUILDS[@]}" GITLAB_TOKEN=glpat-t LOOPER_PRE_LAND_GRACE=0 LOOPER_BUILD_START=3
-[[ "$(cut -d' ' -f4 "$FIX/builds" | paste -sd' ')" == "pre-land full" ]] || fail "builds: $(cat "$FIX/builds")"
-has "$OUT" "waiting for the pre-land gates on main ${m:0:7} of #4 (not started, triggered"
-has "$OUT" "): no other land to stage"
-has "$OUT" "#4: its pre-land gate on main ${m:0:7} has no verdict (no runner: "
-lacks "$OUT" "#4: held"
-[[ "$(landed f4.txt)" == 4 ]] || fail "main lacks f4.txt"
-main_green
 pass
 
 # The gate map's pre-land names no paths: no path calls for it.
@@ -6364,18 +4137,17 @@ pass
 # On a project's own VM, looper-vm's parent starts each report with LOOPER_VM
 # set: its list names the runs a stopped VM left, SIGTERM (the VM stopping) is
 # a checkpoint and the run's end, its next run resumes from the forge alone,
-# the clones share one git object store, and a --build is a local build. Their
-# lands queue with the manager (LOOPER_VM_MR=0): alpha is pinned (looper#73),
+# the clones share one git object store, and a --build is a local build. Here
+# their merge requests are off (LOOPER_VM_MR=0): alpha is pinned (looper#73),
 # and a merge request's local build, through a stub, is vm-mr-*'s (looper#250).
 VMS=(LOOPER_VM="$ROOT/looper-vm" LOOPER_VM_MR=0)
 
 # Its list: the ready issues, then those a stopped VM left (approved,
-# looper:in-progress, otherwise ready), not one landing (the manager's verdict
-# frees it), stuck or blocked. Outside a VM, none of them.
+# looper:in-progress, otherwise ready), not one stuck or blocked. Outside a VM,
+# none of them.
 scenario vm-list
 issue alpha 4 OPEN approved,bug,looper:in-progress "Fix it."
 issue alpha 5 OPEN approved,bug "Fix it too."
-issue alpha 6 OPEN approved,bug,looper:in-progress,looper:landing "Landing."
 issue alpha 7 OPEN approved,bug,looper:in-progress,looper:stuck "Stuck."
 issue alpha 8 OPEN approved,bug,looper:in-progress "Blocked-by: #5"
 issue alpha 9 OPEN bug,looper:in-progress "Not approved."
@@ -6395,16 +4167,15 @@ pass
 scenario vm-list-search
 issue alpha 4 OPEN approved,bug,looper:in-progress "Fix it."
 issue alpha 5 OPEN approved,bug "Fix it too."
-issue alpha 6 OPEN approved,bug,looper:in-progress,looper:landing "Landing."
 issue alpha 7 OPEN approved,bug,looper:in-progress,looper:stuck "Stuck."
 issue alpha 8 OPEN approved,bug,looper:in-progress "Blocked-by: #5"
 issue alpha 10 OPEN approved,bug,looper:merge-request "Its merge request merged."
 issue alpha 11 OPEN approved,bug,looper:merge-request "Its merge request merged."
 issue beta 3 OPEN approved,bug "Another repository's."
 jq -s 'map({repository: {name: (if .title == "Issue 3" then "beta" else "alpha" end)}, number, labels, body, createdAt})' \
-  "$FIX"/issues/alpha-{4,5,6,7,8,10,11}.json "$FIX/issues/beta-3.json" > "$FIX/search.json"
+  "$FIX"/issues/alpha-{4,5,7,8,10,11}.json "$FIX/issues/beta-3.json" > "$FIX/search.json"
 issue alpha 10 OPEN approved,bug "Its merge request merged."
-rm "$FIX"/issues/alpha-{4,6,7,8}.json "$FIX/issues/beta-3.json"
+rm "$FIX"/issues/alpha-{4,7,8}.json "$FIX/issues/beta-3.json"
 mv "$FIX/issues/alpha-5.json" "$FIX/alpha-5.json"
 list "${VMS[@]}" LOOPER_LIST_ISSUES="$FIX/search.json"
 [[ "$OUT" == $'5\n4' ]] || fail "listed: $OUT"
@@ -6453,8 +4224,7 @@ list "${VMS[@]}"
 : > "$FIX/prompts"
 cat > "$FIX/claude.sh" <<'EOS'
 cat a.txt b.txt > "$FIX/checkout"
-git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --land --wait --gates true
-jq '.state = "CLOSED"' "$FIX/issues/alpha-4.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-4.json"
+git add -A && git commit -q -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --checkpoint "b.txt committed; left: its merge request"
 EOS
 run "${VMS[@]}"
 has "$OUT" "is looper:in-progress, but no other report job of it is active: its run is gone; this job resumes it"
@@ -6462,7 +4232,8 @@ has "$OUT" "resuming #4 from looper/alpha-4"
 [[ "$(cat "$FIX/checkout")" == $'x\ny' ]] || fail "not resumed from the checkpoint: $(cat "$FIX/checkout")"
 has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "a.txt written; left: b.txt, close it"
 [[ "$(labels alpha 4)" == approved,bug ]] || fail "labels $(labels alpha 4)"
-[[ "$(origin show main:b.txt)" == y ]] || fail "work not on main"
+[[ "$(origin show looper/alpha-4:b.txt)" == y ]] || fail "work not on the branch"
+main_unchanged
 pass
 
 # Two reports at once share one git object store on the cache: made once (a
@@ -6474,12 +4245,10 @@ issue alpha 5 OPEN approved,bug "Fix it too."
 STORE="$FIX/cache/git/alpha.git"
 cat > "$FIX/claude.sh" <<'EOS'
 cat .git/objects/info/alternates > "$FIX/alternates-$ISSUE"
-echo "$ISSUE" > "n-$ISSUE.txt" && git add -A && git commit -qm "fix $ISSUE" && "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --land --wait --gates true
+echo "$ISSUE" > "n-$ISSUE.txt" && git add -A && git commit -qm "fix $ISSUE" && "$ROOT/repo-looper" --repo alpha --issue "$ISSUE" --checkpoint "n-$ISSUE.txt committed"
 EOS
-close_all
 reports "${VMS[@]}" LOOPER_GIT_STORE="$STORE" -- 4 5
-closed 4; closed 5
-[[ "$(landed n-4.txt) $(landed n-5.txt)" == "4 5" ]] || fail "main: $(origin log --oneline main)"
+[[ "$(origin show looper/alpha-4:n-4.txt) $(origin show looper/alpha-5:n-5.txt)" == "4 5" ]] || fail "the branches: $(origin branch)"
 [[ "$(grep -c "^$STORE.new --bare\$" "$FIX/clones")" == 1 ]] || fail "the store made: $(cat "$FIX/clones")"
 for n in 4 5; do
   has "$(cat "$FIX/clones")" "$FIX/work/alpha/issues/$n --reference-if-able $STORE"
@@ -6558,18 +4327,6 @@ pass
 # opened, with its evidence (the commit, its base, the gate set, the verdict,
 # the log, and the line a merger reads). Red opens nothing and says why; the
 # issue is looper:merge-request while it is open, never the manager's.
-vm_stub() { # [exit code]: looper-vm build, writing its verdict
-  cat > "$FIX/vm-stub" <<EOS
-#!/usr/bin/env bash
-[[ "\$1" == build ]] || exit 9
-echo "\$*" >> "\$FIX/vm-builds"
-while (( \$# )); do [[ "\$1" == --log ]] && log="\$2"; shift; done
-if [[ "${1:-0}" == 0 ]]; then echo "verdict: success: the gates docs passed" >> "\$log"
-else { echo "notes.md holds red"; echo "verdict: failure: fail: the gates docs (gates.yaml) exited 1"; } >> "\$log"; exit 1; fi
-EOS
-  chmod +x "$FIX/vm-stub"
-}
-pr_of() { cat "$FIX/pulls/alpha-$1.json"; } # k
 
 scenario vm-mr-red
 pin_seed; build_model notes.md "red docs"; vm_stub 1
@@ -6662,18 +4419,19 @@ has "$pr" "This issue's merge request, #101 (https://github.com/tacplus-dev/alph
 has "$pr" "--pr-text 101"
 pass
 
-# LOOPER_VM_MR=0 (the hub's switch): the land is queued with the manager, as
-# before, its own gates built locally first (looper#247).
+# LOOPER_VM_MR=0 (the hub's switch): its --land refuses, as off a VM, and
+# builds nothing (looper#273: no manager queues it).
 scenario vm-mr-off
 pin_seed; build_model notes.md "the docs"; vm_stub
-m="$(origin rev-parse main)"
 run LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1 LOOPER_VM_MR=0
 l="$(cat "$FIX/land-4")"
-has "$l" "your land's own gates (gates.yaml's docs) on your commits rebased on main ${m:0:7}: green already, in this run's local build of $(cut -c1-7 "$FIX/head") (the same tree, the same gates): not built again"
-has "$l" "The manager merged"
-[[ "$(grep -c -- "--gates docs --base $m " "$FIX/vm-builds")" == 1 ]] || fail "the same tree was built again: $(cat "$FIX/vm-builds")"
+has "$l" "nothing opened: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this looper VM's merge requests are off (LOOPER_VM_MR=0)."
+has "$l" "rc 1"
+[[ "$(wc -l < "$FIX/vm-builds")" == 1 ]] || fail "the land built: $(cat "$FIX/vm-builds")"
 ! compgen -G "$FIX/pulls/*.json" >/dev/null || fail "a merge request opened: $(ls "$FIX/pulls")"
-has "$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)" "It queues your commits with the repository's manager"
+lacks "$(labels alpha 4)" "looper:merge-request"; main_unchanged
+pr="$(cat "$FIX"/project/looper-runs/*-issue-4/prompt.md)"
+has "$pr" "cannot land them"; lacks "$pr" "It queues your commits with the repository's manager"
 pass
 
 # Built on main-green, never main's tip: only the report's own commits, onto
@@ -6692,6 +4450,85 @@ sha="$(origin rev-parse refs/heads/looper/mr-alpha-4)"
 has "$(jq -r .body "$FIX/pulls/alpha-101.json")" "<!-- looper-mr issue=4 sha=$sha base=$g gates=docs -->"
 has "$(cat "$FIX/vm-builds")" "--sha $sha --gates docs --base $g "
 [[ "$(origin rev-parse main)" == "$m" ]] || fail "main moved"
+pass
+
+# A merge request's rebase onto main (looper#70, looper#250): the append-only
+# logs loopers write never conflict (looper#105): main and the branch both
+# appended to PROPOSALS.md and HISTORY.md, and the rebase keeps both entries,
+# main's first (git's union merge, from the looper's own attributes: the
+# repository carries no .gitattributes).
+mr_land() { echo '"$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"' >> "$FIX/claude.sh"; }
+mr_main() { git -C "$FIX/origin.git" show "refs/heads/looper/mr-alpha-4:$1"; } # a file of the merge request
+scenario mr-unions-logs
+pin_seed; vm_stub
+printf '# Proposals\n\n- base\n' > "$FIX/seed/PROPOSALS.md"; printf '# History\n\n- base\n' > "$FIX/seed/HISTORY.md"
+git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm logs; git -C "$FIX/seed" push -q origin main
+cat > "$FIX/claude.sh" <<'EOS'
+printf -- '- mine\n' >> PROPOSALS.md && git add -A && git commit -qm "fix 4: a proposal"
+printf -- '- mine\n' >> HISTORY.md && echo x > x.txt && git add -A && git commit -qm "fix 4: history"
+(cd "$FIX/seed" && git pull -q && printf -- '- theirs\n' >> PROPOSALS.md && printf -- '- theirs\n' >> HISTORY.md && git add -A && git commit -qm "main: logs" && git push -q origin main)
+EOS
+mr_land
+run_vm
+has "$(cat "$FIX/land-4")" "opened: the merge request #101"; has "$(cat "$FIX/land-4")" "rc 0"
+[[ "$(mr_main PROPOSALS.md)" == $'# Proposals\n\n- base\n- theirs\n- mine' ]] || fail "PROPOSALS.md: $(mr_main PROPOSALS.md)"
+[[ "$(mr_main HISTORY.md)" == $'# History\n\n- base\n- theirs\n- mine' ]] || fail "HISTORY.md: $(mr_main HISTORY.md)"
+[[ "$(mr_main x.txt)" == x ]] || fail "x.txt: $(mr_main x.txt)"
+[[ "$(origin rev-parse looper/mr-alpha-4~2)" == "$(origin rev-parse main)" ]] || fail "not on main: $(origin log --oneline looper/mr-alpha-4)"
+[[ -z "$(origin ls-tree looper/mr-alpha-4 .gitattributes)" ]] || fail "it carries a .gitattributes"
+pass
+
+# The union is for those two logs alone: a conflict in any other file beside
+# them opens nothing, naming only that file, and exits 3.
+scenario mr-unions-logs-only
+pin_seed; vm_stub
+printf -- '- base\n' > "$FIX/seed/PROPOSALS.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm logs; git -C "$FIX/seed" push -q origin main
+cat > "$FIX/claude.sh" <<'EOS'
+printf -- '- mine\n' >> PROPOSALS.md && echo mine > a.txt && git add -A && git commit -qm "fix 4"
+(cd "$FIX/seed" && git pull -q && printf -- '- theirs\n' >> PROPOSALS.md && echo theirs > a.txt && git add -A && git commit -qm "main" && git push -q origin main)
+EOS
+mr_land
+run_vm
+has "$(cat "$FIX/land-4")" "conflict in: a.txt. Rebase them yourself"; has "$(cat "$FIX/land-4")" "rc 3"
+lacks "$(cat "$FIX/land-4")" "PROPOSALS.md."
+! compgen -G "$FIX/pulls/*.json" >/dev/null || fail "a merge request opened"
+[[ ! -e "$FIX/vm-builds" ]] || fail "built: $(cat "$FIX/vm-builds")"
+pass
+
+# A conflict only in generated files is resolved by regenerating them
+# (generated.yaml's command, main's side first), never a hand merge.
+scenario mr-regenerates-lock
+pin_seed; vm_stub
+mkdir -p "$FIX/seed/deps"; echo base > "$FIX/seed/deps/base"
+printf '#!/usr/bin/env bash\nls deps | sort > app.lock\n' > "$FIX/seed/gen.sh"; chmod +x "$FIX/seed/gen.sh"
+printf '# The generated files.\napp-lock:\n  run: ./gen.sh\n  paths: [app.lock]\n' > "$FIX/seed/generated.yaml"
+(cd "$FIX/seed" && ./gen.sh); git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm "lock"; git -C "$FIX/seed" push -q origin main
+cat > "$FIX/claude.sh" <<'EOS'
+echo x > deps/mine && ./gen.sh && git add -A && git commit -qm "fix 4"
+(cd "$FIX/seed" && git pull -q && echo y > deps/theirs && ./gen.sh && git add -A && git commit -qm "main: theirs" && git push -q origin main)
+EOS
+mr_land
+run_vm
+has "$(cat "$FIX/land-4")" "opened: the merge request #101"; has "$(cat "$FIX/land-4")" "rc 0"
+[[ "$(mr_main app.lock)" == $'base\nmine\ntheirs' ]] || fail "app.lock: $(mr_main app.lock)"
+[[ "$(mr_main deps/theirs)" == y && "$(mr_main deps/mine)" == x ]] || fail "deps: $(origin ls-tree -r --name-only looper/mr-alpha-4)"
+pass
+
+# A report's STATE.md change is its last commit, of its own (looper#131): when
+# STATE.md is its rebase's only conflict, that commit is dropped, main's
+# STATE.md kept, and the merge request carries the rest.
+scenario mr-drops-state-md
+pin_seed; vm_stub
+printf '# State\n\nbase\n' > "$FIX/seed/STATE.md"; git -C "$FIX/seed" add -A; git -C "$FIX/seed" commit -qm state; git -C "$FIX/seed" push -q origin main
+cat > "$FIX/claude.sh" <<'EOS'
+echo 4 > four.txt && printf '# State\n\nfour\n' > STATE.md && git add -A && git commit -qm "fix 4"
+(cd "$FIX/seed" && git pull -q && printf '# State\n\nfive\n' > STATE.md && git commit -qam "main: state" && git push -q origin main)
+EOS
+mr_land
+run_vm
+has "$(cat "$FIX/land-4")" "opened: the merge request #101"; has "$(cat "$FIX/land-4")" "rc 0"
+[[ "$(mr_main four.txt)" == 4 && "$(mr_main STATE.md)" == $'# State\n\nfive' ]] || fail "the merge request: $(origin show --stat looper/mr-alpha-4)"
+[[ "$(origin log --format=%s main..looper/mr-alpha-4)" == "fix 4" ]] || fail "its commits: $(origin log --oneline main..looper/mr-alpha-4)"
 pass
 
 # One run per issue (looper#250): another run's live claim on the forge holds
@@ -6781,21 +4618,23 @@ base="$(origin rev-parse main)"
 git -C "$FIX/seed" checkout -q -b mr && echo "the critical path" > "$FIX/seed/ROADMAP.md" && git -C "$FIX/seed" add -A &&
   git -C "$FIX/seed" commit -qm roadmap && git -C "$FIX/seed" push -q origin mr
 head="$(origin rev-parse mr)"
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 4 "$base" "$head" 2>&1)" || { echo "$OUT"; fail "#4 refused"; }
-rc=0; OUT="$(looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 5 "$base" "$head" 2>/dev/null)" || rc=$?
+OUT="$(looper -- --repo alpha --roadmap-allowed 4 "$base" "$head" 2>&1)" || { echo "$OUT"; fail "#4 refused"; }
+rc=0; OUT="$(looper -- --repo alpha --roadmap-allowed 5 "$base" "$head" 2>/dev/null)" || rc=$?
 (( rc == 1 )) || fail "#5: exit $rc"; [[ "$OUT" == "#5's text does not say it is at Jody's request" ]] || fail "#5: $OUT"
-rc=0; looper "${RETIRED[@]}" -- --repo alpha --roadmap-allowed 5 main "$head" >/dev/null 2>&1 || rc=$?
+rc=0; looper -- --repo alpha --roadmap-allowed 5 main "$head" >/dev/null 2>&1 || rc=$?
 (( rc == 2 )) || fail "a base that is no commit: exit $rc"
 [[ ! -e "$FIX/work/alpha/checkout" ]] || fail "it made a checkout"
 pass
 
-# --manage, --verdict and --merge, as a job an old CI file still plans: they
-# say so and exit 0, touching nothing.
+# --manage, --verdict, --merge and --wait are gone (looper#273 step 2): each
+# is an unknown argument, and touches nothing.
 scenario retired-modes
-for m in --manage "--verdict $FIX/verdict" "--merge $FIX/verdict"; do
-  # shellcheck disable=SC2086 # the mode and its directory, two words
-  OUT="$(looper "${RETIRED[@]}" -- --repo alpha $m 2>&1)" || { echo "$OUT"; fail "$m exited non-zero"; }
-  has "$OUT" "the managers are retired (looper#273)"; has "$OUT" "${m%% *} does nothing"
+for m in "--manage|--manage" "--verdict $FIX/verdict|--verdict" "--merge $FIX/verdict|--merge" "--issue 4 --land --wait|--wait"; do
+  rc=0
+  # shellcheck disable=SC2086 # the mode and its arguments, words
+  OUT="$(looper -- --repo alpha ${m%|*} 2>&1)" || rc=$?
+  (( rc != 0 )) || fail "${m%|*} exited 0: $OUT"
+  has "$OUT" "unknown argument: ${m#*|} (see --help)"
 done
 main_unchanged
 [[ ! -e "$FIX/work/alpha/checkout" && ! -e "$FIX/verdict" ]] || fail "a retired mode touched its checkout or verdict"
@@ -6804,9 +4643,9 @@ pass
 # --land outside a looper VM queues nothing: no manager takes it.
 scenario retired-land
 echo 'git commit -q --allow-empty -m fix && "$ROOT/repo-looper" --repo alpha --issue 4 --land --gates true > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"' >> "$FIX/claude.sh"
-run_alone "${RETIRED[@]}"
+run_alone
 l="$(cat "$FIX/land-4")"
-has "$l" "nothing queued: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this run is on no looper VM."
+has "$l" "nothing opened: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this run is on no looper VM."
 has "$l" "rc 1"; lacks "$l" "queued: the manager of"
 ! origin cat-file -e looper/alpha-4:.looper/land 2>/dev/null || fail "a land queued: $(origin show looper/alpha-4:.looper/land)"
 lacks "$(labels alpha 4)" "looper:landing"
@@ -6820,7 +4659,7 @@ pass
 scenario retired-history
 templates; : > "$FIX/scan.sh"
 report "Done, closing."; close_it
-run_alone "${RETIRED[@]}"
+run_alone
 [[ "$(origin show looper/alpha-4:.looper/history)" =~ ^-\ [0-9-]{10}\ looper\ issue\ Issue\ 4\ \(#4\)$ ]] || fail "the line: $(origin show looper/alpha-4:.looper/history 2>&1)"
 ! origin cat-file -e looper/alpha-4:.looper/land 2>/dev/null || fail "queued with a manager"
 lacks "$(labels alpha 4)" "looper:landing"
@@ -6830,7 +4669,7 @@ main_unchanged
 GIT_COMMITTER_DATE=2026-01-01T00:00:00Z git -C "$FIX/seed" commit -q --allow-empty -m old --date=2026-01-01T00:00:00Z
 git -C "$FIX/seed" tag v0.9.0 && git -C "$FIX/seed" push -q origin main v0.9.0
 git -C "$FIX/seed" commit -q --allow-empty -m new && git -C "$FIX/seed" tag v1.2.3 && git -C "$FIX/seed" push -q origin main v1.2.3
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 h="$(history)"
 has "$h" "# HISTORY: alpha"; has "$h" "looper issue Issue 4 (#4)"; has "$h" "looper release v1.2.3 ("; lacks "$h" "v0.9.0"
 [[ "$(grep -c '^- ' <<<"$h")" == 2 ]] || fail "HISTORY.md: $h"
@@ -6841,7 +4680,7 @@ origin cat-file -e main:PROPOSALS.md || fail "no PROPOSALS.md"
 ! origin rev-parse -q --verify refs/heads/looper/alpha-4 >/dev/null || fail "the branch is left"
 has "$OUT" "#4: its HISTORY.md line is on main: deleted looper/alpha-4"
 m="$(origin rev-parse main)"; rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ "$(origin rev-parse main)" == "$m" ]] || fail "the next night changed main: $(origin log --oneline main)"
 pass
 
@@ -6849,36 +4688,11 @@ pass
 scenario retired-history-reopened
 templates; : > "$FIX/scan.sh"
 report "Done, closing."; close_it
-run_alone "${RETIRED[@]}"
+run_alone
 issue alpha 4 OPEN approved,bug "Fix it, again."
 b="$(origin rev-parse looper/alpha-4)"
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 lacks "$(history)" "looper issue"; [[ "$(origin rev-parse looper/alpha-4)" == "$b" ]] || fail "the branch moved"
-pass
-
-# Lands queued with a manager before the retirement: a queued HISTORY.md line
-# is the scan's like any other; every issue looper:landing is freed, and one
-# whose branch holds a queued land told once that --land again opens a merge
-# request; its branch kept.
-scenario retired-landing-queued
-templates; : > "$FIX/scan.sh"
-issue alpha 4 OPEN approved,bug,looper:landing "Fix it."; issue alpha 6 CLOSED approved,bug,looper:landing "Done."
-issue alpha 7 OPEN approved,bug,looper:landing "Stale: nothing queued."
-queued_on() { # issue file content [history line]
-  git -C "$FIX/seed" checkout -q -B "q$1" main && mkdir -p "$FIX/seed/.looper" && printf 'id=x-%s\nstate=queued\n' "$1" > "$FIX/seed/.looper/land" &&
-    echo "$3" > "$FIX/seed/$2" && { [[ -z "${4:-}" ]] || echo "$4" > "$FIX/seed/.looper/history"; } &&
-    git -C "$FIX/seed" add -Af && git -C "$FIX/seed" commit -qm "q$1" && git -C "$FIX/seed" push -q origin "q$1:refs/heads/looper/alpha-$1" &&
-    git -C "$FIX/seed" checkout -q main && rm -rf "$FIX/seed/.looper"
-}
-queued_on 4 fix.txt fix; queued_on 6 .looper/x x "- 2026-11-29 looper issue Issue 6 (#6)"
-b4="$(origin rev-parse looper/alpha-4)"
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
-has "$(history)" "- 2026-11-29 looper issue Issue 6 (#6)"
-for n in 4 6 7; do [[ "$(labels alpha $n)" == approved,bug ]] || fail "#$n labels $(labels alpha $n)"; done
-has "$(cat "$FIX/comments")" "alpha#4 Its land queued on \`looper/alpha-4\` will not be merged: the managers are retired (looper#273)."
-[[ "$(grep -c 'the managers are retired' "$FIX/comments")" == 1 ]] || fail "told more than #4: $(cat "$FIX/comments")"
-[[ "$(origin rev-parse looper/alpha-4)" == "$b4" ]] || fail "#4's branch moved"
-! origin rev-parse -q --verify refs/heads/looper/alpha-6 >/dev/null || fail "#6's branch is left"
 pass
 
 # The relock is a merge request (looper#273): the commit on main pushed to the
@@ -6891,7 +4705,7 @@ printf 'FROM ghcr.io/tacplus-dev/base:nonroot@%s\n' "$(dg b)" > "$FIX/seed/Docke
 git -C "$FIX/seed" add -A && git -C "$FIX/seed" commit -qm pinned && git -C "$FIX/seed" push -q origin main
 mkdir -p "$FIX/registry/tacplus-dev/base"; dg d > "$FIX/registry/tacplus-dev/base/nonroot"
 main0="$(origin rev-parse main)"
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 [[ "$(labels alpha 5)" == "approved,bug,looper:merge-request" ]] || fail "#5 labels $(labels alpha 5)"
 [[ "$(origin rev-parse main)" == "$main0" ]] || fail "the scan moved main: $(origin log --oneline main)"
 ! origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "a land's branch: $(origin log --oneline looper/alpha-5)"
@@ -6905,7 +4719,7 @@ b="$(jq -r .body <<<"$pr")"; has "$b" "- Dockerfile: ghcr.io/tacplus-dev/base:no
 has "$(body alpha 5)" "The looper opens it as this issue's merge request"
 has "$OUT" "maintenance: the merge request #101 of looper/mr-alpha-5 for #5, https://github.com/tacplus-dev/alpha/pull/101"
 rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$OUT" "maintenance: #5's merge request is open: left to it (looper#273)"
 [[ "$(origin rev-parse refs/heads/looper/mr-alpha-5)" == "$sha" ]] || fail "pushed again"
 [[ ! -e "$FIX/pulls/alpha-102.json" && ! -e "$FIX/issues/alpha-6.json" ]] || fail "opened or filed again"
@@ -6933,7 +4747,7 @@ dg c > "$FIX/registry/tacplus-dev/tacplus/build/2.6.13"; dg b > "$FIX/registry/t
 echo "$N" > "$FIX/main-green"; printf '# The CI image.\nbuild_image: %s:20261201-2222222@%s\n' "$B" "$(dg e)" > "$FIX/tacplus-lock/$N"
 echo ahead > "$FIX/compare/$O...$N"; echo ahead > "$FIX/compare/1111111...$N"
 main0="$(origin rev-parse main)"
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
 [[ "$(cat "$d/relock-main.txt")" == "tacplus.lock: tacplus main 111111111111 → 222222222222 (https://github.com/tacplus-dev/tacplus/compare/$O...$N)
 tacplus.lock: $B:20261130-1111111@$(dg a) → $B:20261201-2222222@$(dg e) (tacplus main 111111111111 → 222222222222)
@@ -6962,26 +4776,26 @@ has "$b" "- tacplus.lock: tacplus main 111111111111 → 222222222222"; lacks "$b
 has "$(cat "$d/prompt.md")" "Pins following tacplus main ($d/relock-main.txt): the looper opened their relock as a merge request of its own"
 # The same range the next night: left to the open one.
 rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$OUT" "relock: tacplus main 111111111111...222222222222 is open already (#101): left to it"
 [[ "$(origin rev-parse refs/heads/looper/relock-main)" == "$sha" ]] || fail "pushed again"
 # Closed red (the merger's mark on it): not made again on that range.
 jq '.state = "closed"' "$FIX/pulls/alpha-101.json" > "$FIX/x" && mv "$FIX/x" "$FIX/pulls/alpha-101.json"
 jq -n '{number: 101, title: "Relock", state: "CLOSED", labels: [], body: "", comments: [{body: "The relock broke it.\n<!-- looper-merger: relock red h -->"}]}' > "$FIX/issues/alpha-101.json"
 rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$OUT" "relock: tacplus main 111111111111...222222222222 came back red already (#101): left until main-green moves"
 [[ "$(origin rev-parse refs/heads/looper/relock-main)" == "$sha" && ! -e "$FIX/pulls/alpha-102.json" ]] || fail "made again on a red range"
 # Closed for a conflict (no red mark): made again on main.
 jq '.comments = [{body: "<!-- looper-merger: relock closed h -->"}]' "$FIX/issues/alpha-101.json" > "$FIX/x" && mv "$FIX/x" "$FIX/issues/alpha-101.json"
 rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$(jq -r .body "$FIX/pulls/alpha-102.json")" "<!-- looper-relock-main old=$O new=$N -->"
 jq '.state = "closed"' "$FIX/pulls/alpha-102.json" > "$FIX/x" && mv "$FIX/x" "$FIX/pulls/alpha-102.json"
 # main-green moves: relocked again, a new pull request.
 echo "$M" > "$FIX/main-green"; cp "$FIX/tacplus-lock/$N" "$FIX/tacplus-lock/$M"; echo ahead > "$FIX/compare/$O...$M"; echo ahead > "$FIX/compare/1111111...$M"
 rm -rf "$FIX"/project/looper-runs/*-scan
-OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
 has "$(origin show refs/heads/looper/relock-main:tacplus.lock)" "commit: $M"
 has "$(jq -r .body "$FIX/pulls/alpha-103.json")" "<!-- looper-relock-main old=$O new=$M -->"
 # Forward only: main-green behind the pin, or the same, moves nothing; diverged is unread.
@@ -6989,7 +4803,7 @@ for st in behind identical diverged; do
   echo "$st" > "$FIX/compare/$O...$M"; echo "$st" > "$FIX/compare/1111111...$M"
   [[ "$st" != identical ]] || echo "$O" > "$FIX/main-green"
   rm -rf "$FIX"/project/looper-runs/*-scan
-  OUT="$(looper "${RETIRED[@]}" -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
+  OUT="$(looper -- --repo alpha --scan 2>&1)" || { echo "$OUT"; fail "scan exited non-zero"; }
   d="$(ls -d "$FIX"/project/looper-runs/*-scan)"
   [[ ! -s "$d/relock-main.txt" && ! -s "$d/relock.txt" ]] || fail "$st moved: $(cat "$d/relock-main.txt" "$d/relock.txt")"
   [[ ! -e "$FIX/pulls/alpha-104.json" ]] || fail "$st: a pull request opened"
@@ -7011,7 +4825,7 @@ gh issue comment 4 --repo tacplus-dev/alpha --body "Design: do it this way."
 echo "- **A thing** (#4)" >> PROPOSALS.md && git add PROPOSALS.md && git commit -qm "PROPOSALS.md: #4" && "$ROOT/repo-looper" --repo alpha --issue 4 --land > "$FIX/land-4" 2>&1; echo "rc $?" >> "$FIX/land-4"
 EOS
 m="$(origin rev-parse main)"
-run_alone "${RETIRED[@]}" LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1
+run_alone LOOPER_VM="$FIX/vm-stub" LOOPER_BUILD_POLL=1
 l="$(cat "$FIX/land-4")"
 has "$l" "opened: the merge request #101 of looper/alpha-4"; has "$l" "rc 0"; lacks "$l" "nothing queued"
 [[ "$(labels alpha 4)" == "approved,feature,looper:merge-request,needs-decision" ]] || fail "labels $(labels alpha 4)"
