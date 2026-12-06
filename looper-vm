@@ -1163,7 +1163,8 @@ hub_machine() {
   log "the hub of $ORG: Remote Control in $HUB/work, its home and sign-in in $HOME, started again ${RESTART}s after it exits"
   while :; do
     if claude auth status >/dev/null 2>&1 || hub_sign_in; then
-      (cd "$HUB/work" && exec claude remote-control --name "$ORG hub" "${mode[@]}") < /dev/null & RC_PID=$!
+      # Jody decided on 2026-12-06 to answer the consent prompt; the docs give no non-interactive option.
+      (cd "$HUB/work" && exec claude remote-control --name "$ORG hub" "${mode[@]}") <<< "y" & RC_PID=$!
       log "Remote Control started (pid $RC_PID): the session \"$ORG hub\", in claude.ai/code or the Claude app"
       rc=0; wait "$RC_PID" || rc=$?; RC_PID=""
       log "Remote Control exited $rc: started again in ${RESTART}s"
