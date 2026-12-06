@@ -1,400 +1,400 @@
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 2033,2075p repo-looper; grep -n "^approved_issues\|^ready()\|^busy()" -A14 looper-lib.sh | head -60
-< pre_land_report() { # run-dir   local run="$1" main sha out rc=0 b what url   PRE_LANDED=""   main="$(git -C "$CHECKOUT" rev-parse origin/main)"   pre_land_mapped "$main" || return 0   if ! pre_land_tree "$(git -C "$CHECKOUT" rev-parse HEAD)"; then     log "the pre-land gate is not run: rebasing you...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 80,172p looper-build; sed -n 1089,1132p looper-build
-< # once and the rest of the build pool is the lands' (an 18-land batch build # once waited behind six report builds holding every slot ~55 min each). BUILD_REPORT_SLOTS="${BUILD_REPORT_SLOTS:-4}" # The build pool's nodes (looper#209: tacplus's gates pod takes a whole node, # and the spot pool ran 2 w...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 1586,1635p repo-looper; sed -n 1432,1476p repo-looper
-< # counts it (build_verdict, looper#128). A run waiting on one is not idle; one # not started within LOOPER_BUILD_START of its request (the .started file's # time) has no runner (looper#113), and --build has said so: the run is watched # as usual again. Each build's end is recorded in its builds/<id>...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 172,222p looper-build; grep -n "gates)" tests/looper-build.test.sh | head; grep -n "^[a-z_]*() {" tests/looper-build.test.sh | head -30
-< check_inputs() {   [[ "${BUILD_REPO:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && "$BUILD_REPO" != *..* ]] ||     verdict fail "BUILD_REPO '${BUILD_REPO:-}' is not a repository name"   [[ "${BUILD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||     [[ "${1:-}" == plan && -z "${BUILD_SHA:-}" && ("${BUILD_NIGHTLY:-}" == tru...
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' import re p='looper-build'; s=open(p).read() old=s[s.index('  local src="$BUILD_OUT/src" rc=0 changed run what\n  fetch_commit "$src"'):s.index('  built "$src"\n  generated "$src"\n  verdict pass\n}\n')] new='''  local src="$BUILD_OUT/src"   fet...
-<  looper-build | 39 +++++++++++++++++++++++++++++++++------  1 file changed, 33 insertions(+), 6 deletions(-) cmd_gates() {   refuse_write_credentials   check_inputs   mkdir -p "$BUILD_OUT"   check_wanted   local key="${TACPLUS_READER_APP_KEY:-}"   BUILD_GITHUB_TOKEN="$(reader_token '"contents":"read...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='looper-build'; s=open(p).read() s=s.replace('''  [[ -n "${BUILD_SRC:-}" && -d "$BUILD_SRC/.git" || -f "${BUILD_SRC:-}/.git" ]] || verdict fail''','''  [[ -n "${BUILD_SRC:-}" && -e "$BUILD_SRC/.git" ]] || verdict fail''') open(p,'w').write(s) ...
-< [2026-11-24T22:35:53Z] checkpoint of #238 (a step) pushed to looper/looper-238:  3 files changed, 429 insertions(+), 6 deletions(-)
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -n "LOOPER_LIB\|^log()\|^die()" repo-looper looper-lib.sh looper-dispatch | head; sed -n 1,40p looper-pkill
-< repo-looper:256:  LOOPER_RUNNING_COPY="$copy" LOOPER_SELF="${LOOPER_SELF:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")}" LOOPER_LIB="${LOOPER_LIB:-$(dirname "${BASH_SOURCE[0]}")/looper-lib.sh}" exec bash "$copy" "$@" repo-looper:259:source "$LOOPER_LIB" looper-lib.sh...
-> Write /builds/looper/looper/issues/238/looper-vm
-< File created successfully at: /builds/looper/looper/issues/238/looper-vm (file state is current in your context — no need to Read it back)
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -n "^forge_issue_list" -A25 looper-lib.sh | head -40; grep -n "ISSUE_ORDER=" looper-lib.sh
-< 257:forge_issue_list() { # repo state limit fields jq [label...] 258-  local r="$1" st="$2" lim="$3" f="$4" q="$5" l a=() ls=""; shift 5 259-  case "$LOOPER_FORGE" in 260-    github) for l in "$@"; do a+=(--label "$l"); done 261-            gh issue list --repo "$LOOPER_ORG/$r" --state "$st" "${a[@]...
-Now wiring the VM mode into repo-looper: the list with orphans, the orphan rule, the SIGTERM checkpoint, local builds and the shared store.
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='repo-looper'; s=open(p).read() def rep(old,new,count=1):     global s     assert s.count(old)>=1, old[:80]     s=s.replace(old,new,count)  # 1. orphaned in VM mode rep('''orphaned() { # issue   local l jobs   [[ -n "${CI_API_V4_URL:-}" && -n ...
-< 34:LABEL_LANDING="looper:landing"
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='repo-looper'; s=open(p).read() s=s.replace('''  if grep -qxE "$LABEL_STUCK|$LABEL_DECISION|$LABEL_LANDING" <<<"$l"; then return 1; fi   ready "$REPO" "$1" || return 1   # On a looper VM''','''  if grep -qxE "$LABEL_STUCK|$LABEL_DECISION" <<<"...
-< 346:# a looper VM (LOOPER_VM, looper#238), whenever it is otherwise ready. 349:  [[ -n "${LOOPER_VM:-}" || ( -n "${CI_API_V4_URL:-}" && -n "${CI_PROJECT_ID:-}" ) ]] || return 1 357:  [[ -z "${LOOPER_VM:-}" ]] || { ! grep -qx "$LABEL_LANDING" <<<"$l"; return; } 363:# landing), in the order the ready ...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -rn '"repo clone"' tests/ | head; grep -rn "forge_clone" --include=* . | grep -v "^./tests" | head
-< tests/looper-suggest.test.sh:22:  "repo clone") echo "$3" >> "$FIX/cloned"; git clone -q "$FIX/origin.git" "$4" ;; tests/forge.test.sh:50:  "repo clone") git clone -q "https://github.com/$1.git" "$2"; exit 0 ;; tests/repo-looper.test.sh:48:  "repo clone") git clone -q "$FIX/origin.git" "$2"; exit 0 ...
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='looper-lib.sh'; s=open(p).read() s=s.replace('''forge_clone() { # repo dir   case "$LOOPER_FORGE" in     github) gh repo clone "$LOOPER_ORG/$1" "$2" -- --quiet ;;     gitlab) git clone -q "$LOOPER_FORGE_URL/$LOOPER_ORG/$1.git" "$2" ;;   esac ...
-< 413:      PATH="$TMP/bin:$PATH" FIX="$FIX" ROOT="$ROOT" LOOPER_LIB="$ROOT/looper-lib.sh" LOOPER_WORK="$FIX/work" \ 2735:approved="$(LOOPER_LIB="$ROOT/looper-lib.sh" PATH="$TMP/bin:$PATH" FIX="$FIX" bash -c 'source "$LOOPER_LIB"; approved_issues alpha')"
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n '/^pre_land_infra()/,/^}/p' repo-looper; grep -n "BUILD_SAY=\|BUILD_WAIT=\|BUILD_POLL=" repo-looper looper-lib.sh
-< pre_land_infra() { # sha pipeline-id log   local why   if grep -q '^verdict: failure: no security verdict: ' "$3"; then why="$(sed -n 's/^verdict: failure: //p' "$3" | tail -n 1)"   else why="$(build_infra "$1" "$2")" || why="$(build_no_room "$1" "$2")" || return 1; fi   echo "$why" >> "$3" } repo-l...
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n '/^build_infra()/,/^}/p;/^build_no_room()/,/^}/p' repo-looper
-< build_infra() { # sha pipeline-id   local v j f   v="$(build_said "$(build_statuses "$1" "$2")")" || return 1   case "$v" in     "failure: no security verdict: "*) echo "${v#failure: }"; return 0 ;;     "failure: the build failed") ;;     *) return 1 ;;   esac   j="$(build_jobs_all "$2")" || return ...
-= thinking_tokens
-= thinking_tokens
-Wiring the SIGTERM checkpoint and the local build path into repo-looper now.
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='repo-looper'; s=open(p).read() def rep(old,new):     global s     assert s.count(old)==1, old[:100]     s=s.replace(old,new)  # report_job: VM builds rep('''  BUILD_JOBS=""   if build_jobs origin/main; then BUILD_JOBS=1; log "$REPO pins its b...
-< Traceback (most recent call last):   File "<stdin>", line 125, in <module>   File "<stdin>", line 4, in rep AssertionError:       (( rc != 1 )) || ! pre_land_infra ok
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -n "rc != 1 )) || ! pre_land_infra" repo-looper | cat -A | head -3
-< 2100:      (( rc != 1 )) || ! pre_land_infra "$sha" "$(sed -n 's|^the build job .*/pipelines/\([0-9]*\) of .*|\1|p' "$out" | tail -n 1)" "$out" || rc=2$ 2154:      (( rc != 1 )) || ! pre_land_infra "${pr[i]}" "${pp[i]%% *}" "$rec/pre-land.log" || rc=2$ 2683:    (( rc != 1 )) || ! pre_land_infra "${r...
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; fc_dummy=1; history 2>/dev/null | tail -0; echo
-< (Bash completed with no output)
-> Bash mkdir -p /tmp/edits; cat > /tmp/edits/e1.py <<'PYEOF' p='repo-looper'; s=open(p).read() def rep(old,new):     global s     assert s.count(old)==1, old[:100]     s=s.replace(old,new)  rep('''  BUILD_JOBS=""   if build_jobs origin/main; then BUILD_JOBS=1; log "$REPO pins its build image: this report b...
-< ok
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='repo-looper'; s=open(p).read() s=s.replace('''    (( $(date +%s) < t )) || { kill -TERM "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124; }''','''    (( $(date +%s) < t )) || { kill -KILL "$p" 2>/dev/null; wait "$p" 2>/dev/null; return 124...
-< 4582:# held or job-gone. 4841:    report "$n" job-gone
-> Bash cd /builds/looper/looper/issues/238; sed -i '4582s/# held or job-gone./# held, job-gone or vm-stopped (a looper VM stopping, looper#238)./' repo-looper; sed -n 4578,4583p repo-looper; /usr/local/bin/repo-looper --repo looper --issue 238 --checkpoint "looper-vm script written (parent, build, self-tes...
-< # A report's outcome, for its job's log: closed, blocked, # needs-decision, proposed, timeout, land-pending, land-deferred, landed or ended (resumes), waiting (on another run, looper#171, # or until a date, looper#181), backed-off (nothing changed since its previous run, looper#181), stuck, # held, ...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 2385,2410p tests/repo-looper.test.sh; grep -n "\-\-build" tests/repo-looper.test.sh | head -5; grep -n "build.lock" tests/repo-looper.test.sh | head -5
-<     wait "${pids[i]}" || { rc=$?; cat "$FIX"/report-*.log; manager_stop; fail "a report exited $rc$(bound_hit "$rc")"; }   done   manager_wait   OUT="$(cat "$FIX"/report-*.log "$FIX/manager.log")" } manage() { # [VAR=value...]: the manager alone, until nothing is queued   local rc=0   OUT="$(looper ...
-> Bash cd /builds/looper/looper/issues/238; sed -n 3774,3840p tests/repo-looper.test.sh; sed -n 2372,2384p tests/repo-looper.test.sh; grep -n "^PIN_FILES\|PIN_FILES=" repo-looper
-< # Agents never build: in a repository that pins its build image (build.lock, # tacplus.lock), with the build trigger in the job, a report's model has no # container runtime and asks for a build with --build, which its looper starts # (the trigger is never the model's); the manager's gates are a buil...
-= thinking_tokens
-= thinking_tokens
-> Write /builds/looper/looper/issues/238/tests/looper-vm.test.sh
-< File created successfully at: /builds/looper/looper/issues/238/tests/looper-vm.test.sh (file state is current in your context — no need to Read it back)
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; chmod +x looper-vm tests/looper-vm.test.sh; cat tests/hermetic.sh | head -30; timeout 300 tests/looper-vm.test.sh 2>&1 | tail -30
+= task_progress
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bxlebiu3c. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bxlebiu3c.output. You will be notified when it completes. To check interim output, use Rea...
+The full run is still going. I'll wait for its notification.
+> Bash until grep -qE "^EXIT|^FAIL" /tmp/rl/full.log; do sleep 5; done; tail -3 /tmp/rl/full.log
+= task_progress
+= task_started
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_updated
+= task_notification
+= background_tasks_changed
+= task_notification
+< ok retired-propose-vm repo-looper: all scenarios pass EXIT 0
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash sleep 590; echo heartbeat
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bzrtpqxb3. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bzrtpqxb3.output. You will be notified when it completes. To check interim output, use Rea...
+Still waiting on the test sub-agent.
+Both test files are reworked and both pass in full: `bash tests/repo-looper.test.sh` ends with `repo-looper: all scenarios pass`, and `bash tests/forge.test.sh` ends with `forge: all scenarios pass`. I edited only those two files. The full repo-looper run came after your `WORK=` fix; the forge run after the dispatch change. `model-users` is skipped because this sandbox isn't root, so it was only syntax-checked. There's no shellcheck here.
+
+**Harness (`tests/repo-looper.test.sh`)**
+- Every report now runs alone. Removed: `LOOPER_MANAGERS=1`, the unset/set of the deleted `LOOPER_MANAGER_*`, `LOOPER_IMAGE`/`LOOPER_JOB_IMAGE`, `LOOPER_LAND_MINUTES`, `LOOPER_LAND_POLL`, `LOOPER_REPLAN_INTERVAL` variables, `manager_start/wait/stop`, `at_work`, `RETIRED`, `$LAND`, `manage`, `queue`, `verdict`/`merge`, `closing_land`.
+- The harness now also unsets `LOOPER_VM`/`LOOPER_VM_MR`.
+- `push_fix` now means "commit, then a `--checkpoint` step", which is what counts as progress off a VM.
+- `others()` filters only the run's start comment. `reports()` runs several reports at once with no manager.
+- `vm_stub`/`pr_of` moved up to the gate-map section, and a `run_vm` helper was added.
+
+**Deleted**
+- **Manager and train:** the manager scenarios (order, priority-order, priority-unreadable, hub-copy, labels-missing, tacplus-generate, sends-back, state-md-sent-back, red, stale-landing, says-why, job-short, new-image and image-*, report-pending/running, token-422).
+- **Land queueing and verdicts:** slow-start, land-after-report-ended, land-queues-and-ends, blocked-land-pending, no-land-*-unlabels, land-wait-not-idle, land-closes-slow-poll, history-release (the nightly scenario covers release lines).
+- **Split jobs:** split-* (batch, dropped-at-once, priority-*, verdict-green-*, dir-reused, merge-runs-no-repo-code, staging-moved, main-moved-planning, tokens), verdict-new-image, verdict-pin-stops, apps-manager-runs-no-gates, split/manager-roadmap-*.
+- **Yielding to a manager:** report-yields-to-manager-*, report-yields-to-verdict-pending, report-beside-verdict-running, report-beside-manager-*.
+- **The land's rebuilds:** build-job-infra-once/pull/no-verdict/red/no-token, build-queued, build-queued-pool-full/idle, build-cancelled-built-again/twice, build-running-past-bound, build-wait-gate-set.
+- **The train:** all train-* and verdict-unbuilt; gates-budget.
+- **Pre-land gate:** pre-land-report, -report-build, -report-build-set, -train, -train-held, -train-running, -train-all-queued.
+- **Retired:** retired-landing-queued.
+
+**Adapted**
+- **Commit plus checkpoint instead of landing:** resume, killed-run-resumed, job-gone, vm-sigterm, vm-store, reports-in-parallel, labels-missing, model-users. They now assert the work is on `looper/alpha-N` and main is unchanged. `ended-landed` became `ended-committed` and asserts the new rule 5/8 wording.
+- **`closed`:** asserts no comment beyond the run's start.
+- **Closing mid-run:** `land-closes-mid-run` → `closes-mid-run` and `land-closes-no-report` → `closes-no-report`. The issue is now closed directly under the run. I dropped the "Starting." comment, because any comment after start counts as the run's report, so closed-plus-that-comment would stop the run early. It now tests "closed alone is not done".
+- **History:**
+  - `history-closed` asserts the `.looper/history` line is on a branch that is main plus one commit, and that main is untouched.
+  - `history-existing` finishes with `--scan`.
+  - `bug-patch-release` takes its HISTORY lines from `--scan` and now asserts `lacks looper:landing` in the created labels.
+- **ROADMAP.md:**
+  - The followup-* scenarios read the inherited line from the branch.
+  - `followup-inherits` and `followup-roadmap-more` assert `--roadmap-allowed` exits 0 and exits 1 with its reason.
+  - The split/manager refusal cases became one new scenario, `roadmap-allowed-refused` (#4–#9 refused, each with its reason).
+  - `roadmap-others` pushes to `refs/heads/other` instead of landing.
+- **Off-VM `--land` now asserts the refusal (rc 1):** feature-not-on-roadmap, build-job-report, build-job-no-trigger, vm-mr-off (LOOPER_VM_MR=0 is refused and builds nothing).
+- **Build scenarios:** build-job-* lost their manager and land assertions; their `--build` checks are unchanged. unpinned-pin-first keeps only its first half. build-job-report-full now checks that a map with `pre-land` still builds full.
+- **Maintenance as merge requests:** scan-relock, scan-maintenance and scan-pin-from now expect `looper:merge-request`, `looper/mr-alpha-N` and the opened pull request. The merger's merge is simulated with `update-ref`. I dropped `templates` there because the nightly's planning commit would otherwise move main.
+- **scan-gatemiss:** expects nothing filed (flake, possible miss, culprit logged).
+- **gates-*:** moved onto the VM merge-request path, asserting the gate set in the `--land` log and in the PR's evidence.
+- **Small fixes:** apps-identity (no manager token minted), scan-suggestions (recap prompt wording), vm-list and vm-list-search (no `looper:landing` issue), scan-release-red and scan-blocked-on (pull the seed after the nightly commits).
+
+**New**
+- `retired-modes` now asserts `--manage`, `--verdict`, `--merge` and `--wait` each die with "unknown argument: … (see --help)" and touch nothing.
+- `retired-land` already asserted that `--land` off a VM exits 1, pushes no `.looper/land` and adds no label; I kept it with `RETIRED` removed.
+- mr-unions-logs, mr-unions-logs-only (exit 3, conflict in `a.txt` only), mr-regenerates-lock and mr-drops-state-md test `rebase_on_main` through `mr_request`.
+- roadmap-allowed-refused.
+
+**`tests/forge.test.sh`**
+- Removed `LOOPER_MANAGERS=1` and the `--manage` call.
+- The dispatch plan outside the schedule now expects `looper-none:` and no `repo-looper`.
+- GitLab end-to-end now asserts the prompt's "This run is on no looper VM, so it cannot land them", the HISTORY.md line on `looper/tools/looper-21:.looper/history`, and none on main.
+
+**Suspected bugs in `repo-looper` (not worked around)**
+1. **A proposal's PROPOSALS.md entry is lost off a looper VM.** `propose()` (~line 2977) tells the model to "Commit only PROPOSALS.md on $BRANCH … then land it on main: $(land_command)". Off a VM that `--land` calls `land_refused` and exits 1, and `propose` never checkpoints. `feature-not-on-roadmap` shows this: the land prints "nothing queued … rc 1" and main is unchanged.
+2. **Off-VM `land_refused` wording is confusing.** It says "nothing queued: the managers are retired…", and with `LOOPER_VM_MR=0` the prompt's rule 5 says "This run is on no looper VM", even though it is a VM with merge requests off.
+3. **Stale wording.** The scan prompt still says "the looper queues them after you … as one land" and "the maintenance land is #N, already at work". `tacplus_rule` still says "`tacplus` runs in the land's gates only". These describe the merge request now. The tests still pass on this text.
+
+Iteration scratch files (part-runner script and logs) are in `/tmp/rl` and can be deleted.
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+The tests sub-agent is done: both suites pass. It flagged three issues in `repo-looper`. Looking at the proposal-path one first.
+> Bash a=$(grep -n '^propose()' repo-looper | cut -d: -f1); sed -n "$a,$((a+40))p" repo-looper; grep -n "queues them after you\|already at work\|land's gates only\|as one land" repo-looper | cut -c1-200
+< propose() { # issue run-dir limit [why it does not inherit]   local n="$1" run="$2" why="" said=""   if [[ -n "${4:-}" ]]; then     why=" It names a parent, but does not inherit its approval (looper#264): $4. Say so in your proposal."     said=" It names a parent, but does not inherit its approval (...
+> Bash sed -n 5026,5047p repo-looper
+<    tool script installs (\`ci/tools.sh\` or its equivalent under ci/; the finding's \`where\` names the binary, as    \`bin/lego (...)\`). The build image's own packages are item 4's, not yours. For each one: IT   if [[ -n "$MAINT_HELD" ]]; then cat <<IT    the maintenance land is #$MAINT_N, already...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash cat > /tmp/w273/fix9.py <<'PY' p='repo-looper'; s=open(p).read() def rep(old,new,c=1):     global s     assert s.count(old)==c,(old[:60],s.count(old)); s=s.replace(old,new) rep('''$BRANCH, with a message ending with \\`Co-Authored-By: Claude <noreply@anthropic.com>\\`, then land it on main:    $(lan...
+< tests/forge.test.sh:596:grep -qF 'This run is on no looper VM, so it cannot land them' "$FIX/prompt" || fail "the prompt's rule 5: $(grep -n '^5\.' "$FIX/prompt tests/repo-looper.test.sh:913:has "$p" "This run is on no looper VM, so it cannot land them"; has "$p" "the managers that once queued lands...
+> Bash sed -i 's/This run is on no looper VM, so it cannot land them/This run opens no merge request (it is on no looper VM, or its/' tests/forge.test.sh tests/repo-looper.test.sh && sed -i 's/nothing queued: the managers are retired (looper#273)/nothing opened: the managers are retired (looper#273)/; s/th...
+< 1657:scenario feature-not-on-roadmap 3779:has "$p" "Verify what needs no container"; has "$p" "\`tacplus\` runs in no build of this run"; lacks "$p" "limited to"
+> Bash sed -n 1657,1680p tests/repo-looper.test.sh
+< scenario feature-not-on-roadmap templates issue alpha 4 OPEN approved,feature "Add a thing." roadmap "- Other (tacplus-dev/beta#4)" platform "- Elsewhere (tacplus-dev/beta#4, alpha#40)" push_fix; close_it cat > "$FIX/propose.sh" <<'EOS' gh issue comment 4 --repo tacplus-dev/alpha --body "Design: do ...
+Add an assertion that off-VM the proposal prompt says to checkpoint:
+> Bash python3 - <<'PY' p='tests/repo-looper.test.sh'; s=open(p).read() old='''has "$pp" "Do not build it"; has "$pp" "PROPOSALS.md"; has "$pp" "<<issue-text nonce=$NONCE_T author=jody association=MEMBER role=direction>>" pass  # A feature linked from the repository's ROADMAP.md''' new='''has "$pp" "Do not...
+< started 904868
+> Bash bash tests/forge.test.sh 2>&1 | tail -3; grep -rn 'LOOPER_MANAGERS\|looper:landing' --include=*.sh --include=looper-* . 2>/dev/null | grep -v '^./.git' | cut -c1-150 | head
 = task_started
 = task_notification
-< # Copyright (c) 2026 Jody Scott # SPDX-License-Identifier: Apache-2.0 # # Sourced first by a test that must not read the environment it runs in # (looper#103): a looper job's apps (LOOPER_REPORT_*, LOOPER_MANAGER_*), its # job tags (LOOPER_JOB_TAGS_*), gh's configuration (GH_CONFIG_DIR) and git's # ...
+< ok end-to-end (gitlab) ok model-env (gitlab) forge: all scenarios pass ./tests/looper-dispatch.test.sh:778:# looper:landing not in its labels), and each report job found it "no longer ./tests/repo-looper.test.sh:1948:# The labels exist in the repository, looper:landing no more (looper#273). ./tests/...
+= thinking_tokens
+= thinking_tokens
+Forge tests pass. Waiting for the full `repo-looper` suite:
+> Bash until grep -q '^rc=' /tmp/w273/t-rl.log; do sleep 15; done; tail -3 /tmp/w273/t-rl.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bh3ku1hw1. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bh3ku1hw1.output. You will be notified when it completes. To check interim output, use Rea...
+Running the full `repo-looper` suite. I'll commit once it passes.
+= success: Waiting for the two remaining sub-agents (dispatch/CI and the repo-looper tests).
+= usage: {"claude-opus-5-5":{"inputTokens":758,"outputTokens":299929,"cacheReadInputTokens":87782504,"cacheCreationInputTokens":1197412,"webSearchRequests":0,"costUSD":30.674519799999985,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84839,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= success: Waiting for the `repo-looper` test sub-agent.
+= usage: {"claude-opus-5-5":{"inputTokens":758,"outputTokens":299929,"cacheReadInputTokens":87782504,"cacheCreationInputTokens":1197412,"webSearchRequests":0,"costUSD":30.674519799999985,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84839,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= success: Checkpoint pushed (04:59Z). Still waiting on the test sub-agent.
+= usage: {"claude-opus-5-5":{"inputTokens":758,"outputTokens":299929,"cacheReadInputTokens":87782504,"cacheCreationInputTokens":1197412,"webSearchRequests":0,"costUSD":30.674519799999985,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84839,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= success: Still waiting on the test sub-agent.
+= usage: {"claude-opus-5-5":{"inputTokens":758,"outputTokens":299929,"cacheReadInputTokens":87782504,"cacheCreationInputTokens":1197412,"webSearchRequests":0,"costUSD":30.674519799999985,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84839,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= success: Running the full `repo-looper` suite. I'll commit once it passes.
+= usage: {"claude-opus-5-5":{"inputTokens":758,"outputTokens":299929,"cacheReadInputTokens":87782504,"cacheCreationInputTokens":1197412,"webSearchRequests":0,"costUSD":30.674519799999985,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84839,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash tail -4 /tmp/w273/t-rl.log; grep -n FAIL /tmp/w273/t-rl.log | head
+< ok retired-relock-main ok retired-propose-vm repo-looper: all scenarios pass rc=0
+= thinking_tokens
+= thinking_tokens
+The full suite passes. Committing: the code first, then STATE.md alone.
+> Bash git status --short | grep -v '^ M' ; git add -A && git reset -q STATE.md && git commit -q -F - <<'EOF' Delete the managers and the merge train (#273, step 2)  Step 1 (246ce26) stopped the managers behind LOOPER_MANAGERS=1, the hub's rollback. No manager has given a verdict since 2026-11-28, and the ...
+< 9a9b63b STATE: the managers and the merge train deleted (#273) 0c9f67b Delete the managers and the merge train (#273, step 2) 1358490 Merge pull request #383 from tacplus-dev/looper/mr-looper-377
+Now the build job:
+> Bash nohup /usr/local/bin/repo-looper --repo looper --issue 273 --build > /tmp/w273/build.log 2>&1 & echo $!
+< 1092171
+> Bash until ! kill -0 $(pgrep -u looper-273 -f 'issue 273 --build' | head -1) 2>/dev/null || grep -qE '^verdict|no verdict|no runner' /tmp/w273/build.log; do sleep 30; done; tail -5 /tmp/w273/build.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bygu7xtix. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bygu7xtix.output. You will be notified when it completes. To check interim output, use Rea...
+Build job started on commit 9a9b63b; waiting for its verdict.
+= success: Build job started on commit 9a9b63b; waiting for its verdict.
+= usage: {"claude-opus-5-5":{"inputTokens":768,"outputTokens":301335,"cacheReadInputTokens":89342328,"cacheCreationInputTokens":1199731,"webSearchRequests":0,"costUSD":31.033196599999982,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84899,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash tail -5 /tmp/w273/build.log | cut -c1-300
+< fatal: update_ref failed for ref 'refs/looper/looper/looper-273': cannot lock ref 'refs/looper/looper/looper-273': unable to create directory for .git/refs/looper/looper/looper-273 [2026-12-06T05:17:58Z] checkpoint of #273 (a build) pushed to looper/looper-273:  26 files changed, 2243 insertions(+),...
+Build pipeline 3159773908 is running on the full gates; waiting for its verdict.
+= success: Build pipeline 3159773908 is running on the full gates; waiting for its verdict.
+= usage: {"claude-opus-5-5":{"inputTokens":774,"outputTokens":301461,"cacheReadInputTokens":90125856,"cacheCreationInputTokens":1200530,"webSearchRequests":0,"costUSD":31.198838199999983,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":84899,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash tail -8 /tmp/w273/build.log | cut -c1-400
+< fatal: update_ref failed for ref 'refs/looper/looper/looper-273': cannot lock ref 'refs/looper/looper/looper-273': unable to create directory for .git/refs/looper/looper/looper-273 [2026-12-06T05:17:58Z] checkpoint of #273 (a build) pushed to looper/looper-273:  26 files changed, 2243 insertions(+),...
+Red. Finding the gate log:
+> Bash ls -t $LOOPER_RUN/builds/ | head; f=$(ls -t $LOOPER_RUN/builds/*.log 2>/dev/null | head -1); echo $f; grep -n 'FAIL\|expected' "$f" | head -20 | cut -c1-400
+< 20261206T051758Z-1486925290.cancelled 20261206T051758Z-1486925290.started 20261206T051758Z-1486925290.wait 20261206T051758Z-1486925290.taken  grep: : No such file or directory
+= thinking_tokens
+= thinking_tokens
+> Bash grep -rln 'fleet/-/pipelines/77' tests/ ; grep -n 'fleet/-/pipelines/77' tests/repo-looper.test.sh | head -5 | cut -c1-200
+< tests/looper-dispatch.test.sh tests/repo-looper.test.sh 1317:PIPE=https://gitlab.com/tacplus-dev/fleet/-/pipelines/77
+> Bash sed -n 1310,1420p tests/repo-looper.test.sh | grep -n 'scenario\|This issue is n' | head -30
+< 9:scenario waiting-on 37:scenario waiting-on-then-sits 50:scenario waiting-on-refused 77:scenario nothing-to-do
 = thinking_tokens
 = thinking_tokens
 = thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'EOF' p='looper-vm'; s=open(p).read() old='''  mkdir -p "$CACHE/git" "$CACHE/work" "$CACHE/builds" "$CACHE/vm" \\     "$CACHE/deps/go/mod" "$CACHE/deps/go/build" "$CACHE/deps/cargo/registry" "$CACHE/deps/cargo/git" \\     "$CACHE/deps/npm" "$CACHE/dep...
+> Bash grep -n 'read the plan' tests/*.sh | head; 
+< tests/repo-looper.test.sh:1321:echo "\"\$ROOT/repo-looper\" --repo alpha --issue 4 --wait-on $PIPE \"left: read the plan\"" >> "$FIX/claude.sh" tests/repo-looper.test.sh:1327:has "$(origin log -1 --format=%B looper/alpha-4)" "waiting on $PIPE: left: read the plan" tests/repo-looper.test.sh:1339:has ...
+> Bash sed -n 1316,1360p tests/repo-looper.test.sh; git diff 1358490 -- tests/repo-looper.test.sh | grep -n '^[-+]' | sed -n '/waiting-on/,+3p' | head
+< # next run, once it has finished, resumes from the checkpoint, the result named. PIPE=https://gitlab.com/tacplus-dev/fleet/-/pipelines/77 scenario waiting-on mkdir -p "$FIX/pipelines"; echo '{"id": 77, "status": "running"}' > "$FIX/pipelines/77.json" echo 'echo x > a.txt' >> "$FIX/claude.sh" echo "\...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash git show 1358490:tests/repo-looper.test.sh | grep -n 'scenario waiting-on$' -A30 | diff - <(grep -n 'scenario waiting-on$' -A30 tests/repo-looper.test.sh) | head -30; grep -n '^others()' tests/repo-looper.test.sh; git show 1358490:tests/repo-looper.test.sh | grep -n '^others()'
+< 1,31c1,31 < 1352:scenario waiting-on < 1353-mkdir -p "$FIX/pipelines"; echo '{"id": 77, "status": "running"}' > "$FIX/pipelines/77.json" < 1354-echo 'echo x > a.txt' >> "$FIX/claude.sh" < 1355-echo "\"\$ROOT/repo-looper\" --repo alpha --issue 4 --wait-on $PIPE \"left: read the plan\"" >> "$FIX/claud...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+The build's failure is in the `waiting-on` scenario, which I didn't change and which passed locally. I'm checking whether it's flaky or depends on the environment by running that scenario alone.
+> Bash ls /tmp/rl 2>/dev/null | head; head -30 /tmp/rl/*.sh 2>/dev/null | head -40
+< forge.log full.log keep part.log part.sh part.test.sh ==> /tmp/rl/part.sh <== #!/usr/bin/env bash # part.sh FROM_SCENARIO [TO_SCENARIO]: the header and scenarios FROM..TO (exclusive) of the test T=/builds/looper/looper/issues/273/tests/repo-looper.test.sh h=$(grep -n '^scenario pushed-gates-blocked$...
+> Bash cd /tmp/rl && for i in 1 2 3; do bash part.sh waiting-on waiting-on-then-sits && bash part.test.sh 2>&1 | tail -2; done
 = task_started
 = task_notification
-< ok never-blocks ok sigterm ok idle ok idle-not-while-working ok cache-bad ok cache-unwritable ok build-shared ok build-host-path
-= thinking_tokens
-= thinking_tokens
-The looper-vm tests pass (never-blocking parent, SIGTERM within 25s, idle exit, bad cache, two builds sharing the cache). Checkpointing, then adding the repo-looper side scenarios.
-> Bash cd /builds/looper/looper/issues/238; /usr/local/bin/repo-looper --repo looper --issue 238 --checkpoint "tests/looper-vm.test.sh passes (parent never blocks, SIGTERM tree stop <25s, idle exit, bad cache discarded, two local builds share the cache). Left: repo-looper.test.sh scenarios (VM list orphans...
-< [2026-11-24T22:42:50Z] checkpoint of #238 (a step) pushed to looper/looper-238:  8 files changed, 1337 insertions(+), 17 deletions(-)
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; tail -20 tests/repo-looper.test.sh; grep -n "LOOPER_VM\|vm-stopped" tests/repo-looper.test.sh | head
-< c="$(cat "$FIX/comments")" has "$c" "its pre-land gate (gates.yaml's pre-land) failed on its commits rebased on main ${m:0:7}, before any batch (looper#196)" has "$c" "the gates pre-land (gates.yaml) exited 1" origin rev-parse -q --verify refs/heads/looper/alpha-5 >/dev/null || fail "#5's branch is ...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; cat > /tmp/edits/vm-scen.sh <<'EOF'  # --- a looper VM's reports (looper#238) ------------------------------------------- # On a project's own VM, looper-vm's parent starts each report with LOOPER_VM # set: its list names the runs a stopped VM left, SIGTERM (the ...
-< ok
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='tests/repo-looper.test.sh'; s=open(p).read() s=s.replace('''[[ "$(git -C "$STORE" config gc.auto)" == 0 && "$(git -C "$STORE" rev-parse --is-bare-repository)" == true ]] || fail "the store" scenario vm-store-none''','''[[ "$(git -C "$STORE" co...
-< FAIL plan-busy-created: planned: 4  real	0m0.099s user	0m0.042s sys	0m0.060s
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; f=tests/repo-looper.test.sh start=$(grep -n '^# --- a looper VM' $f | cut -d: -f1) { sed -n "1,483p" $f   for fn in list reports manage pin_seed build_model; do sed -n "/^$fn() {/,/^}/p" $f; done   grep -E '^(landed|closed|close_all|jobs)\(\)' $f   sed -n "$((sta...
-< ok vm-list FAIL vm-sigterm: expected "The looper VM of alpha stopped this run: the VM is stopping (SIGTERM: a spot reclaim, or its shutdown). Its work in progress is checkpointed on [`looper/alpha-4`]" in: alpha#4 The looper VM of alpha stopped this run: the VM is stopping (SIGTERM: a spot reclaim, ...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='repo-looper'; s=open(p).read() old='''  local t p rc=0; t=$(( $(date +%s) + $1 )); shift   "$@" & p=$!''' assert old in s s=s.replace(old,'''  local t p rc=0; t=$(( $(date +%s) + $1 )); shift   # As a caller's `if`: set -e does not end the fun...
+< ok waiting-on part done ok waiting-on part done  This issue is now `Waiting-on: https://gitlab.com/tacplus-dev/fleet/-/pipelines/77 (since 2026-12-06T05:34:02Z)` and stays approved: it is worked again once that run has finished (or 6h after the wait began, if it cannot be read or does not end), and ...
+Flaky — reproduced on the third try. Let me see the FAIL line:
+> Bash cd /tmp/rl && for i in 1 2 3 4 5 6; do bash part.test.sh > /tmp/w273/wo.log 2>&1 || { grep -n 'FAIL' /tmp/w273/wo.log | cut -c1-400; break; }; done
 = task_started
 = task_notification
-< ok vm-list ok vm-sigterm ok vm-store ok vm-store-none ok vm-build repo-looper: all scenarios pass  real	0m31.904s user	0m3.155s sys	0m6.989s
+< 1:FAIL waiting-on: unexpected "Waiting-on" in: Fix it. Shell cwd was reset to /builds/looper/looper/issues/273
 = thinking_tokens
 = thinking_tokens
-= thinking_tokens
-VM scenarios pass. Starting the full repo-looper suite in the background while I do gates.yaml, the Dockerfile and docs.
-> Bash cd /builds/looper/looper/issues/238; rm -f tests/.vm-only.test.sh; nohup tests/repo-looper.test.sh > /tmp/rl.log 2>&1 & echo $! > /tmp/rl.pid; which shellcheck && shellcheck -x looper-vm 2>&1 | head -40
-< Exit code 1
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -rln "tests/go-fetch.test.sh" --exclude-dir=.git . ; grep -n "looper-pkill runner-image" Dockerfile
-< ./PROPOSALS.md ./gates.yaml ./README.md ./tests/go-fetch.test.sh 237:COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify tacplus looper-smoke looper-docker looper-docker-broker looper-pkill runner-image /usr/loc...
-> Bash cd /builds/looper/looper/issues/238; grep -n "tests/go-fetch.test.sh" README.md PROPOSALS.md | cut -c1-300
-< README.md:1683:tests/go-fetch.test.sh       # the image build's Go fetches: retried, bounded, over HTTP/1.1; every Go step of the Dockerfile fetches through it, then installs from the module cache (looper#169) PROPOSALS.md:201:  image.yml's Test step does not run `tests/go-fetch.test.sh` (nor severa...
-> Bash cd /builds/looper/looper/issues/238; sed -n 1655,1740p README.md
-< take a fixed finding out, or a new one in, record it again.  **Reports**, the security job's artifact `security/` (90 days): `findings.json` (every finding, normalized: tool, kind, id, aliases, severity, fix, where, title, `scope`, `excepted`, `test`, `blocking`, `new`, `baselined`, `standing`), `fi...
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='gates.yaml'; s=open(p).read() s=s.replace(' && tests/go-fetch.test.sh\n',' && tests/go-fetch.test.sh && tests/looper-vm.test.sh\n',1) s=s.replace('''# The planning files and the docs: what CI checks of them.''','''# The looper VM's parent and ...
-< diff --git a/Dockerfile b/Dockerfile index db84cba..9dec477 100644 --- a/Dockerfile +++ b/Dockerfile @@ -234,7 +234,7 @@ RUN set -eu; python3 -m venv /opt/scanners/venv; \  COPY looper-lib.sh /usr/local/lib/looper/  # The runner VMs' startup-script and bake (runner-image, looper#43).  COPY runner/ /...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; tail -3 /tmp/rl.log; nproc; (tests/looper-build.test.sh > /tmp/lb.log 2>&1; echo "exit $?" >> /tmp/lb.log) & (tests/forge.test.sh > /tmp/fg.log 2>&1; echo "exit $?" >> /tmp/fg.log; tests/looper-suggest.test.sh > /tmp/ls.log 2>&1; echo "exit $?" >> /tmp/ls.log) & ...
-< ok pushed-gates-blocked ok pushed-gates-blocked-same-repo 2 started
-Tests are running in the background; meanwhile I'm writing the README section for looper-vm.
-> Bash cd /builds/looper/looper/issues/238; grep -n "^## Build pipeline\|^### Formal verification\|^### Security checks\|^## Running it" README.md; sed -n 533,560p README.md
-< 1084:## Build pipeline 1286:### Formal verification 1325:### Security checks 1690:## Running it ### Build jobs  **Agents never build: a report requests a build, and the build runs as its own job in a build container** (Jody, 2026-11-03, looper#71; `tacplus-dev/roadmap:decisions/builds-in-containers-...
-> Bash cd /builds/looper/looper/issues/238; cat > /tmp/edits/readme.md <<'EOF' ## The looper VM  **`looper-vm`: the looper that runs on a project's own spot VM** (looper#238; `tacplus-dev/roadmap:decisions/looper-build-vms-2026-11-24.md`, points 2, 3, 5, 9 and 10; the pilot is tacplus). It changes where an...
-< 7:## Shape (Jody, 2026-10-26) 97:## Issues 836:## Planning files 887:## Suggestions 1084:## Build pipeline 1690:## The looper VM 1741:## Running it 2079:## Infrastructure 2356:## Forges 2391:## A SeaBeam instance 2470:## Later # looper  Each tacplus-dev repository works on itself. Work reaches a rep...
+> Bash grep -n 'clear_waits' repo-looper | head; a=$(grep -n '^clear_waits()' repo-looper | cut -d: -f1); sed -n "$((a-6)),$((a+18))p" repo-looper
+< 2709:clear_waits() { # issue 3594:  local waited; waited="$(clear_waits "$n")"   echo "$why" }  # The issue's `Waiting-on:` lines out of its body as its run starts: it is # ready, so every run they name has finished (or was waited on long enough, # waits_over). Prints, for the prompt, each with its ...
 = thinking_tokens
 = thinking_tokens
 = thinking_tokens
 = thinking_tokens
 = thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='repo-looper'; s=open(p).read() old='''    printf '#!/bin/sh\\necho "docker: %s builds in build jobs (looper#71): a report has no container runtime. Build with: %s --repo %s --issue %s --build" >&2\\nexit 125\\n' \\       "$REPO" "$LOOPER_SELF"...
-< Exit code 1 ok
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash for f in /tmp/rl.log /tmp/lb.log /tmp/fg.log /tmp/ls.log; do echo "== $f"; tail -2 $f; done; grep -c "^ok" /tmp/rl.log; grep FAIL /tmp/rl.log /tmp/lb.log
-< == /tmp/rl.log ok blocked-one-closed-of-three ok blocked-one-missing-of-two == /tmp/lb.log ok gates: a fresh pipeline builds; one with no wait, or no creation time, is never abandoned ok gates: gates silent for BUILD_GATES_IDLE are stopped, with a verdict; gates that keep printing are not == /tmp/fg...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; sed -n 726,760p tests/looper-build.test.sh; sed -n 38,60p tests/looper-build.test.sh; grep -n "^NAME=\|NAME=\"gates" tests/looper-build.test.sh | head -5
-< fail() { echo "FAIL $NAME: $*" >&2; for f in "$TMP/err" "$TMP/api.log" "$TMP/docker.log" "$TMP/buildctl.log"; do [[ -f "$f" ]] && cat "$f" >&2; done; exit 1; } pass() { echo "ok $NAME"; } n=0 # The directory a build runs in is a checkout whose own config sends GitHub # another credential, as actions...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -n '^LOCK=\|^DIGEST_A=\|^work=' tests/looper-build.test.sh | head; grep -n 'NAME="gates: ' tests/looper-build.test.sh | head -3
-< 28:DIGEST_A="sha256:$(printf 'a%.0s' {1..64})" 34:work="$TMP/demo"; git init -q "$work" 35:LOCK="tacplus: 2.6.1 874:NAME="gates: the same commit twice gives the same verdict (pass)" 883:NAME="gates: the repository's code sees no job token and no app key, and the key file is gone" 889:NAME="gates: th...
-Adding a gates-local scenario to looper-build's own test, so a change to looper-build alone still exercises it.
-> Bash cd /builds/looper/looper/issues/238; sed -n 870,895p tests/looper-build.test.sh
-< [[ "$(cat "$child/build-verdict")" == pass ]] || fail "child verdict $(cat "$child/build-verdict")" pass  # --- gates ---------------------------------------------------------------------- NAME="gates: the same commit twice gives the same verdict (pass)" build BUILD_SHA="${SHA[pass]}" -- gates 2>"$T...
-> Bash cd /builds/looper/looper/issues/238; sed -n 895,915p tests/looper-build.test.sh
-< NAME="gates: a red gate's verdict ends with the log's last lines, which a report can read (looper#144)" verdict_is "fail: just gates exited 3: a gate fails; error: " [[ "$(wc -l < "$OUT/build-verdict")" == 1 ]] || fail "not one line: $(cat "$OUT/build-verdict")" pass  NAME="gates: a change to a trac...
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='tests/looper-build.test.sh'; s=open(p).read() anchor='''NAME="gates: a change to a tracked file fails the build"''' assert s.count(anchor)==1 add='''# A looper VM's local build (looper#238): the gates of a checkout on disk, in # the image loop...
-< 23:ok gates: a pipeline older than its requester's wait exits at once, abandoned
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash ps -u "$(id -un)" -o pid,ppid,etime,args | grep -E "looper-build.test|repo-looper.test" | grep -v grep | head
-<   15144       1       01:30 bash tests/repo-looper.test.sh   15148   15144       01:30 /usr/bin/bash tests/repo-looper.test.sh   59514   15148       00:02 /usr/bin/bash tests/repo-looper.test.sh
-> Bash tail -5 /tmp/lb.log; cd /builds/looper/looper/issues/238 && (tests/looper-build.test.sh > /tmp/lb2.log 2>&1; echo "exit $?" >> /tmp/lb2.log) & sleep 1; echo
-< ok ci/build.gitlab-ci.yml: pending, plan, report-pass and report-fail on arm64, build-light, and no other job ok plan: the gates job has a build's wait; a nightly's and a release's never ok gates: a tacplus project's gates run the pinned image's own tacplus, not a wrapper that needs Docker tests/loo...
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -n "^- \*\*" STATE.md; wc -c STATE.md; sed -n 1,30p PROPOSALS.md
-< 5:- **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan 8:- **Works:** the kicker (`looper-dispatch`, in the image) runs as the GitLab pipeline's hourly kicker schedule, a 273:- **Released / deployed:** `main` runs as the GitLab pipeline ...
-> Bash cd /builds/looper/looper/issues/238; sed -n 270,290p STATE.md | cut -c1-400; sed -n 3,4p STATE.md
-<   `Blocked-by:` line held (#87), a reference to another org held and never read, GitLab roles for prompt provenance; `looper-dispatch plan` writes the pipeline's child jobs, each where it runs (#84: the reports and manager of a repository whose gates are build jobs on the in-cluster control runner, ...
-= thinking_tokens
-= thinking_tokens
-Writing the PROPOSALS.md follow-ups (they go with the code commit; STATE.md gets its own commit last).
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='PROPOSALS.md'; s=open(p).read() anchor='## Open\n' add='''## Open - **looper-vm's end-to-end run on tacplus** (2026-11-24, #238): the parent, its SIGTERM stop, the resume from the   forge, the shared cache and the local build are tested here w...
-< ok gates: a source credential that can push is refused before any gate runs ok gates: no gates recipe fails ok gates: the gate set asked for, from the commit's gates.yaml, on its base 17
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; grep -c "^pass$" tests/repo-looper.test.sh; /usr/local/bin/looper-trace check 2>&1 | tail -5; grep -n "gates-local" /tmp/lb2.log
-< 231 looper-trace: /builds/looper/looper/issues/238 verdict: pass (0 handlers, 0 findings) 16:ok gates-local: a checkout on disk, its gates and verdict, nothing fetched
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-= thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='looper-vm'; s=open(p).read() old='''  CHILD=(); record   log "stopped in''' assert old in s s=s.replace(old,'''  CHILD=(); [[ -z "${STATE:-}" ]] || record   log "stopped in''') s=s.replace('''LISTER="" LISTED=0 IDLE_SINCE="" STOPPING=""''','''...
+The flaky assertion: after the resumed run, the body still has its `Waiting-on:` line. I'll check whether main's code shows the same flakiness:
+> Bash rm -rf /tmp/w273/main && git worktree add -q /tmp/w273/main 1358490 2>&1 | tail -1; sed "s|/builds/looper/looper/issues/273|/tmp/w273/main|g" /tmp/rl/part.sh > /tmp/w273/part-main.sh && sed -i 's|/tmp/rl/part.test.sh|/tmp/w273/part-main.test.sh|' /tmp/w273/part-main.sh && bash /tmp/w273/part-main.sh...
 = task_started
 = task_notification
-< ok never-blocks ok sigterm ok idle ok idle-not-while-working ok cache-bad ok cache-unwritable ok build-shared ok build-host-path
+< main fails: 0/8
 = thinking_tokens
 = thinking_tokens
 = thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; python3 - <<'PY' p='looper-vm'; s=open(p).read() old='''        [[ -e "$f" && "$f" != *.discarded-* ]] || continue''' assert old in s s=s.replace(old,'''        [[ -e "$f" && "$f" != *.discarded-* && "$f" != "$CACHE/lost+found" ]] || continue   # a new disk's los...
-< ok gates-report: red gates, their reason; none when the gates job left no verdict (its runner lost) ok gates-report: only a nightly's: a build's or a release's gates are no verdict on main  M Dockerfile  M PROPOSALS.md  M README.md  M gates.yaml  M looper-build  M looper-lib.sh  M repo-looper  M tes...
 = thinking_tokens
 = thinking_tokens
-> Bash cd /builds/looper/looper/issues/238; git add -A && git commit -q -F - <<'EOF' looper-vm: the looper of a project's own spot VM (#238)  The decision of 2026-11-24 (looper-build-vms) moves loopers and their builds out of the cluster onto one spot VM per project, tacplus first. looper-vm is that VM's l...
-< 9fc94d6 looper-vm: the looper of a project's own spot VM (#238) started
+Main never fails (0/8); my branch fails about 1 in 3, so my change exposed a race. Digging in:
+> Bash cd /tmp/rl && sed -i "s|TMP=\"\$(mktemp -d)\"; trap 'rm -rf \"\$TMP\"' EXIT|TMP=/tmp/w273/fix; rm -rf \$TMP; mkdir -p \$TMP|" part.test.sh && grep -n '^TMP=' part.test.sh; grep -n 'issue edit\|--body' part.test.sh | head -5
+< 14:TMP=/tmp/w273/fix; rm -rf $TMP; mkdir -p $TMP 106:    --body) body="$2"; has_body=1; shift 2 ;; 118:case "$cmd" in "issue create"|"issue edit"|"issue comment"|"issue close") exec 9>"$FIX/issues.lock"; flock 9 ;; esac 179:  "issue edit") 496:report() { echo "gh issue comment 4 --repo tacplus-dev/a...
+> Bash cd /tmp/rl && sed -n 175,190p part.test.sh
+<       --args "${labels[@]+"${labels[@]}"}" > "$FIX/x-new-$$" && mv "$FIX/x-new-$$" "$FIX/issues/$repo-$n.json"     echo "https://github.com/tacplus-dev/$repo/issues/$n" ;;   "issue view") [[ ! -e "$FIX/slow-view" ]] || { rm -f "$FIX/slow-view"; sleep "$(cat "$FIX/slow-view.s")"; }     [[ -f "$f" ]] ...
+Add an edit trace to the stub (temp copy only) and reproduce:
+> Bash cd /tmp/rl && python3 - <<'PY' p='/tmp/rl/part.test.sh'; s=open(p).read() old='''    [[ -n "$has_body" ]] && t="$(jq --arg b "$body" '.body = $b' <<<"$t")"     save "$t" ;;''' new='''    [[ -n "$has_body" ]] && t="$(jq --arg b "$body" '.body = $b' <<<"$t")"     [[ -z "$has_body" ]] || { echo "$(date...
+= task_started
+= task_notification
+< FAIL waiting-on: unexpected "Waiting-on" in: Fix it. 05:36:10.603416311 pid=1135369 ppid=1135368 Fix it.Waiting-on: https://gitlab.com/tacplus-dev/fleet/-/pipelines/77 (since 2026-12-06T05:36:10Z) :: timeout -k 10 300 gh issue edit 4 --repo tacplus-dev/alpha --body Fix it.  Waiting-on: https://gitla...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n '^run() \|^run_alone() \|^reports() ' -A4 tests/repo-looper.test.sh | head -30
+< 520:run() { # [VAR=value...]: work alpha#4 521-  local rc=0 t=$SECONDS; RUN_DAYS=("$(date -u +%F)") 522-  looper "$@" -- --repo alpha --issue 4 > "$FIX/report-4.log" 2>&1 || rc=$? 523-  REPORT_SECONDS=$(( SECONDS - t )) REPORT_END="$(date -u +%s)" 524-  OUT="$(cat "$FIX/report-4.log")" -- 535:run_al...
+> Bash python3 - <<'PY' p='tests/repo-looper.test.sh'; s=open(p).read() old='''run() { # [VAR=value...]: work alpha#4   local rc=0 t=$SECONDS; RUN_DAYS=("$(date -u +%F)")''' new='''# A run's record is named by the second it starts (<UTC time>-issue-N): a run # starting in the second the last one did would ...
+= task_started
+= task_notification
+< fails 2/10 Shell cwd was reset to /builds/looper/looper/issues/273
+= thinking_tokens
+= thinking_tokens
+Still 2/10, so the shared-directory theory doesn't fully explain it. Tracing again:
+> Bash cd /tmp/rl && sed -i "s|TMP=\"\$(mktemp -d)\"; trap 'rm -rf \"\$TMP\"' EXIT|TMP=/tmp/w273/fix; rm -rf \$TMP; mkdir -p \$TMP|" part.test.sh && python3 - <<'PY' p='/tmp/rl/part.test.sh'; s=open(p).read() old='''    [[ -n "$has_body" ]] && t="$(jq --arg b "$body" '.body = $b' <<<"$t")"     save "$t" ;;...
+= task_started
+= task_notification
+< FAIL waiting-on: unexpected "Waiting-on" in: Fix it. 05:36:50.548022939 Fix it.Waiting-on: https://gitlab.com/tacplus-dev/fleet/-/pipelines/77 (since 2026-12-06T05:36:50Z) :: timeout -k 10 300 gh issue edit 4 --repo tacplus-dev/alpha --body Fix it.  Waiti 05:36:51.086818220 Fix it. :: timeout -k 10 ...
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n 'issue-\$n"\|-issue-' repo-looper | head
+< 28:#   repo-looper --repo NAME --issue-text [REPO#]N   an issue's text and comments as a run's model reads them 53:# decisions/looper-job-per-issue-2026-11-03.md) works its issue in a clone of 180:# request) it reads through --issue-text and --pr-text, in the same blocks 251:    --issue-text) TEXT_R...
+= thinking_tokens
+= thinking_tokens
+> Bash grep -n 'next_second' /tmp/rl/part.test.sh | head; grep -n 'first run\|^run$\|^run ' /tmp/rl/part.test.sh | tail -5
+< 526:next_second() { while [[ "$(date -u +%s)" == "$LAST_RUN_S" ]]; do sleep 0.1; done; LAST_RUN_S="$(date -u +%s)"; } 528:  next_second 544:  next_second 600:run 614:run
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+= thinking_tokens
+The second is taken at the harness's start, but the directory is named a little later, inside `work_issue`. I'll record the second the previous run *ended* instead:
+> Bash python3 - <<'PY' p='tests/repo-looper.test.sh'; s=open(p).read() def rep(o,n):     global s     assert s.count(o)==1,o[:50]; s=s.replace(o,n) rep('''# its outcome files (a Waiting-on its predecessor wrote), so it starts in the # next. The manager's start once spaced them (looper#273). LAST_RUN_S="" ...
+= task_started
+= task_notification
+< fails 0/15 Shell cwd was reset to /builds/looper/looper/issues/273
+= thinking_tokens
+= thinking_tokens
+0/15 now. Running the full suite again before recommitting:
+> Bash git worktree remove -f /tmp/w273/main; bash tests/repo-looper.test.sh > /tmp/w273/t-rl2.log 2>&1; echo rc=$?; tail -2 /tmp/w273/t-rl2.log
+= background_tasks_changed
+= task_started
+< Command running in background with ID: bb8y9iif4. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bb8y9iif4.output. You will be notified when it completes. To check interim output, use Rea...
+The full suite is running with the timing fix.
+= success: The full suite is running with the timing fix.
+= usage: {"claude-opus-5-5":{"inputTokens":822,"outputTokens":312041,"cacheReadInputTokens":99366813,"cacheCreationInputTokens":1221573,"webSearchRequests":0,"costUSD":33.42716559999999,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":89188,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash cat /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/bb8y9iif4.output; cd /builds/looper/looper/issues/273 && git status --short && git reset -q --soft 1358490 && git reset -q STATE.md && git commit -q -C 0c9f67b && g...
+< rc=0 ok retired-propose-vm repo-looper: all scenarios pass  [exited with code 0]  M tests/repo-looper.test.sh 57fa8dc STATE: the managers and the merge train deleted (#273) 21b71c0 Delete the managers and the merge train (#273, step 2) 1358490 Merge pull request #383 from tacplus-dev/looper/mr-loope...
+= thinking_tokens
+= thinking_tokens
+The test fix didn't make it into the index. Redoing:
+> Bash git reset -q --soft 1358490 && git add -A && git reset -q STATE.md && git commit -q -C 21b71c0 && git add STATE.md && git commit -q -C 57fa8dc && git log --oneline -3 --stat | grep -E '^[0-9a-f]{7}|STATE|repo-looper.test' ; git status --short
+< 63b095b STATE: the managers and the merge train deleted (#273)  STATE.md | 23 +++++++++++++---------- 7da18c5 Delete the managers and the merge train (#273, step 2)  tests/repo-looper.test.sh     | 3138 +++++++---------------------------------- 1358490 Merge pull request #383 from tacplus-dev/looper...
+> Bash nohup /usr/local/bin/repo-looper --repo looper --issue 273 --build > /tmp/w273/build2.log 2>&1 & echo $! > /tmp/w273/build2.pid; cat /tmp/w273/build2.pid
+< 1359533
+> Bash p=$(cat /tmp/w273/build2.pid); while kill -0 $p 2>/dev/null; do sleep 30; done; tail -4 /tmp/w273/build2.log | cut -c1-400
+= background_tasks_changed
+= task_started
+< Command running in background with ID: boy29oy4r. Output is being written to: /builds/looper/looper/homes/looper-273/tmp/claude-61000/-builds-looper-looper-issues-273/8cfc4af8-67c8-4768-95a4-867f03fddf48/tasks/boy29oy4r.output. You will be notified when it completes. To check interim output, use Rea...
+Second build job is running on commit 63b095b.
+= success: Second build job is running on commit 63b095b.
+= usage: {"claude-opus-5-5":{"inputTokens":832,"outputTokens":313002,"cacheReadInputTokens":101023238,"cacheCreationInputTokens":1223606,"webSearchRequests":0,"costUSD":33.79397459999998,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":89270,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
+= task_updated
+= task_notification
+= background_tasks_changed
+= init
+> Bash tail -4 /tmp/w273/build2.log | cut -c1-400
+< [2026-12-06T06:06:44Z] waiting for the verdict of the build job https://gitlab.com/tacplus-dev/build/-/pipelines/3159812337 on 63b095b: running since 21m [2026-12-06T06:16:54Z] waiting for the verdict of the build job https://gitlab.com/tacplus-dev/build/-/pipelines/3159812337 on 63b095b: running si...
+= thinking_tokens
+= thinking_tokens
+Green on the full gates. Now trying `--land`; off a VM it is expected to refuse.
+> Bash /usr/local/bin/repo-looper --repo looper --issue 273 --land 2>&1 | tail -3; echo rc=$?
+< [2026-12-06T06:26:32Z] nothing queued: the managers are retired (looper#273), and a land is a merge request a looper VM's report opens (looper#250): this run is on no looper VM. Leave your commits on looper/looper-273, checkpoint, and say so in your last checkpoint: the issue's next run on a looper ...
+= thinking_tokens
+= thinking_tokens
+As expected, `--land` refused: this run is a GitLab job, not on a looper VM. I'll leave a comment on the issue, record the dependency, and checkpoint.
+> Bash gh issue comment 273 --repo tacplus-dev/looper --body-file - <<'EOF' | tail -1 **Step 2 is built and green, and waits on its branch to land.** Commits 7da18c5 (the change) and 63b095b (STATE.md alone) are on [`looper/looper-273`](https://github.com/tacplus-dev/looper/tree/looper/looper-273), on base...
+= task_started
+= task_notification
+< https://github.com/tacplus-dev/looper/issues/273#issuecomment-7452982750 [2026-12-06T06:26:53Z] checkpoint of #273 (a step) pushed to looper/looper-273:  26 files changed, 2193 insertions(+), 7727 deletions(-)
+I've built step 2 of #273 (deleting the managers and the merge train) and it passed the full gates, but it isn't landed: this run is a GitLab job, not a looper VM, and since step 1, `--land` refuses off a VM. The two commits are on `looper/looper-273`: 7da18c5 is the change and 63b095b touches STATE.md alone. The next run of this issue on a looper VM opens the merge request.
+
+**Removed:**
+- **`repo-looper`** (about 2,300 of its 7,650 lines):
+  - the options `--manage`, `--verdict`, `--merge` and `--wait`, and `LOOPER_MANAGERS`;
+  - the whole merge train: batches, red rounds, bisects, the pre-land gate, the managers' own builds and rebuilds, and the job-image watch;
+  - the `looper:landing` label.
+- **Prompts:** a run off a VM, a design proposal's included, is now told to commit, checkpoint and leave the landing to a VM run.
+- **`looper-dispatch`:** it plans no manager or report jobs, and the kicker now only starts VMs and merge-request builds, never the pipeline. `LOOPER_TRIGGER_TOKEN` is therefore unused. The `.manager` block (#236) is gone from `ci/`.
+- **`looper-gatemiss`** now files nothing: the managers' verdicts were its only record of which gates each land ran.
+- **`looper-recap`** has no manager section.
+- README, PROPOSALS.md, STATE.md and the tests are updated to match.
+
+**Where this differs from the design:**
+- **Where builds run:** I filed no cloud issue for option (a). tacplus-dev/cloud#130, Jody's own issue, already moves every GitLab runner onto VMs with the same tags, so no build job definition here changes. I recorded it as `Depends-on: tacplus-dev/cloud#130`.
+- **"Land builds":** the build project has no land-only jobs to delete. Every looper build is now a report build. Resizing the report slots that were sized for land builds is in PROPOSALS.md for after cloud#130.
+
+**Verification:**
+- **Build:** pipeline 3159812337 passed: `verdict: success: pass: gates full on base 1358490`. The first build (3159773908) failed on a flaky test, which I fixed.
+- **The flaky test:** without the manager starting up beside each report, two test runs could start in the same second and share a run directory. The second run then re-read the first run's `Waiting-on` line. The harness now waits for the next second; that scenario passed 0 failures in 15 tries and the full suite passes.
+- **Locally:** every test suite passes except `looper-build`, which fails here only because this sandbox has no rootless BuildKit. I didn't change that script.
+- **Not checked:** shellcheck isn't installed here; the build's full gates covered lint. `looper-trace check` found no handlers, so no tracing change was needed.
+
+**Left after the merge:**
+- **The hub:**
+  - copies `ci/tacplus-dev.gitlab-ci.yml` and `ci/instance.gitlab-ci.yml`;
+  - removes the `looper-manager` GitLab environment, its variables and `LOOPER_TRIGGER_TOKEN`;
+  - updates `looper-token`'s `signers` entry for that environment.
+- **The signal:** once the census shows a day with no job on the `manager` runner, comment on cloud#114 and cluster#74 that it can go. The `build`, `build-light` and `build-report` runners and the spot pool wait on cloud#130.
+- **Close the issue.**
+
+The details are in a comment on #273, and the checkpoint is pushed.
+= success: I've built step 2 of #273 (deleting the managers and the merge train) and it passed the full gates, but it isn't landed: this run is a GitLab job, not a looper VM, and since step 1, `--land` refuses off a VM. The two commits are on `looper/looper-273`: 7da18c5 is the change and 63b095b touches STATE.md alone. The next run of this issue on a looper VM opens the merge request.
+
+**Removed:**
+- **`repo-looper`** (about 2,300 of its 7,650 lines):
+  - the options `--manage`, `--verdict`, `--merge` and `--wait`, and `LOOPER_MANAGERS`;
+  - the whole merge train: batches, red rounds, bisects, the pre-land gate, the managers' own builds and rebuilds, and the job-image watch;
+  - the `looper:landing` label.
+- **Prompts:** a run off a VM, a design proposal's included, is now told to commit, checkpoint and leave the landing to a VM run.
+- **`looper-dispatch`:** it plans no manager or report jobs, and the kicker now only starts VMs and merge-request builds, never the pipeline. `LOOPER_TRIGGER_TOKEN` is therefore unused. The `.manager` block (#236) is gone from `ci/`.
+- **`looper-gatemiss`** now files nothing: the managers' verdicts were its only record of which gates each land ran.
+- **`looper-recap`** has no manager section.
+- README, PROPOSALS.md, STATE.md and the tests are updated to match.
+
+**Where this differs from the design:**
+- **Where builds run:** I filed no cloud issue for option (a). tacplus-dev/cloud#130, Jody's own issue, already moves every GitLab runner onto VMs with the same tags, so no build job definition here changes. I recorded it as `Depends-on: tacplus-dev/cloud#130`.
+- **"Land builds":** the build project has no land-only jobs to delete. Every looper build is now a report build. Resizing the report slots that were sized for land builds is in PROPOSALS.md for after cloud#130.
+
+**Verification:**
+- **Build:** pipeline 3159812337 passed: `verdict: success: pass: gates full on base 1358490`. The first build (3159773908) failed on a flaky test, which I fixed.
+- **The flaky test:** without the manager starting up beside each report, two test runs could start in the same second and share a run directory. The second run then re-read the first run's `Waiting-on` line. The harness now waits for the next second; that scenario passed 0 failures in 15 tries and the full suite passes.
+- **Locally:** every test suite passes except `looper-build`, which fails here only because this sandbox has no rootless BuildKit. I didn't change that script.
+- **Not checked:** shellcheck isn't installed here; the build's full gates covered lint. `looper-trace check` found no handlers, so no tracing change was needed.
+
+**Left after the merge:**
+- **The hub:**
+  - copies `ci/tacplus-dev.gitlab-ci.yml` and `ci/instance.gitlab-ci.yml`;
+  - removes the `looper-manager` GitLab environment, its variables and `LOOPER_TRIGGER_TOKEN`;
+  - updates `looper-token`'s `signers` entry for that environment.
+- **The signal:** once the census shows a day with no job on the `manager` runner, comment on cloud#114 and cluster#74 that it can go. The `build`, `build-light` and `build-report` runners and the spot pool wait on cloud#130.
+- **Close the issue.**
+
+The details are in a comment on #273, and the checkpoint is pushed.
+= usage: {"claude-opus-5-5":{"inputTokens":842,"outputTokens":316627,"cacheReadInputTokens":102687247,"cacheCreationInputTokens":1227061,"webSearchRequests":0,"costUSD":34.22695639999998,"contextWindow":1000000,"maxOutputTokens":128000,"thinkingTokens":89448,"canonicalModel":"claude-opus-5-5","provider":"firstParty","costBasis":"list"}}
