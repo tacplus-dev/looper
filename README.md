@@ -70,7 +70,7 @@ pushes to main and closes the issue. Moved here from `seabeam/tools/looper` (687
   the rest `needs-decision`; ideas for new behaviour go to PROPOSALS.md (see [Bug or feature](#bug-or-feature)).
   The platform roadmap's own nightly scan is instead the suggestion pass for the whole platform: up to 5 evidenced
   suggestions a night in tacplus-dev/roadmap `suggestions/`, for Jody's daily review. See [Suggestions](#suggestions).
-- **The image** is the tacplus build image (the complete build environment) plus the claude CLI and
+- **The image** is the tacplus build image (the complete build environment) plus the Claude and Codex CLIs and
   these scripts. It has **no tacplus binary**: `tacplus` is a wrapper that runs the released tacplus the
   repository's `tacplus.lock` pins, else the newest patch of its floor (`tacplus:` in tacplus.yaml or
   fleet.yaml), in `ghcr.io/tacplus-dev/tacplus/build:<MAJOR.MINOR>`, the build image of that line (which
@@ -2417,6 +2417,22 @@ looper-vm project child --name NAME --prompt FILE                               
 looper-vm project report                # the one line
 tests/looper-vm.test.sh                 # project*: started from the goal file and its state; a land of two repositories built and pushed to both mains, one red pushing neither, one off main's head refused; a child's push and land refused, its gh the report app's; SIGTERM commits the state to its branch, exit 0; a fresh disk resumes from it; a session that ends followed by a fresh one; the report line
 ```
+
+## Codex, the second engine
+
+The image includes `codex` 0.174.0, installed from OpenAI's architecture-specific release archive with its
+SHA-256 pinned in the Dockerfile. The project looper reads the latest version of the Secret Manager secret
+`codex-auth` (`LOOPER_VM_CODEX_SECRET` changes the name) in `LOOPER_VM_SECRET_PROJECT` (default `tacplus-ci`).
+Its payload is the base64 encoding of Codex's `auth.json`. The project VM's service account needs permission to
+read the secret and describe its versions. No credential goes into the image or environment.
+
+At project startup the supervisor decodes it into private `LOOPER_CACHE/codex/parent/auth.json` and
+`LOOPER_CACHE/codex/child/auth.json` homes (directories 0700, files 0600), and sets `CODEX_HOME` for the
+respective project parent and child models and processes they start. They run as separate Unix users, so each
+has its own writable copy; a token refresh in one does not update the other. For each copy, a file newer than the
+secret version's creation time is kept across restarts. The cache is persistent when backed by the VM's disk.
+An absent or unreadable secret logs one line and the project starts without a Codex credential. The hub's Remote
+Control has its own Claude sign-in and does not receive this credential. Installing the CLI does not yet add review.
 
 ## The hub
 
