@@ -1,19 +1,22 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#373).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-06 by looper (#273).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
   `build:2.7` environment (#1, #26, #102, #270); no tacplus floor of its own (the `tacplus` wrapper runs each repository's pin, else its floor's newest patch, #27)
-- **The managers are retired** (#273, step 1 of 2; Jody, 2026-11-30): no manager, verdict or report job is planned or kicked in
-  GitLab (a repository on no looper VM, or whose VM did not start, waits for it; a VM is started as its group's stopped
-  VM, `startInstances`, its cache disk kept, when the group has one, else by sizing the group to 1, #339); `--land` off a looper VM refuses, on one it opens
-  a merge request (a proposal run's too) and the merger merges it, holding one that changes ROADMAP.md unless
-  `repo-looper --roadmap-allowed` allows it; `--manage`, `--verdict` and `--merge` exit 0, retired; the nightly scan commits
-  the day's HISTORY.md lines (closed issues', recent releases') and missing planning files on main, frees every
-  `looper:landing` (telling an issue whose land was queued), and opens its relock as a merge request. Everything below about
-  managers, the merge train and `looper:landing` is the old flow, kept behind `LOOPER_MANAGERS=1` (the hub's rollback) until
-  step 2 deletes it with the GitLab land builds; live once the hub copies the CI files with an image of this change.
+- **The managers and the merge train are gone** (#273; Jody, 2026-11-30): step 1 stopped them (246ce26, 2026-12-01),
+  step 2 deleted them: no manager, verdict or report job is planned or kicked in GitLab (a repository on no looper VM,
+  or whose VM did not start, waits for it; a VM is started as its group's stopped VM, `startInstances`, its cache disk
+  kept, when the group has one, else by sizing the group to 1, #339); `--land` off a looper VM refuses and the prompt's
+  rules 5 and 8 tell a run there to leave its commits on its branch for a VM run; on a VM it opens a merge request (a
+  proposal run's too) and the merger merges it, holding one that changes ROADMAP.md unless `repo-looper
+  --roadmap-allowed` allows it; `--manage`, `--verdict`, `--merge`, `--wait` and `LOOPER_MANAGERS` are gone, and so are
+  the train, the pre-land gate, the land builds' rebuilds, the job-image watch, `looper:landing`, `.manager` and the
+  manager runner's tags; the nightly scan commits the day's HISTORY.md lines (closed issues', recent releases') and
+  missing planning files on main, and opens its relock as a merge request; `looper-gatemiss` files nothing and the
+  recap has no manager section. Everything below about managers, the merge train, land builds and `looper:landing` is
+  history. Where builds run once the in-cluster runners go is tacplus-dev/cloud#130's (same tag sets).
 - **The release cycle** (#342; tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md, Jody, 2026-12-01): `Blocked-by:`
   only for what an issue's work cannot be written without; another component's open problem is a `Depends-on:` note a run
   writes to its outcome (it does not end the run) and the looper adds to the body, holding nothing; a `Blocked-by:` of a
