@@ -31,6 +31,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
   approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
+- **The hub** (#393): Remote Control logs its session link once per start and discards terminal redraws.
 - **Codex** (#385, first part): the image pins Codex CLI 0.174.0; project startup reads the optional `codex-auth` secret into private persistent homes for the parent and child, preserving newer refreshed files. Cross-vendor review remains to be built.
 - **The project looper** (#373; Jody, 2026-12-02, tacplus-dev/roadmap `decisions/project-looper-2026-12-02.md`):
   `looper-vm project --org tacplus-dev` runs one long-lived parent model for the whole org from `project/GOAL.md` (the

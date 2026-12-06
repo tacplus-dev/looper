@@ -245,3 +245,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-02 looper issue The org's rolling check runs hours behind: green merge requests are held 2 to 4 hours on 'oldest unchecked merge', while its machine is a third busy (#348)
 - 2026-12-04 agent issue Pin Codex CLI in the image and provision its optional secret to the project models; review follows later (#385)
 - 2026-12-06 looper: Answer Remote Control consent for the hub on Jody’s behalf.
+- 2026-12-06 agent issue The hub logs the Remote Control session link once and discards terminal redraws (#393)
