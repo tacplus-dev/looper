@@ -562,3 +562,4 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
 - **Blocked on:** a tag's release (`<repo>/vX.Y.Z`) waits on cloud's `apply:ci` (the tags provider) and `apply:gitlab`
   (build's three variables) of its main 5fe0668, which no open issue tracks, and a Maintainer's first protected tag in
   tacplus-dev/build
+- 2026-12-06: The hub answers `y` to Remote Control consent on Jody’s behalf, so unattended Remote Control starts.

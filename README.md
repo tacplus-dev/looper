@@ -2444,6 +2444,7 @@ disk, never discarded as another layout): Jody signs in once, and a restart or a
 write exits 2, never a local one. The sign-in is Jody's claude.ai account's, never the model's token (unset for it),
 and nothing in the cloud pipeline stores it. Remote Control that exits is started again after `LOOPER_HUB_RESTART`
 seconds (30); SIGTERM stops it, exit 0, and systemd starts the unit again.
+The hub answers `y` to Remote Control’s consent prompt on Jody’s behalf (his decision, 2026-12-06).
 
 **Signing in on a machine with no SSH and nothing inbound**: a URL out, a code in.
 

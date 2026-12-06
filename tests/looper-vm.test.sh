@@ -1178,6 +1178,8 @@ case "$1 ${2:-}" in
     [[ "$c" == "c0de#$s" ]] || { echo "Login failed: Request failed with status code 400"; exit 1; }
     mkdir -p "$CLAUDE_CONFIG_DIR"; echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"; echo "Login successful." ;;
   remote-control*)
+    cat > "$FIX/rc-stdin"
+    cmp -s "$FIX/rc-stdin" <(printf 'y\n') || exit 0
     echo "rc $* cwd=$PWD home=$HOME config=$CLAUDE_CONFIG_DIR model=${CLAUDE_CODE_OAUTH_TOKEN:-none}${ANTHROPIC_API_KEY:-}" >> "$FIX/calls"
     until [[ -e "$FIX/rc-end" ]]; do sleep 0.1; done; rm -f "$FIX/rc-end" ;;
   *) exit 1 ;;
@@ -1206,6 +1208,7 @@ sleep 1; (( $(rcs) == 0 )) || fail "Remote Control started signed out"
 echo "c0de#st-1" > "$FIX/sign-in"
 until_true "Remote Control started once signed in" eval '(( $(rcs) == 1 ))'
 [[ -f "$FIX/cache/hub/home/.claude/.credentials.json" ]] || fail "the sign-in is not on the cache"
+cmp -s "$FIX/rc-stdin" <(printf 'y\n') || fail "Remote Control did not receive exactly y"
 has "$(cat "$FIX/calls")" "rc remote-control --name tacplus-dev hub cwd=$FIX/cache/hub/work home=$FIX/cache/hub/home config=$FIX/cache/hub/home/.claude model=none"
 grep -q 'c0de' "$FIX/vm.out" && fail "the code was logged"
 jq -e --arg w "$FIX/cache/hub/work" '.projects[$w].hasTrustDialogAccepted == true' "$FIX/cache/hub/home/.claude/.claude.json" >/dev/null ||
