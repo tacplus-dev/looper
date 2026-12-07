@@ -1769,9 +1769,8 @@ to both `database create` and `database analyze`, sized to the job's cgroup, nev
 
 `BUILD_CODEQL_RAM` (MB) and `BUILD_CODEQL_THREADS` override them. The job that runs CodeQL, a nightly's or a
 release's `security-<repo>`, asks `BUILD_SCAN_CODEQL_REQUESTS` (`"<cpu> <memory> <cpu limit> <memory limit>"`, default
-`2 12Gi 3500m 12Gi`, the build runner's ceilings). In that pod, CodeQL runs with `--ram 9216` and `--threads 3`: three
-times the budget each source tree needed, for the generated trees the nightly also scans. The memory request is the
-limit, so the pod is never evicted for memory it was promised. A build's job runs no CodeQL; it asks `BUILD_SCAN_REQUESTS` (below). The summary's `### Memory` gives each analysis's peak (the job's working set: memory.current less its
+`2 10Gi 3500m 12Gi`). In that pod, CodeQL runs with `--ram 9216` and `--threads 3`: three
+times the budget each source tree needed, for the generated trees the nightly also scans. The 10Gi memory request leaves room for node DaemonSets on the spot pool; the 12Gi limit lets CodeQL burst. Usage above the request can be evicted under node memory pressure. A build's job runs no CodeQL; it asks `BUILD_SCAN_REQUESTS` (below). The summary's `### Memory` gives each analysis's peak (the job's working set: memory.current less its
 inactive page cache, read every second) against the job's memory. That figure is what to resize from. An analysis
 that runs out of memory names its `--ram` in its problem.
 

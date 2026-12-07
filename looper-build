@@ -145,8 +145,9 @@ BUILD_GATES_IDLE="${BUILD_GATES_IDLE:-3600}"
 # and a release's, looper#189), as GitLab's KUBERNETES_* job variables:
 # "<cpu> <memory> <cpu limit> <memory limit>", within the build runner's
 # ceilings (3500m, 12Gi); looper-scan sizes CodeQL's --ram and --threads to
-# the limits.
-BUILD_SCAN_CODEQL_REQUESTS="${BUILD_SCAN_CODEQL_REQUESTS:-2 12Gi 3500m 12Gi}"
+# the limits. Request 10Gi so the pod and its helper fit a spot node with
+# room for DaemonSets; keep the 12Gi limit for CodeQL to burst.
+BUILD_SCAN_CODEQL_REQUESTS="${BUILD_SCAN_CODEQL_REQUESTS:-2 10Gi 3500m 12Gi}"
 # A build's (looper#207: tacplus's took 49 minutes in the runner's default
 # 1-CPU pod, its scanners one after another), in the same form: per
 # repository, BUILD_SCAN_REQUESTS_<repo>, else BUILD_SCAN_REQUESTS. looper-scan

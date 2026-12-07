@@ -2316,13 +2316,14 @@ grep -qxF '    paths: [gates.log, build-verdict, built/, generated/, context/]' 
 grep -qxF '    KUBERNETES_CPU_REQUEST: "2"' "$TMP/sec.yml" || fail "a build's security job is not sized (BUILD_SCAN_REQUESTS, looper#207): $(cat "$TMP/sec.yml")"
 build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 -- plan 2>"$TMP/err" || fail "release plan failed"
 grep -qxF '    BUILD_SCAN_KIND: "release"' "$OUT/build-gates.yml" || fail "not a release's checks"
+sed -n '/^security-demo:$/,/^  script:$/p' "$OUT/build-gates.yml" | grep -qxF '    KUBERNETES_MEMORY_REQUEST: "10Gi"' || fail "release security request is not 10Gi"
 pass
 
 # looper#189: CodeQL ran out of memory in the build runner's default pod.
 NAME="plan: a nightly's and a release's security job (CodeQL's) asks BUILD_SCAN_CODEQL_REQUESTS"
 sec_vars() { sed -n '/^security-demo:$/,/^  script:$/p' "$OUT/build-gates.yml" | grep '^    KUBERNETES_' | sed 's/^ *//' | paste -sd' '; }
 build BUILD_SHA= BUILD_NIGHTLY=true -- plan 2>"$TMP/err" || fail "nightly plan failed: $(cat "$TMP/err")"
-[[ "$(sec_vars)" == 'KUBERNETES_CPU_REQUEST: "2" KUBERNETES_MEMORY_REQUEST: "12Gi" KUBERNETES_CPU_LIMIT: "3500m" KUBERNETES_MEMORY_LIMIT: "12Gi"' ]] ||
+[[ "$(sec_vars)" == 'KUBERNETES_CPU_REQUEST: "2" KUBERNETES_MEMORY_REQUEST: "10Gi" KUBERNETES_CPU_LIMIT: "3500m" KUBERNETES_MEMORY_LIMIT: "12Gi"' ]] ||
   fail "nightly: $(sec_vars)"
 build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 BUILD_SCAN_CODEQL_REQUESTS="1500m 6Gi 3 8Gi" -- plan 2>"$TMP/err" ||
   fail "release plan failed: $(cat "$TMP/err")"
@@ -2349,7 +2350,7 @@ build BUILD_SHA="${SHA[pass]}" BUILD_SCAN_REQUESTS="1 4Gi 2 6Gi" BUILD_SCAN_REQU
   fail "BUILD_SCAN_REQUESTS_demo: $(sec_vars)"
 # A nightly's and a release's run CodeQL: BUILD_SCAN_CODEQL_REQUESTS sizes them.
 build BUILD_SHA= BUILD_NIGHTLY=true BUILD_SCAN_REQUESTS_demo="3 10Gi 3500m 12Gi" -- plan 2>"$TMP/err" || fail "nightly plan failed: $(cat "$TMP/err")"
-[[ "$(sec_vars)" == 'KUBERNETES_CPU_REQUEST: "2" KUBERNETES_MEMORY_REQUEST: "12Gi" KUBERNETES_CPU_LIMIT: "3500m" KUBERNETES_MEMORY_LIMIT: "12Gi"' ]] ||
+[[ "$(sec_vars)" == 'KUBERNETES_CPU_REQUEST: "2" KUBERNETES_MEMORY_REQUEST: "10Gi" KUBERNETES_CPU_LIMIT: "3500m" KUBERNETES_MEMORY_LIMIT: "12Gi"' ]] ||
   fail "nightly: $(sec_vars)"
 if build BUILD_SHA="${SHA[pass]}" BUILD_SCAN_REQUESTS="2 8Gi" -- plan 2>"$TMP/err"; then fail "planned with two of four"; fi
 verdict_is "fail: BUILD_SCAN_REQUESTS '2 8Gi' is not"
