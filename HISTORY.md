@@ -249,3 +249,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-07 agent issue Trivy exits 1 on tacplus's trees (Maven Central's 429): fetch each Maven reactor's dependencies with Maven before it reads the poms (tacplus-dev/tacplus#1238)
 - 2026-12-07 agent issue A release's commit status is refused (401) after its 74-minute checks: set it from a scan-status job with a token minted when it posts (tacplus-dev/tacplus#1238)
 - 2026-12-07 agent issue looper-scan never scanned a base image named through an ARG (FROM ${BASE_IMAGE}): scan the ARG's default, a note for one with none (#398)
+- 2026-12-07 agent issue tacplus's release red on DS-0002 in its CI images' Dockerfiles (images/): a repository names its CI images' Dockerfiles in security-tooling.yaml, their misconfigurations and base images CI tooling, never failing (#225, tacplus#1238)

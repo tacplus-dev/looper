@@ -242,6 +242,25 @@ FROM \${RUNTIME_IMAGE}"
 scan_commit scanargnodefault Dockerfile "ARG BASE_IMAGE
 FROM \${BASE_IMAGE} AS build
 FROM build"
+# CI tooling a repository names (looper#225, tacplus#1238): its CI images'
+# Dockerfiles under images/, named in security-tooling.yaml, each without a
+# USER (Trivy's DS-0002, planted: the stub reports it only where a Dockerfile
+# says so); the same Dockerfile at the root too; a secret in one; a path
+# naming no file; an entry missing a key.
+NAMED_CI_IMAGE='# planted: DS-0002 (no USER)
+FROM debian:12'
+tooling_yaml() { # [extra entry lines]
+  printf '# The CI images: every gate runs in them; nothing that ships is built FROM them.\npaths:\n  - path: images/*.Dockerfile\n    reason: "the CI base and build images (tacplus#1240)"\n    decided_by: jodydadescott\n%s' "${1:+$1$'\n'}"
+}
+scan_commit scannamedtooling images/build.Dockerfile "$NAMED_CI_IMAGE" security-tooling.yaml "$(tooling_yaml)"
+scan_commit scannamedshipped images/build.Dockerfile "$NAMED_CI_IMAGE" Dockerfile "$NAMED_CI_IMAGE" security-tooling.yaml "$(tooling_yaml)"
+scan_commit scannamedsecret images/build.Dockerfile "$NAMED_CI_IMAGE
+# aws_access_key_id = $AKIA" security-tooling.yaml "$(tooling_yaml)"
+scan_commit scannamednone images/build.Dockerfile "$NAMED_CI_IMAGE" security-tooling.yaml "$(tooling_yaml '  - path: ci/images/*.Dockerfile
+    reason: "the CI images moved"
+    decided_by: jodydadescott')"
+scan_commit scannamednokey images/build.Dockerfile "$NAMED_CI_IMAGE" security-tooling.yaml "$(tooling_yaml '  - path: Dockerfile
+    reason: "no one decided"')"
 # Unpinned FROMs (looper#234): a release Dockerfile's builder stage at a tag, a
 # stage by digest, a base through a global ARG's default, a stage of its own;
 # a CI image's and a test's Dockerfiles, never a release's.
@@ -893,6 +912,16 @@ case "\$1" in
         for f in \$(cd "\$tree" && find . -name Chart.lock | sed 's:^\./::' | LC_ALL=C sort); do
           jq -cn --arg t "\$f" '{Target: \$t, Class: "lang-pkgs", Type: "helm",
             Vulnerabilities: [{VulnerabilityID: "CVE-2026-50001", PkgName: "redis", InstalledVersion: "17.0.0", Severity: "MEDIUM", Title: "a planted chart advisory"}]}'
+        done
+        # No non-root USER (DS-0002), as Trivy 0.76 reports it, in a Dockerfile
+        # that says it is planted and has no USER (looper#225).
+        for f in \$(cd "\$tree" && grep -rlx --include=Dockerfile --include='*.Dockerfile' '# planted: DS-0002 (no USER)' . | sed 's:^\./::' | LC_ALL=C sort); do
+          grep -qi '^USER ' "\$tree/\$f" && continue
+          jq -cn --arg t "\$f" '{Target: \$t, Class: "config", Type: "dockerfile", MisconfSummary: {Successes: 25, Failures: 1},
+            Misconfigurations: [{Type: "Dockerfile Security Check", ID: "DS-0002", Title: "Image user should not be '"'"'root'"'"'",
+              Message: "Specify at least 1 USER command in Dockerfile with non-root user as argument", Namespace: "builtin.dockerfile.DS002",
+              Resolution: "Add '"'"'USER <non root user name>'"'"' line to the Dockerfile", Severity: "HIGH",
+              PrimaryURL: "https://avd.aquasec.com/misconfig/ds-0002", Status: "FAIL", CauseMetadata: {Provider: "Dockerfile", Service: "general"}}]}'
         done; } | jq -s '{Results: .}' > "\$out" ;;
   # A Dockerfile's base image: a Debian package with a fixed version (krb5, as cloud#97's).
   image) jq -n --arg ref "\$tree" '{Results: [{Target: (\$ref + " (debian 12.11)"), Class: "os-pkgs", Type: "debian",
@@ -2973,6 +3002,42 @@ scan_verdict_is pass
 [[ "$(grep -c 'base image not analyzed' "$OUT/security/summary.md")" == 1 ]] &&
   grep -qxF -- '- trivy: base image not analyzed: FROM ${BASE_IMAGE} has no default in Dockerfile' "$OUT/security/summary.md" ||
   fail "not one note: $(cat "$OUT/security/summary.md")"
+pass
+
+NAME="security: a CI image's Dockerfile security-tooling.yaml names: its misconfigurations and base images are tooling, never failing; the same at the root fails; a secret there fails; a path naming no file or an entry missing a key fails (looper#225, tacplus#1238)"
+ds2() { jq -r '[.[] | select(.id == "DS-0002") | "\(.where) \(.scope) \(.blocking)"] | sort | join("\n")' "$OUT/security/findings.json"; }
+scan BUILD_SHA="${SHA[scannamedtooling]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err" || fail "a named CI image failed the nightly: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+[[ "$(ds2)" == "images/build.Dockerfile tooling false" ]] || fail "DS-0002: $(ds2)"
+jq -e '[.[] | select(.id == "CVE-2026-40001")] | length == 1 and all(.scope == "tooling" and (.blocking | not)
+         and .where == "libkrb5-3@1.20.1-2+deb12u3 (image debian:12: debian:12 (debian 12.11))")' "$OUT/security/findings.json" >/dev/null ||
+  fail "its base image: $(cat "$OUT/security/findings.json")"
+sed -n '/^### CI tooling (reported, never failing; looper#225)$/,/^$/p' "$OUT/security/summary.md" > "$TMP/tooling.md"
+grep -qxF -- "- HIGH trivy DS-0002: images/build.Dockerfile: Image user should not be 'root'" "$TMP/tooling.md" &&
+  grep -qxF -- "The paths security-tooling.yaml names (Trivy's misconfigurations in them, a Dockerfile's base images): images/*.Dockerfile (jodydadescott: the CI base and build images (tacplus#1240))." "$TMP/tooling.md" ||
+  fail "not listed: $(cat "$OUT/security/summary.md")"
+grep -q '^[0-9]* finding(s): 0 failing the policy, .*, 2 in CI tooling (reported, never failing)\.$' "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+jq -e '[.runs[].results[] | select(.ruleId == "DS-0002")] | length == 1 and all(.level == "warning" and .properties.scope == "tooling")' \
+  "$OUT/security/findings.sarif" >/dev/null || fail "SARIF: $(cat "$OUT/security/findings.sarif")"
+# The same Dockerfile at the root ships: its DS-0002 and its base image fail.
+if scan BUILD_SHA="${SHA[scannamedshipped]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "a shipped Dockerfile's DS-0002 passed"; fi
+scan_verdict_is "fail: "
+[[ "$(ds2)" == "Dockerfile shipped true
+images/build.Dockerfile tooling false" ]] || fail "DS-0002: $(ds2)"
+[[ "$(blocking | LC_ALL=C sort)" == "trivy CVE-2026-40001 libkrb5-3@1.20.1-2+deb12u3 (image debian:12: debian:12 (debian 12.11))
+trivy DS-0002 Dockerfile" ]] || fail "blocking: $(blocking)"
+# A secret in a named file fails as anywhere.
+if scan BUILD_SHA="${SHA[scannamedsecret]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "a secret in a named file passed"; fi
+scan_verdict_is "fail: "
+blocking | grep -q '^gitleaks images/build.Dockerfile:aws-access-token:[0-9]* images/build.Dockerfile:[0-9]*$' || fail "no blocking secret: $(blocking)"
+jq -e '[.[] | select(.kind == "secret")] | length >= 1 and all(.scope == "shipped")' "$OUT/security/findings.json" >/dev/null ||
+  fail "$(cat "$OUT/security/findings.json")"
+# A path naming no file of the tree, an entry missing a key: the scan fails, named.
+if scan BUILD_SHA="${SHA[scannamednone]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "a path naming no file passed"; fi
+scan_verdict_is "fail: security-tooling.yaml: ci/images/*.Dockerfile names no file of the tree"
+grep -qxF -- "- security-tooling.yaml: ci/images/*.Dockerfile names no file of the tree" "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+if scan BUILD_SHA="${SHA[scannamednokey]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "an entry missing a key passed"; fi
+scan_verdict_is "fail: security-tooling.yaml: Dockerfile: it needs a reason and who decided (decided_by)"
 pass
 
 NAME="security: code the gates generated is scanned too; a build's gitleaks reads the commit's templates, not it, a nightly's reads it (looper#207)"

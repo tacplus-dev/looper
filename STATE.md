@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (#398).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (#225, tacplus#1238).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -245,7 +245,7 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by ag
   `output-name` in its `output-dir`) is tacplus's to scan: its SAST findings and secrets are kept aside (`security/generated.json`), not
   counted, its dependencies still checked (#108; blobstore's main, run by hand: 436 set aside); a SAST finding in test
   code (Rust's `#[cfg(test)]` modules, the files `#[cfg(test)] mod name;` declares (gateway#101) and `tests/`, Go's `_test.go`, TS/JS's `test/` and `*.test.*`, Java's
-  `src/test/`) is listed (`test: true`), never failing, a secret there still fails (#179); a finding in CI tooling (a dependency under `bin/` or `ci/`, the base image of a Dockerfile under `ci/`, or of a builder stage the last stage only copies from (#289): `scope: tooling`) is listed, never failing a land, a nightly or a release, the rest `shipped` and failing as before (#225; the repositories' own `ci/security.sh`: cloud#101, cluster#55, fleet-seatrials#72); an unpinned `FROM` of a release Dockerfile (a builder stage's, a global `ARG`'s default) a HIGH finding (`pins`, `unpinned-from`) the nightly files, failing no run (#234); a recorded baseline per repository (#146,
+  `src/test/`) is listed (`test: true`), never failing, a secret there still fails (#179); a finding in CI tooling (a dependency under `bin/` or `ci/`, the base image of a Dockerfile under `ci/`, or of a builder stage the last stage only copies from (#289), and Trivy's misconfigurations in and the base images of a CI image's Dockerfile a repository's `security-tooling.yaml` names (tacplus#1238): `scope: tooling`) is listed, never failing a land, a nightly or a release, the rest `shipped` and failing as before (#225; the repositories' own `ci/security.sh`: cloud#101, cluster#55, fleet-seatrials#72); an unpinned `FROM` of a release Dockerfile (a builder stage's, a global `ARG`'s default) a HIGH finding (`pins`, `unpinned-from`) the nightly files, failing no run (#234); a recorded baseline per repository (#146,
   `security-baseline.json`, written by `looper-scan baseline`: MEDIUM, LOW and UNKNOWN findings counted per tool, rule
   and file, not line, are baselined, never new, so not filed; an issue's run is handed the repository's latest
   findings to record it from); SARIF and JSON reports, the new findings since the

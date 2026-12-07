@@ -41,8 +41,10 @@
 # a reason, who decided and an expiry date, fails too. Only a finding in what
 # ships fails (looper#225): one in CI tooling (a dependency of the pipeline's
 # tools, under bin/ or ci/, or a CI image's base image, a Dockerfile's under
-# ci/) is reported, never failing; so is an unpinned FROM of a release
-# Dockerfile (looper#234), HIGH, which the nightly files. A misconfiguration
+# ci/; a CI image's Dockerfile the commit's security-tooling.yaml names, its
+# misconfigurations and base images) is reported, never failing; so is an
+# unpinned FROM of a release Dockerfile (looper#234), HIGH, which the nightly
+# files. A misconfiguration
 # under a directory the commit's security-scan.yaml names (config_skip: its
 # vendored upstream releases, looper#190) is kept aside and listed, never
 # counted. A finding the commit's
@@ -104,6 +106,8 @@ SCAN_REUSE_HOURS="${BUILD_SCAN_REUSE_HOURS:-24}"
 EXCEPTIONS_FILE=security-exceptions.yaml
 # The findings a repository accepts as its starting point, at its root (looper#146).
 BASELINE_FILE=security-baseline.json
+# The paths a repository names its CI tooling (its CI images' Dockerfiles), at its root (looper#225).
+TOOLING_FILE=security-tooling.yaml
 # The security gate's pre-release mode (looper#342; tacplus-dev/roadmap
 # decisions/release-cycle-2026-12-01.md, rule 7: "reported always, blocking at
 # the release"): 1, a build's (a land's, a merge request's) blocking finding
@@ -131,9 +135,12 @@ def standing_high: (.severity | IN("HIGH", "CRITICAL")) and (.new | not) and (.b
 # the pipelines run: a dependency (sca) of the pipeline's tool binaries and
 # pins, its file (a dependency's, in its where's parentheses) under bin/ (what
 # ci/tools.sh fetches) or ci/, and a CI image's base image (a Dockerfile under
-# ci/: its scope set by tool_trivy). Everything else ships: the repository's
-# own code (a SAST finding, a secret, a misconfiguration, wherever it is), the
-# dependencies it builds with and the images it publishes.
+# ci/: its scope set by tool_trivy). A path the commit's security-tooling.yaml
+# names (a CI image's Dockerfile elsewhere: tacplus's images/) is CI tooling
+# for Trivy's misconfigurations in it and, a Dockerfile, its base images
+# (tool_trivy sets theirs); nothing else of it. Everything else ships: the
+# repository's own code (a SAST finding, a secret, a misconfiguration,
+# wherever it is), the dependencies it builds with and the images it publishes.
 JQ_SCOPE='
 def dep_file: (.where | capture("^[^ ]+ \\((?<p>[^,)]+)[,)]").p) // file_of;
 def scope: .scope // (if .kind == "sca" and (dep_file | test("^(bin|ci)/")) then "tooling" else "shipped" end);
@@ -742,11 +749,13 @@ tool_trivy() { # tree label prefix
   local raw="$SCAN_OUT/raw/trivy-$2.json" rc=0 ref i=0
   maven_resolve "$1" "$2"
   trivy fs -q --scanners vuln,misconfig --format json -o "$raw" "$1" 2>"$SCAN_OUT/raw/trivy-$2.log" || rc=$?
+  # A misconfiguration in a file security-tooling.yaml names is CI tooling (looper#225).
   if ((rc != 0)); then tool_error trivy "$1" "$1" "exited $rc: $(tool_cause "$SCAN_OUT/raw/trivy-$2.log")"
-  else norm "$SCAN_OUT/norm/trivy-$2.json" "$JQ_TRIVY" "$raw" --arg where "$3"; fi
+  else norm "$SCAN_OUT/norm/trivy-$2.json" "$JQ_TRIVY"' | ($tooling | split("\n")) as $t
+              | map(if .kind == "config" and IN(.where; $t[]) then . + {scope: "tooling"} else . end)' "$raw" --arg where "$3" --arg tooling "$SCAN_TOOLING"; fi
   # The Dockerfiles' base images (by name: a private one it cannot read is not
-  # analyzed); a CI image's, only Dockerfiles under ci/ building on it, is CI tooling (looper#225),
-  # and a builder stage's, which the last stage only copies from (looper#289);
+  # analyzed); a CI image's, only Dockerfiles under ci/ or security-tooling.yaml
+  # names building on it, is CI tooling (looper#225), and a builder stage's, which the last stage only copies from (looper#289);
   # one through an ARG with no default is a note, not a scan (looper#398).
   while read -r ref scope where; do
     if [[ "$scope" == - ]]; then notes+=("trivy: base image not analyzed: FROM $ref has no default in $3$where"); continue; fi
@@ -754,7 +763,7 @@ tool_trivy() { # tree label prefix
     trivy image -q --scanners vuln --format json -o "$raw" "$ref" 2>"$raw.log" || rc=$?
     if ((rc != 0)); then notes+=("trivy: image $ref: not analyzed ($(tool_cause "$raw.log"))"); continue; fi
     norm "$SCAN_OUT/norm/trivy-$2-image-$i.json" "$JQ_TRIVY | map(. + {scope: \$scope})" "$raw" --arg where "image $ref: " --arg scope "$scope"
-  done < <(base_images "$1")
+  done < <(base_images "$1" "$3")
 }
 
 # Trivy resolves each pom.xml's dependencies (parents, imported BOMs, the
@@ -824,17 +833,18 @@ tool_jars() { # tree label prefix
 # The images a tree's Dockerfiles build FROM: by name, not a stage, not
 # scratch; each "<ref> <scope>", shipped when the last stage of a Dockerfile
 # outside ci/ is built on it (FROM it, or FROM a stage built on it), else
-# tooling: a CI image's (a Dockerfile under ci/, looper#225), or a builder
+# tooling: a CI image's (a Dockerfile under ci/, or one security-tooling.yaml
+# names, its path with the tree's prefix: looper#225), or a builder
 # stage's, which the image ships nothing of but what a later stage copies
 # from it (looper#289). A FROM of a global ARG (`ARG BASE=alpine:3.24` then
 # `FROM ${BASE}`, `$BASE` or `${BASE:-x}`) is its default, as the pins check
 # reads it (DOCKERFILE_FROMS_AWK's ARG lines, shared); one still holding a `$`
 # (an ARG with no default: a build-arg only the pipeline passes) is
 # "<ref as written> - <Dockerfile>", a note of the caller's (looper#398).
-base_images() { # tree
+base_images() { # tree [prefix]
   local f from='toupper($1) == "FROM"'
   while read -r f; do
-    awk -v scope="$([[ "${f#"$1"/}" == ci/* ]] && echo tooling || echo shipped)" -v file="${f#"$1"/}" \
+    awk -v scope="$([[ "${f#"$1"/}" == ci/* ]] || tooling_file "${2:-}${f#"$1"/}" && echo tooling || echo shipped)" -v file="${f#"$1"/}" \
         "${DOCKERFILE_FROMS_AWK%%"$from"*}"'
          toupper($1) == "FROM" { seen_from = 1; c++; w = ""; for (i = 2; i <= NF; i++) if ($i !~ /^--/) { w = $i; break }
            r = subst(w); if (tolower(r) in stage) parent[c] = stage[tolower(r)]; else { ref[c] = r; written[c] = w }
@@ -1011,25 +1021,80 @@ databases() { # started
 # or a path glob: the entry accepts its id's findings there only, looper#182).
 # Prints a JSON array; a file it cannot read that way is a problem, never an
 # empty list.
-read_exceptions() { # file
+read_exceptions() { read_entries "$1" exceptions 'id|reason|decided_by|expires|where' 'an exception'; }
+
+# A file of that subset: a list "<list>:" of entries, each a map of the keys
+# given; a JSON array, or the first thing wrong on stderr and a failure.
+read_entries() { # file list keys what
   [[ -f "$1" ]] || { echo '[]'; return 0; }
-  awk '
+  awk -v list="$2" -v keys="^($3)\$" -v what="$4" '
     function flush() { if (n) printf "%s}", (out++ ? "," : "") cur; cur = ""; n = 0 }
     function str(v) { gsub(/^[ \t]+|[ \t]+$/, "", v)
       if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
       gsub(/\\/, "\\\\", v); gsub(/"/, "\\\"", v); return "\"" v "\"" }
     function field(s, k, v) { k = s; sub(/:.*/, "", k); v = s; sub(/^[^:]*:/, "", v)
-      if (k !~ /^(id|reason|decided_by|expires|where)$/) { print "line " NR ": unknown key \"" k "\"" > "/dev/stderr"; bad = 1 }
+      if (k !~ keys) { print "line " NR ": unknown key \"" k "\"" > "/dev/stderr"; bad = 1 }
       cur = cur (n++ ? "," : "{") "\"" k "\":" str(v) }
     BEGIN { printf "[" }
     /^[ \t]*(#|$)/ { next }
-    /^exceptions:[ \t]*(\[\])?[ \t]*$/ { seen = 1; next }
+    $0 ~ "^" list ":[ \t]*(\\[\\])?[ \t]*$" { seen = 1; next }
     seen && /^  - [a-z_]+:/ { flush(); s = $0; sub(/^  - /, "", s); field(s); next }
     seen && n && /^    [a-z_]+:/ { s = $0; sub(/^    /, "", s); field(s); next }
-    { print "line " NR ": not an exception entry: " $0 > "/dev/stderr"; bad = 1 }
-    END { flush(); printf "]\n"; if (!seen && NR) { print "no exceptions: list" > "/dev/stderr"; bad = 1 }; exit bad }
+    { print "line " NR ": not " what " entry: " $0 > "/dev/stderr"; bad = 1 }
+    END { flush(); printf "]\n"; if (!seen && NR) { print "no " list ": list" > "/dev/stderr"; bad = 1 }; exit bad }
   ' "$1"
 }
+
+# --- the CI tooling a repository names (looper#225) ---------------------------------
+
+# security-tooling.yaml, the same strict subset of YAML: a list "paths:" of
+# entries with exactly path (a path glob, matched as an exception's where),
+# reason and decided_by. No expiry: it says what a file is, it accepts nothing.
+read_tooling() { read_entries "$1" paths 'path|reason|decided_by' 'a paths'; }
+
+# The files of the tree the commit's security-tooling.yaml names (its CI
+# images' Dockerfiles: tacplus's images/*.Dockerfile, the images its gates run
+# in, which nothing that ships is built FROM), into SCAN_TOOLING, one a line,
+# and its entries into SCAN_TOOLING_NAMED (the summary's). Trivy's
+# misconfiguration findings in one are CI tooling (tool_trivy), and so are the
+# base images of one that is a Dockerfile (base_images); nothing else is: a
+# SAST finding, a secret or a dependency there keeps its scope. A file it
+# cannot read that way, an entry missing a key, or a path that is not one of
+# the tree or names none of its files is a problem: the scan fails, as on a
+# bad exception (its file is the tree's: a reused scan's are the same).
+SCAN_TOOLING=""
+SCAN_TOOLING_NAMED=()
+tooling_paths() { # src
+  local entries out t
+  SCAN_TOOLING=""; SCAN_TOOLING_NAMED=()
+  [[ -f "$1/$TOOLING_FILE" ]] || return 0
+  if ! entries="$(read_tooling "$1/$TOOLING_FILE" 2>"$SCAN_WORK/tooling.err")"; then
+    problems+=("$TOOLING_FILE: $(head -1 "$SCAN_WORK/tooling.err")"); return 0
+  fi
+  out="$( (cd "$1" && find . -name .git -prune -o -type f -print) | sed 's:^\./::' | LC_ALL=C sort |
+    jq -Rsr --argjson e "$entries" --arg f "$TOOLING_FILE" "$JQ_BASELINE$JQ_GLOB"'
+      split("\n") | map(select(. != "")) as $files
+      | $e[] | (.path // "") as $p
+      | if $p == "" then "P\t\($f): an entry without a path"
+        elif (.reason // "") == "" or (.decided_by // "") == "" then "P\t\($f): \($p): it needs a reason and who decided (decided_by)"
+        elif $p | test("^/|(^|/)[.][.]?(/|$)") then "P\t\($f): \($p) is not a path of the tree (relative, no . or ..)"
+        else ($p | glob_re) as $re | [$files[] | select(test($re))] as $m
+          | if $m == [] then "P\t\($f): \($p) names no file of the tree"
+            else "N\t\($p) (\(.decided_by): \(.reason))", ($m[] | "F\t\(.)") end end')" ||
+    { problems+=("$TOOLING_FILE: its paths could not be matched with the tree's files"); return 0; }
+  while IFS=$'\t' read -r k t; do
+    case "$k" in
+      P) problems+=("$t") ;;
+      N) SCAN_TOOLING_NAMED+=("$t") ;;
+      F) SCAN_TOOLING+="$t"$'\n' ;;
+    esac
+  done <<<"$out"
+  SCAN_TOOLING="$(printf %s "$SCAN_TOOLING" | LC_ALL=C sort -u)"
+  ((${#SCAN_TOOLING_NAMED[@]} == 0)) ||
+    log "CI tooling ($TOOLING_FILE): $(printf '%s\n' "$SCAN_TOOLING" | grep -c .) file(s) of $(printf '%s\n' "${SCAN_TOOLING_NAMED[@]}" | sed 's/ (.*//' | paste -sd, - | sed 's/,/, /g')"
+}
+# Whether a file of the tree (a path from its root, generated/ for the code the gates generated) is one it names.
+tooling_file() { [[ -n "$SCAN_TOOLING" ]] && grep -qxF -- "$1" <<<"$SCAN_TOOLING"; }
 
 # --- the config scan's skipped paths (looper#190) ----------------------------------
 
@@ -1164,6 +1229,7 @@ scan_tree() { # src previous-findings started [base-findings]
   local src="$1" previous="$2" started="$3" base="${4:-/nonexistent}"
   log "security ($SCAN_KIND): $BUILD_REPO $BUILD_SHA"
   config_skip_paths "$src"
+  tooling_paths "$src"
   scan_restore "$src" || scan_scanners "$src" "$started"
   scan_policy "$src" "$previous" "$started" "$base"
 }
@@ -1930,6 +1996,8 @@ write_summary() { # blocking started
   if jq -e 'any(.excepted)' "$f" >/dev/null; then echo; echo "### Accepted (security-exceptions.yaml)"; jq -r '.[] | select(.excepted) | "- \(.excepted): \(.tool) \(.where)"' "$f"; fi
   if jq -e 'any(.scope == "tooling")' "$f" >/dev/null; then
     echo; echo "### CI tooling (reported, never failing; looper#225)"
+    ((${#SCAN_TOOLING_NAMED[@]} == 0)) ||
+      echo "The paths $TOOLING_FILE names (Trivy's misconfigurations in them, a Dockerfile's base images): $(printf '%s; ' "${SCAN_TOOLING_NAMED[@]}" | sed 's/; $//')."
     jq -r '.[] | select(.scope == "tooling") | "- \(.severity) \(.tool) \(.id): \(.where)\(if .title != "" then ": " + .title else "" end)\(if .excepted then " (accepted)" else "" end)"' "$f"
   fi
   if jq -e 'any(.kind == "pin")' "$f" >/dev/null; then
