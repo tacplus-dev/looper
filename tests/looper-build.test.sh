@@ -287,7 +287,63 @@ scan_commit scanjava src/main/java/demo/Main.java 'package demo;
 
 public class Main { public static void main(String[] a) { } }' .gitignore 'target/'
 # Test code (looper#179): a Rust file whose #[cfg(test)] modules hold the
-# lines marked test, around and between the lines marked production.
+# lines marked test, around and between the lines marked production; and the
+# files #[cfg(test)] modules declare (gateway#101), test code whole: from a
+# crate root (src/main.rs, a [[bin]] path), beside it (e2e.rs, e2e_dir/mod.rs
+# and the helper.rs it declares, a #[path]); from any other file, under its
+# stem (nested/t.rs, not t.rs); in a #[cfg(test)] mod x { mod y; }, x/y.rs.
+# Not: a file declared without #[cfg(test)] (plain.rs, tests.rs), one declared
+# both ways (nested/util.rs), nor one a comment or a string names.
+RUST_DECLARED=(src/main.rs 'mod auth;
+mod tests;
+mod plain;
+mod nested;
+#[cfg(test)]
+mod e2e;
+#[cfg(test)]
+#[allow(dead_code)]
+pub(crate) mod e2e_dir;
+#[cfg(test)]
+#[path = "fixtures/e2e_path.rs"]
+mod e2e_path;
+#[cfg(test)]
+#[path = "nested/util.rs"]
+mod util_again;
+#[cfg(test)]
+mod x {
+    mod y;
+}
+// #[cfg(test)] mod commented;
+const NOT_A_DECLARATION: &str = "#[cfg(test)] mod stringed;";
+
+fn main() {}'
+  src/plain.rs 'pub const PLAIN: [u8; 4] = [0; 4];'
+  src/e2e.rs 'const E2E: [u8; 4] = [0; 4];'
+  src/e2e_dir/mod.rs 'mod helper;'
+  src/e2e_dir/helper.rs 'const HELPER: [u8; 4] = [0; 4];'
+  src/fixtures/e2e_path.rs 'const PATH: [u8; 4] = [0; 4];'
+  src/x/y.rs 'const Y: [u8; 4] = [0; 4];'
+  src/nested.rs 'pub mod util;
+#[cfg(test)]
+mod t;'
+  src/nested/util.rs 'pub const UTIL: [u8; 4] = [0; 4];'
+  src/nested/t.rs 'const T: [u8; 4] = [0; 4];'
+  src/t.rs 'pub const NOT_NESTED_T: [u8; 4] = [0; 4];'
+  src/commented.rs 'pub const COMMENTED: [u8; 4] = [0; 4];'
+  src/stringed.rs 'pub const STRINGED: [u8; 4] = [0; 4];'
+  svc/Cargo.toml '[package]
+name = "svc"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "svc"
+path = "app/start.rs"'
+  svc/app/start.rs '#[cfg(test)]
+mod e2e;
+
+fn main() {}'
+  svc/app/e2e.rs 'const SVC_E2E: [u8; 4] = [0; 4];')
 scan_commit scantest src/auth.rs 'pub fn nonce() -> [u8; 12] {
     let n = [0u8; 12]; // production
     n
@@ -330,7 +386,7 @@ mod outer {
         fn t() { let _ = [1u8; 4]; } // test
     }
     pub fn real() -> [u8; 4] { [0; 4] } // production
-}' src/tests.rs 'pub const NOT_A_TEST: [u8; 4] = [0; 4];'
+}' src/tests.rs 'pub const NOT_A_TEST: [u8; 4] = [0; 4];' "${RUST_DECLARED[@]}"
 scan_commit scanpod k8s/pod.yaml 'apiVersion: v1
 kind: Pod
 metadata:
@@ -3818,21 +3874,23 @@ mkdir -p "$TMP/scanbin-nightly"; cp "$SB/codeql" "$SB/trivy" "$TMP/scanbin-night
 SCAN_API+=(PATH="$TMP/bin:$TMP/scanbin-nightly:$( ((REAL_SCAN)) || echo "$SB:")$PATH")
 marked() { git -C "$work" show "${SHA[scantest]}:src/auth.rs" | grep -n "// $1\$" | cut -d: -f1 | sed 's:^:src/auth.rs\::'; }
 mapfile -t IN_TESTS < <(marked test; printf '%s\n' tests/it.rs:3 crates/x/tests/common/mod.rs:1 main_test.go:5 pkg/a/b_test.go:9 \
-  webapp-login/test/page.test.ts:31 web/test/helper.js:1 web/src/x.test.tsx:2 web/src/util.test.mjs:1 svc/src/test/java/demo/MainTest.java:4)
+  webapp-login/test/page.test.ts:31 web/test/helper.js:1 web/src/x.test.tsx:2 web/src/util.test.mjs:1 svc/src/test/java/demo/MainTest.java:4 \
+  src/e2e.rs:1 src/e2e_dir/mod.rs:1 src/e2e_dir/helper.rs:1 src/fixtures/e2e_path.rs:1 src/x/y.rs:1 src/nested/t.rs:1 svc/app/e2e.rs:1)
 mapfile -t NOT_TESTS < <(marked production; printf '%s\n' src/tests.rs:1 src/latest/x.rs:1 attests/a.rs:1 src/test/x.rs:1 main.go:5 test/main.go:1 \
-  pkg/footest.go:1 web/src/test.ts:1 web/latest/page.ts:1 web/src/testing.ts:2 svc/src/main/java/test/Main.java:1 svc/src/testing/java/X.java:1 tests/run.sh:1)
-((${#IN_TESTS[@]} == 11 && ${#NOT_TESTS[@]} == 18)) || fail "the fixture's marks: ${IN_TESTS[*]} / ${NOT_TESTS[*]}"
+  pkg/footest.go:1 web/src/test.ts:1 web/latest/page.ts:1 web/src/testing.ts:2 svc/src/main/java/test/Main.java:1 svc/src/testing/java/X.java:1 tests/run.sh:1 \
+  src/main.rs:1 src/plain.rs:1 src/nested.rs:1 src/nested/util.rs:1 src/t.rs:1 src/commented.rs:1 src/stringed.rs:1 svc/app/start.rs:1)
+((${#IN_TESTS[@]} == 18 && ${#NOT_TESTS[@]} == 26)) || fail "the fixture's marks: ${IN_TESTS[*]} / ${NOT_TESTS[*]}"
 codeql_finds "${IN_TESTS[@]}" "${NOT_TESTS[@]}"
 if scan BUILD_SHA="${SHA[scantest]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err"; then fail "the findings outside test code passed"; fi
 codeql_where() { jq -r --argjson t "$1" '[.[] | select(.tool == "codeql" and .test == $t) | .where] | sort | join(" ")' "$OUT/security/findings.json"; }
 [[ "$(codeql_where false)" == "$(printf '%s\n' "${NOT_TESTS[@]}" | LC_ALL=C sort | paste -sd' ')" ]] || fail "not test code: $(codeql_where false)"
 [[ "$(codeql_where true)" == "$(printf '%s\n' "${IN_TESTS[@]}" | LC_ALL=C sort | paste -sd' ')" ]] || fail "test code: $(codeql_where true)"
 [[ "$(blocking | grep '^codeql ' | cut -d' ' -f3 | LC_ALL=C sort | paste -sd' ')" == "$(codeql_where false)" ]] || fail "blocking: $(blocking)"
-jq -e '[.[] | select(.test)] | length == 11 and all(.severity == "CRITICAL" and .kind == "sast" and (.blocking | not))' "$OUT/security/findings.json" >/dev/null ||
+jq -e '[.[] | select(.test)] | length == 18 and all(.severity == "CRITICAL" and .kind == "sast" and (.blocking | not))' "$OUT/security/findings.json" >/dev/null ||
   fail "$(cat "$OUT/security/findings.json")"
 jq -e 'all(.test | type == "boolean")' "$OUT/security/findings.json" >/dev/null || fail "a finding without test: $(cat "$OUT/security/findings.json")"
 s="$OUT/security/summary.md"
-grep -q ', 11 SAST in test code (listed, never failing), 0 in CI tooling (reported, never failing)[.]$' "$s" || fail "$(cat "$s")"
+grep -q ', 18 SAST in test code (listed, never failing), 0 in CI tooling (reported, never failing)[.]$' "$s" || fail "$(cat "$s")"
 grep -qxF '### In test code (SAST: listed, never failing the policy; looper#179)' "$s" || fail "$(cat "$s")"
 grep -qxF -e '- CRITICAL codeql rust/hard-coded-cryptographic-value: webapp-login/test/page.test.ts:31: a hard-coded value' "$s" || fail "$(cat "$s")"
 [[ "$(jq -r '[.runs[] | select(.tool.driver.name == "codeql") | .results[] | select(.properties.test) | .level] | unique | join(" ")' "$OUT/security/findings.sarif")" == note ]] ||

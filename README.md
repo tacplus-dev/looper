@@ -2011,9 +2011,18 @@ is open; this repository's are filed here as before.
 (CodeQL, gosec, Semgrep, any SAST tool) whose `where` is test code is `test: true` in `findings.json`, a SARIF `note`, and
 listed in the summary ("In test code"), whatever its severity: test code is, by language, Rust's `#[cfg(test)]` modules
 (from the attribute's line to the module's closing brace, as `looper-scan` reads the file: braces in comments, strings
-and character literals count for nothing; a file whose inner `#![cfg(test)]` makes it test code, whole) and any file
-under a `tests/` directory; Go's `*_test.go`; TypeScript's and JavaScript's files under a `test/` directory or named
-`*.test.*`; Java's under `src/test/`. Nothing else is: not `src/tests.rs` or `src/test/x.rs` in Rust, `test/main.go`,
+and character literals count for nothing; a file whose inner `#![cfg(test)]` makes it test code, whole), the file a
+`#[cfg(test)] mod name;` declares, whole (gateway#101; and the files its own `mod` declarations name, and so on), and
+any file under a `tests/` directory; Go's `*_test.go`; TypeScript's and JavaScript's files under a `test/` directory or
+named `*.test.*`; Java's under `src/test/`. A declared file is found as rustc finds it, from the crate roots (every
+`main.rs` and `lib.rs`; a `Cargo.toml`'s `build.rs`, `src/bin/`, `tests/`, `examples/`, `benches/` and the paths its
+targets name): `name.rs` or `name/mod.rs` beside a crate root, a `mod.rs` or a `#[path]` file, under the stem of any other
+file (`src/a.rs`'s `#[cfg(test)] mod t;` is `src/a/t.rs`), under an inline module's name too, and a `#[path = "…"]` from
+the declaring file's directory. A declaration under `#[cfg(test)]` (on the `mod` item), in a `#[cfg(test)]` module or
+in a test-code file makes it test code; a file any other declaration names ships, so does one declared both ways, and
+one a declaration `looper-scan` cannot place may name (a `#[path]` it cannot read, a `mod` in a block or a macro,
+`name.rs` and `name/mod.rs` both there): such a declaration never makes test code. No file is test code by its name.
+Nothing else is: not `src/tests.rs` or `src/test/x.rs` in Rust (unless a `#[cfg(test)]` declaration names it), `test/main.go`,
 `web/src/test.ts`, `src/main/java/test/`, a shell script or Python under `tests/`, nor a line after a test module's
 closing brace. A secret, a dependency's vulnerability and a misconfiguration in test code keep their rules: a secret in a
 test is still a secret.

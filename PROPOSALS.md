@@ -520,11 +520,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   `repo-looper`) still files every new HIGH or CRITICAL finding, so oauth's 13 CRITICAL CodeQL findings in its
   `#[cfg(test)]` modules would still be filed (the suggestion's "no needs-decision issue is filed for them"). Saying
   "not `test`" there, or listing them in one issue of their own, is a change to the prompt (full gates).
-- **A Rust `#[cfg(test)] mod name;` declaration's file as test code** (2026-11-17, #179): `looper-scan` reads a
-  `#[cfg(test)]` module by its braces in the file that holds it, and a file whose inner `#![cfg(test)]` says so; a
-  module declared `#[cfg(test)] mod tests;` lives in `tests.rs` or `tests/mod.rs` beside it (or under its parent's
-  directory), which is counted as production code. Following the declarations from each crate root would mark them
-  too, if a repository's findings are ever seen there.
 - **A backed-off issue's reads every pass, and a first run that finds nothing** (2026-11-17, #181): each kicker pass
   (every 3 minutes) and each plan reads, for every backed-off issue, its repository's main, its comments since and its
   label events: three requests an issue, about 60 an hour each. At tens of backed-off issues it is worth a
@@ -1667,3 +1662,8 @@ the looper then marks it `promoted` or `declined` here with the date.
   (`BUILD_RELEASE_STALE`). The red record could also carry the looper image that wrote it, and the fan-out skip a line
   whose red record names its head and this pipeline's image (`nothing new: red at <commit> with this image`), a
   build-now trigger retrying it by hand; a red with no verdict (a lost runner) would still be built again.
+- **A Rust `#[cfg(test)] mod name;` declaration's file as test code** (2026-11-17, #179): built 2026-12-07 for
+  tacplus-dev/gateway#101 (gateway's release red on a CodeQL HIGH in `src/e2e_trace_param.rs`, a file `src/main.rs`
+  declares `#[cfg(test)] mod e2e_trace_param;`), not promoted through ROADMAP.md: `looper-scan` follows the `mod`
+  declarations from each crate root as rustc does (`RUST_TEST_FILES`), and a file only test code declares is test
+  code, whole; one declared both ways, or one a declaration it cannot place may name, ships.
