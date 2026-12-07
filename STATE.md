@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by looper (#373).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (tacplus-dev/tacplus#1238).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -31,6 +31,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-02 by lo
   `Depends-on:`, a closed backport's `Blocked-by:` replaced by none. A child feature inherits its approved parent's
   approval (Jody, #342): its run commits its ROADMAP.md line, and it is never parked for want of one. Live once the hub copies the CI files with an image of
   this change; the hub strips the old `Blocked-by:` lines of those kinds.
+- **Trivy and Maven** (tacplus-dev/tacplus#1238, item 1): before `trivy fs`, `looper-scan` fetches each Maven reactor's
+  dependencies (`dependency:go-offline` at its root) into `$HOME/.m2/repository`, which Trivy reads: Maven Central refused
+  Trivy's own fetches (429) and it exited 1 on tacplus's trees. A reactor Maven cannot resolve is a note; Trivy's exit
+  still fails the run.
 - **The hub** (#393): Remote Control logs its session link once per start and discards terminal redraws.
 - **Codex** (#385, first part): the image pins Codex CLI 0.174.0; project startup reads the optional `codex-auth` secret into private persistent homes for the parent and child, preserving newer refreshed files. Cross-vendor review remains to be built.
 - **The project looper** (#373; Jody, 2026-12-02, tacplus-dev/roadmap `decisions/project-looper-2026-12-02.md`):

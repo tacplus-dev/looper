@@ -1776,6 +1776,17 @@ times the budget each source tree needed, for the generated trees the nightly al
 inactive page cache, read every second) against the job's memory. That figure is what to resize from. An analysis
 that runs out of memory names its `--ram` in its problem.
 
+**Trivy's poms, their dependencies fetched first** (tacplus-dev/tacplus#1238): Trivy resolves each `pom.xml`'s
+parents, imported BOMs and transitive dependencies from the local Maven repository, else from Maven Central one
+request each, and Central refused it (429) on tacplus's source and generated trees: Trivy exited 1 (`populate the
+local Maven cache before scanning`), an incomplete scan, which fails the run. So before `trivy fs` on a tree,
+`looper-scan` runs Maven's `dependency:go-offline` (the plugin pinned: `BUILD_MAVEN_DEPENDENCY_PLUGIN`, default
+`maven-dependency-plugin:3.11.0`) at the root of each Maven reactor of the tree (each `pom.xml` outside `.git` that no
+other names as a module: a module alone cannot resolve a sibling), into `$HOME/.m2/repository`, the repository Trivy
+reads (Maven's own default is the passwd entry's home). A reactor Maven cannot resolve is a note (`trivy: <pom>: Maven
+did not fetch all its dependencies before it (...)`), never a skip: Trivy still reads it, and its own exit fails the
+run as before. Maven's logs are `security/raw/maven-<tree>-<n>.log`.
+
 **The scanners run side by side** (looper#207: a tacplus land's security job took 49 minutes in the runner's default
 1-CPU pod, its scanners one after another, Semgrep alone 29 of them on the code the gates generated: the job's log
 marks each tool's start, so the issue's table gave them to gitleaks). `looper-scan`

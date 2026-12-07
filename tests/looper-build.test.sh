@@ -397,6 +397,18 @@ spec:
       image: nginx
       securityContext:
         privileged: true'
+# Maven projects (tacplus-dev/tacplus#1238): a reactor whose module b depends
+# on its sibling a, and a pom of its own in testdata; each dependency on a line.
+pom() { # artifact [modules] [dependency g:a:v]...
+  local a="$1" m="$2" d g v; shift 2
+  printf '<project><modelVersion>4.0.0</modelVersion><groupId>com.example.demo</groupId><artifactId>%s</artifactId><version>1.0</version>\n' "$a"
+  [[ -z "$m" ]] || printf '<modules>%s</modules>\n' "$(for d in $m; do printf '<module>%s</module>' "$d"; done)"
+  echo '<dependencies>'
+  for d; do IFS=: read -r g a v <<<"$d"; printf '<dependency><groupId>%s</groupId><artifactId>%s</artifactId><version>%s</version></dependency>\n' "$g" "$a" "$v"; done
+  echo '</dependencies></project>'
+}
+scan_commit scanmaven pom.xml "$(pom root "a b")" a/pom.xml "$(pom a "" org.example:lib-a:1.0)" \
+  b/pom.xml "$(pom b "" com.example.demo:a:1.0 org.example:lib-b:2.0)" tools/testdata/pom.xml "$(pom tool "" org.example:lib-c:3.0)"
 # A repository's vendored releases, left out of Trivy's config scan
 # (looper#190; tacplus-dev/cluster#33): upstream's chart, its templates with
 # upstream's writable root, and the render the repository deploys.
@@ -3802,6 +3814,72 @@ if scan BUILD_SHA="${SHA[scanpod]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err";
 rm "$TMP/private"
 [[ ! -s "$TMP/codeql.log" ]] || fail "CodeQL ran on a private repository"
 grep -q "^- codeql: not run: demo is not known to be public" "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
+unset 'SCAN_API[-1]'
+pass
+
+# tacplus-dev/tacplus#1238: Trivy resolves a pom's dependencies from the local
+# Maven repository, else from Maven Central, which refused it (429) on
+# tacplus's tree: Trivy exited 1 ("populate the local Maven cache"). The stub
+# Trivy fails so on any dependency not in $HOME/.m2/repository; the stub
+# Maven's go-offline fetches a reactor's (the pom given and its modules'), a
+# sibling from the reactor alone, as Maven does.
+NAME="security: Maven fetches the dependencies of each reactor (at its root) before Trivy reads the poms; when it cannot, Trivy's error stands (tacplus-dev/tacplus#1238)"
+MB="$TMP/scanbin-maven"; mkdir -p "$MB"; cp "$SB/codeql" "$SB/osv-scanner" "$MB/"
+cat > "$MB/trivy" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == fs ]]; then
+  while read -r p; do
+    while read -r g a v; do
+      [[ "\$g" != com.example.demo && ! -f "\$HOME/.m2/repository/\${g//.//}/\$a/\$v/\$a-\$v.pom" ]] || continue
+      echo "FATAL Error remote Maven repository returned 429 Too Many Requests for https://repo.maven.apache.org/maven2/\${g//.//}/\$a/\$v/\$a-\$v.pom." >&2
+      echo "To avoid this, populate the local Maven cache before scanning (e.g. run \\\`mvn dependency:resolve\\\`, or \\\`mvn install\\\` for a multi-module project, and cache ~/.m2 in CI)." >&2
+      exit 1
+    done < <(sed -n 's:.*<dependency><groupId>\([^<]*\)</groupId><artifactId>\([^<]*\)</artifactId><version>\([^<]*\)</version>.*:\1 \2 \3:p' "\$p")
+  done < <(find "\${@: -1}" -name .git -prune -o -name pom.xml -type f -print)
+fi
+exec "$SB/trivy" "\$@"
+EOF
+cat > "$MB/mvn" <<EOF
+#!/usr/bin/env bash
+repo="" pom="" a=("\$@")
+for ((i = 0; i < \${#a[@]}; i++)); do
+  case "\${a[i]}" in -Dmaven.repo.local=*) repo="\${a[i]#*=}" ;; -f) pom="\${a[i+1]}" ;; esac
+done
+echo "mvn \${pom#*/src/} \${repo#"\$HOME/"} \${@: -1}" >> "$TMP/mvn.log"
+[[ -z "\${MVN_FAIL:-}" ]] || { echo "[ERROR] Failed to execute goal on project root: Could not transfer artifact org.example:lib-a:pom:1.0 from/to central: status code: 429"; exit 1; }
+reactor=("\$pom"); arts=()
+for ((i = 0; i < \${#reactor[@]}; i++)); do
+  d="\$(dirname "\${reactor[i]}")"; arts+=("\$(sed -n 's:.*<artifactId>\([^<]*\)</artifactId><version>.*:\1:p' "\${reactor[i]}" | head -1)")
+  for m in \$(grep -o '<module>[^<]*</module>' "\${reactor[i]}" | sed 's:</*module>::g'); do reactor+=("\$d/\$m/pom.xml"); done
+done
+for p in "\${reactor[@]}"; do
+  while read -r g a v; do
+    if [[ "\$g" == com.example.demo ]]; then
+      [[ " \${arts[*]} " == *" \$a "* ]] || { echo "[ERROR] Failed to execute goal: \$g:\$a:jar:\$v was not found in https://repo.maven.apache.org/maven2"; exit 1; }
+      continue
+    fi
+    mkdir -p "\$repo/\${g//.//}/\$a/\$v"; echo '<project/>' > "\$repo/\${g//.//}/\$a/\$v/\$a-\$v.pom"
+  done < <(sed -n 's:.*<dependency><groupId>\([^<]*\)</groupId><artifactId>\([^<]*\)</artifactId><version>\([^<]*\)</version>.*:\1 \2 \3:p' "\$p")
+done
+EOF
+chmod +x "$MB/"*
+SCAN_API+=(PATH="$TMP/bin:$MB:$( ((REAL_SCAN)) || echo "$SB:")$PATH")
+rm -rf "$TMP/home/.m2"; : > "$TMP/mvn.log"
+scan BUILD_SHA="${SHA[scanmaven]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err" ||
+  fail "the poms' scan failed: $(cat "$OUT/security/verdict") $(grep -i 'trivy\|maven' "$OUT/security/summary.md")"
+[[ "$(cat "$TMP/mvn.log")" == "mvn pom.xml .m2/repository org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline
+mvn tools/testdata/pom.xml .m2/repository org.apache.maven.plugins:maven-dependency-plugin:3.11.0:go-offline" ]] ||
+  fail "not each reactor's root, into the repository Trivy reads: $(cat "$TMP/mvn.log")"
+[[ -f "$TMP/home/.m2/repository/org/example/lib-b/2.0/lib-b-2.0.pom" ]] || fail "a module's dependency not fetched: $(find "$TMP/home/.m2")"
+! grep -qi 'maven' "$OUT/security/summary.md" || fail "$(grep -i maven "$OUT/security/summary.md")"
+# Maven refused too: a note for the reactor, and Trivy's own error fails the run, never skipped.
+rm -rf "$TMP/home/.m2"; : > "$TMP/mvn.log"
+if scan BUILD_SHA="${SHA[scanmaven]}" BUILD_SCAN_KIND=nightly MVN_FAIL=1 -- run 2>"$TMP/err"; then fail "an incomplete Trivy scan passed"; fi
+grep -qF -- "- trivy: pom.xml: Maven did not fetch all its dependencies before it ([ERROR] Failed to execute goal on project root: Could not transfer artifact org.example:lib-a:pom:1.0 from/to central: status code: 429)" \
+  "$OUT/security/summary.md" || fail "no note: $(cat "$OUT/security/summary.md")"
+grep -qF "trivy: exited 1: To avoid this, populate the local Maven cache before scanning" "$OUT/security/summary.md" ||
+  fail "Trivy's error is not the run's: $(cat "$OUT/security/verdict" "$OUT/security/summary.md")"
+rm -rf "$TMP/home/.m2"
 unset 'SCAN_API[-1]'
 pass
 

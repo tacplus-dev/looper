@@ -91,6 +91,9 @@ CODEQL_DIR="${BUILD_CODEQL_DIR:-${HOME:-/tmp}/.cache/looper-codeql/$CODEQL_VERSI
 # are sized to the job's memory and CPUs, never the node's (looper#189).
 CODEQL_RAM="${BUILD_CODEQL_RAM:-}"
 CODEQL_THREADS="${BUILD_CODEQL_THREADS:-}"
+# The Maven plugin that fetches Trivy's poms' dependencies before it reads
+# them (tacplus-dev/tacplus#1238): maven_resolve.
+MAVEN_DEPENDENCY_PLUGIN="${BUILD_MAVEN_DEPENDENCY_PLUGIN:-org.apache.maven.plugins:maven-dependency-plugin:3.11.0}"
 # The job's cgroup, whose limits size SpotBugs and CodeQL.
 SCAN_CGROUP="${BUILD_SCAN_CGROUP:-/sys/fs/cgroup}"
 # How many hours a build's stored scan is reused for (looper#309): the
@@ -737,6 +740,7 @@ tool_spotbugs() { # tree label prefix
 tool_trivy() { # tree label prefix
   need trivy || return 0
   local raw="$SCAN_OUT/raw/trivy-$2.json" rc=0 ref i=0
+  maven_resolve "$1" "$2"
   trivy fs -q --scanners vuln,misconfig --format json -o "$raw" "$1" 2>"$SCAN_OUT/raw/trivy-$2.log" || rc=$?
   if ((rc != 0)); then tool_error trivy "$1" "$1" "exited $rc: $(tool_cause "$SCAN_OUT/raw/trivy-$2.log")"
   else norm "$SCAN_OUT/norm/trivy-$2.json" "$JQ_TRIVY" "$raw" --arg where "$3"; fi
@@ -749,6 +753,47 @@ tool_trivy() { # tree label prefix
     if ((rc != 0)); then notes+=("trivy: image $ref: not analyzed ($(tool_cause "$raw.log"))"); continue; fi
     norm "$SCAN_OUT/norm/trivy-$2-image-$i.json" "$JQ_TRIVY | map(. + {scope: \$scope})" "$raw" --arg where "image $ref: " --arg scope "$scope"
   done < <(base_images "$1")
+}
+
+# Trivy resolves each pom.xml's dependencies (parents, imported BOMs, the
+# transitive ones) from the local Maven repository, else from Maven Central
+# one request each, which Central refuses past its rate: a 429, and Trivy
+# exits 1, "populate the local Maven cache before scanning"
+# (tacplus-dev/tacplus#1238). So Maven fetches them first, into the local
+# repository Trivy reads, $HOME/.m2/repository (Maven's own default is the
+# passwd entry's home, not $HOME): go-offline at the root of each reactor,
+# its modules with it (a module alone cannot resolve a sibling no repository
+# has). A reactor Maven cannot resolve is a note, not a skip: Trivy still
+# reads it, and its exit says whether its scan was complete.
+maven_resolve() { # tree label
+  local roots=() r i=0 bad=0 log
+  mapfile -t roots < <(maven_roots "$1")
+  ((${#roots[@]})) || return 0
+  if ! command -v mvn >/dev/null; then
+    notes+=("trivy: $2: no mvn in this image: its poms' dependencies were not fetched before it"); return 0
+  fi
+  for r in "${roots[@]}"; do
+    i=$((i + 1)); log="$SCAN_OUT/raw/maven-$2-$i.log"
+    mvn -B -q -ntp -Dmaven.repo.local="$HOME/.m2/repository" -f "$r" "$MAVEN_DEPENDENCY_PLUGIN:go-offline" >"$log" 2>&1 && continue
+    bad=$((bad + 1))
+    notes+=("trivy: ${r#"$1"/}: Maven did not fetch all its dependencies before it ($(grep -m1 '^\[ERROR\]' "$log" | cut -c1-300 || tail -1 "$log"))")
+  done
+  log "trivy: $2: the dependencies of $((i - bad)) of $i Maven reactor(s) fetched before it"
+}
+# The roots of a tree's Maven reactors: each pom.xml, outside .git, that no
+# other one names as a module (a profile's too), sorted.
+maven_roots() { # tree
+  local poms=() p m
+  local -A module=()
+  mapfile -t poms < <(find "$1" -name .git -prune -o -name pom.xml -type f -print | LC_ALL=C sort)
+  for p in "${poms[@]}"; do
+    while read -r m; do
+      [[ -n "$m" ]] || continue
+      [[ "$m" == *.xml ]] || m="$m/pom.xml"
+      module["$(realpath -m "$(dirname "$p")/$m")"]=1
+    done < <(grep -o '<module>[^<]*</module>' "$p" | sed 's:<module>[[:space:]]*::; s:[[:space:]]*</module>::')
+  done
+  for p in "${poms[@]}"; do [[ -n "${module[$(realpath -m "$p")]:-}" ]] || printf '%s\n' "$p"; done
 }
 # A package in a jar is where the jar is (PkgPath), else where the result is.
 JQ_TRIVY='
