@@ -1236,7 +1236,12 @@ if build BUILD_SHA="${SHA[hang]}" BUILD_GATES_IDLE=3 -- gates 2>"$TMP/err"; then
 (( SECONDS - start < 30 )) || fail "a hung gate ran $(( SECONDS - start ))s"
 verdict_is "fail: the gates printed nothing for 3s: stopped (BUILD_GATES_IDLE): echo \"a gate starts\"; sleep 60; echo \"never printed\"; a gate starts"
 grep -qx "a gate starts" "$OUT/gates.log" && ! grep -qx "never printed" "$OUT/gates.log" || fail "$(cat "$OUT/gates.log")"
-! pgrep -u "$(id -u)" -f "sleep 60" >/dev/null || fail "the hung gate's sleep still runs"
+# The hung gate's own sleep, by its directory, the checkout: not any `sleep 60`
+# of this user (looper-token's refresh sleeps 60 on the project machine).
+src=$(readlink -f "$OUT/src")
+for p in $(pgrep -u "$(id -u)" -x sleep); do
+  [[ "$(readlink "/proc/$p/cwd" 2>/dev/null)" != "$src" ]] || fail "the hung gate's sleep still runs: $(ps -o pid=,args= -p "$p")"
+done
 build BUILD_SHA="${SHA[chatty]}" BUILD_GATES_IDLE=3 -- gates 2>"$TMP/err" || fail "gates failed: $(cat "$TMP/err")"
 verdict_is pass; grep -q "still going 5" "$OUT/gates.log" || fail "$(cat "$OUT/gates.log")"
 if build BUILD_SHA="${SHA[fail]}" BUILD_GATES_IDLE=3 -- gates 2>"$TMP/err"; then fail "red passed"; fi
