@@ -1465,8 +1465,10 @@ tag names `sha`, runs the gates, and publishes; the looper then creates the GitH
 and 8, the panel's item 12): a release publishes exactly the commit that was checked, never `main` resolved when it
 starts. The pipeline on this project's protected `main` with `"release"`:
 
-- **`main`**: the commit `main-green` names (`refs/heads/main-green`, the last commit of main the rolling check
-  found green, looper#249), never main's head; none yet, no release (`<repo> has no main-green: nothing to release`).
+- **`main`**: the commit `main-green` names (`refs/heads/main-green`, the last commit of main found green: the
+  rolling check's, looper#249, and since the check machines went, the project looper's land, which moves it forward
+  to each main it pushes with full gates green, looper#397), never main's head; none yet, no release
+  (`<repo> has no main-green: nothing to release`).
   With no `repo`, every pinned repository's main, one pipeline (the nightly's fan-out, its slots and tags): the
   **nightly** schedule; one whose `main-green` is its release already is skipped. With a `repo`, at once: the
   **build-now trigger**, `{"ref": "main", "inputs": {"repo": "kernel", "release": "main"}}`.

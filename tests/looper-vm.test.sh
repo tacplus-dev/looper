@@ -1137,6 +1137,7 @@ exit 0
 EOF
 for f in claude-parent.sh claude-child.sh; do sed -i "1i ROOT='$ROOT'; P_STATE='$FIX/cache/project/state.md'" "$FIX/$f"; done
 a0="$(main_of alpha)"
+git --git-dir "$FIX/forge/alpha.git" update-ref refs/heads/main-green "$a0" # alpha's main-green behind main; beta has none
 project_vm
 until_true "the parent's session started" grep -q '^claude parent 1 ' "$FIX/calls"
 has "$(cat "$FIX/prompt-parent-1")" "**fleet-seatrials passes end to end**"
@@ -1149,10 +1150,15 @@ has "$(cat "$FIX/vm.out")" "pushes as tacplus-merger's app 5971187"
 until_true "the child ended, its start answered" eval 'test -s "$FIX/cache/project/children/c1.end" && test -s "$FIX/child-started"'
 # Two repositories at once: both built on their main, both pushed.
 has "$(cat "$FIX/land1")" "rc 0"
-has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main"
-has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main"
+has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main, main-green with it"
+has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main, main-green with it"
 [[ "$(main_of alpha)" == "$(cat "$FIX/first-alpha")" && "$(main_of alpha)" != "$a0" && "$(main_of beta)" == "$(cat "$FIX/first-beta")" ]] ||
   fail "the mains: $(main_of alpha) $(main_of beta)"
+# main-green follows each pushed main (looper#397): alpha's, behind on main's history, fast-forwarded; beta's, none
+# before, made.
+[[ "$(git --git-dir "$FIX/forge/alpha.git" rev-parse main-green)" == "$(cat "$FIX/first-alpha")" &&
+   "$(git --git-dir "$FIX/forge/beta.git" rev-parse main-green)" == "$(cat "$FIX/first-beta")" ]] ||
+  fail "main-green: $(git --git-dir "$FIX/forge/alpha.git" rev-parse main-green) $(git --git-dir "$FIX/forge/beta.git" rev-parse main-green)"
 grep -q "build --repo beta .* --base " "$FIX/calls" || fail "beta not built on its base"
 # beta red: neither pushed, though alpha was green.
 has "$(cat "$FIX/land2")" "rc 1"; has "$(cat "$FIX/land2")" "beta: "; has "$(cat "$FIX/land2")" "red: verdict: failure: stub red"

@@ -880,7 +880,8 @@ project_prompt() {
   when the shared store has it). gh is the report app's (read, issues, pull requests; it cannot write any main).
 - To commit (you alone): \`$SELF project land --repo NAME --dir $P/work/NAME [--repo NAME2 --dir DIR2 ...] [--gates SET]\`
   builds each checkout's HEAD (the gates of the repository's gates.yaml, its full set unless --gates) and, every
-  one green, pushes them to their mains. HEAD must be on main's head (fetch and rebase first). It takes a build's
+  one green, pushes them to their mains, and moves each \`main-green\` (the commit a main release builds) forward to
+  it. HEAD must be on main's head (fetch and rebase first). It takes a build's
   length: run it in the background (\`nohup ... > LOG 2>&1 &\`) and read LOG. Your git pushes nothing else.
 - To start a child: write its prompt to a file under $P/work, then \`$SELF project child --name NAME --prompt FILE\`:
   it runs as its own user in $P/children/NAME, proposes (a branch or a patch there) and never pushes;
@@ -945,7 +946,16 @@ project_land_run() { # id request
   if (( rc )); then project_answer "$id" 1 "${out}nothing pushed: every repository's build must be green"; rm -rf "${B[@]}"; return; fi
   for (( i = 0; i < ${#R[@]}; i++ )); do
     if project_git 300 -C "${B[$i]}" push -q "$(project_remote "${R[$i]}")" "${S[$i]}:refs/heads/main" 2>> "$P/lands/$id-${R[$i]}.log"; then
-      out+="${R[$i]}: ${S[$i]:0:7} pushed to main"$'\n'; log "land $id: ${R[$i]} ${S[$i]:0:7} pushed to main"
+      out+="${R[$i]}: ${S[$i]:0:7} pushed to main"; log "land $id: ${R[$i]} ${S[$i]:0:7} pushed to main"
+      # main-green, the commit a main release builds (looper#249), follows: the land's full gates are the proof of
+      # green now that no rolling check advances it (looper#397). Forward only: a plain push, never forced; the
+      # commit is main's new head, so a main-green on main's history fast-forwards and one elsewhere is left and said.
+      if project_git 300 -C "${B[$i]}" push -q "$(project_remote "${R[$i]}")" "${S[$i]}:refs/heads/main-green" 2>> "$P/lands/$id-${R[$i]}.log"; then
+        out+=", main-green with it"$'\n'
+      else
+        out+="; main-green NOT moved (not on its history, or the push was refused: $(tail -n 1 "$P/lands/$id-${R[$i]}.log"))"$'\n'
+        log "land $id: ${R[$i]} main-green not moved"
+      fi
     else
       rc=1; out+="${R[$i]}: ${S[$i]:0:7} NOT pushed (main moved, or the push was refused: $(tail -n 1 "$P/lands/$id-${R[$i]}.log"))"$'\n'
       log "land $id: ${R[$i]} ${S[$i]:0:7} not pushed"
