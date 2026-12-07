@@ -1181,7 +1181,11 @@ case "$1 ${2:-}" in
     cat > "$FIX/rc-stdin"
     cmp -s "$FIX/rc-stdin" <(printf 'y\n') || exit 0
     echo "rc $* cwd=$PWD home=$HOME config=$CLAUDE_CONFIG_DIR model=${CLAUDE_CODE_OAUTH_TOKEN:-none}${ANTHROPIC_API_KEY:-}" >> "$FIX/calls"
-    until [[ -e "$FIX/rc-end" ]]; do sleep 0.1; done; rm -f "$FIX/rc-end" ;;
+    while [[ ! -e "$FIX/rc-end" ]]; do
+      printf '\033[2KCapacity: 1/32 · New sessions will be created in the current directory\r\n'
+      printf '\033[36mhttps://claude.ai/code/session-test\033[0m\r\n'
+      sleep 0.1
+    done; rm -f "$FIX/rc-end" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -1209,6 +1213,11 @@ echo "c0de#st-1" > "$FIX/sign-in"
 until_true "Remote Control started once signed in" eval '(( $(rcs) == 1 ))'
 [[ -f "$FIX/cache/hub/home/.claude/.credentials.json" ]] || fail "the sign-in is not on the cache"
 cmp -s "$FIX/rc-stdin" <(printf 'y\n') || fail "Remote Control did not receive exactly y"
+until_true "the Remote Control link logged" grep -q 'https://claude.ai/code/session-test' "$FIX/vm.out"
+sleep 0.5
+(( $(grep -c 'https://claude.ai/code/session-test' "$FIX/vm.out") == 1 )) || fail "the session link was not logged once"
+! grep -q 'Capacity: 1/32' "$FIX/vm.out" || fail "Remote Control redraws were logged"
+! LC_ALL=C grep -q $'\033' "$FIX/vm.out" || fail "terminal escape codes were logged"
 has "$(cat "$FIX/calls")" "rc remote-control --name tacplus-dev hub cwd=$FIX/cache/hub/work home=$FIX/cache/hub/home config=$FIX/cache/hub/home/.claude model=none"
 grep -q 'c0de' "$FIX/vm.out" && fail "the code was logged"
 jq -e --arg w "$FIX/cache/hub/work" '.projects[$w].hasTrustDialogAccepted == true' "$FIX/cache/hub/home/.claude/.claude.json" >/dev/null ||

@@ -1164,7 +1164,13 @@ hub_machine() {
   while :; do
     if claude auth status >/dev/null 2>&1 || hub_sign_in; then
       # Jody decided on 2026-12-06 to answer the consent prompt; the docs give no non-interactive option.
-      (cd "$HUB/work" && exec claude remote-control --name "$ORG hub" "${mode[@]}") <<< "y" & RC_PID=$!
+      (cd "$HUB/work" && exec claude remote-control --name "$ORG hub" "${mode[@]}") <<< "y" > >(awk -W interactive '
+        BEGIN { RS="[\r\n]" }
+        { gsub(/\033\][^\033\007]*(\007|\033\\)/, ""); gsub(/\033\[[0-?]*[ -\/]*[@-~]/, "") }
+        !said && match($0, /https:\/\/claude\.ai\/code\/[^[:space:]]+/) {
+          print "Remote Control session: " substr($0, RSTART, RLENGTH); fflush(); said=1
+        }
+      ') 2>&1 & RC_PID=$!
       log "Remote Control started (pid $RC_PID): the session \"$ORG hub\", in claude.ai/code or the Claude app"
       rc=0; wait "$RC_PID" || rc=$?; RC_PID=""
       log "Remote Control exited $rc: started again in ${RESTART}s"
