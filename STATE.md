@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (tacplus-dev/tacplus#1238).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (#398).
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
@@ -35,6 +35,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by ag
   dependencies (`dependency:go-offline` at its root) into `$HOME/.m2/repository`, which Trivy reads: Maven Central refused
   Trivy's own fetches (429) and it exited 1 on tacplus's trees. A reactor Maven cannot resolve is a note; Trivy's exit
   still fails the run.
+- **Base images through an ARG** (#398): a nightly's and a release's `trivy image` scans a `FROM ${BASE_IMAGE}` as the global
+  `ARG`'s default (the pins check's reading); one with no default is a note in the summary, never silence, failing nothing.
 - **A release's commit status** (tacplus-dev/tacplus#1238, item 3): set by its child job `scan-status`
   (`looper-build scan-status`, after the security job, `when: always`) with a token minted when it posts; the release's
   security job mints none (its checks took 74 minutes, its token minted before them was refused, 401). An ordinary

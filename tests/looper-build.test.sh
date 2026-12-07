@@ -230,6 +230,18 @@ COPY --from=launcher /launcher-\${TARGETARCH} /usr/local/bin/launcher" \
 FROM base AS app
 FROM app" ci/Dockerfile "FROM debian:12 AS base
 FROM base"
+# A base image named through a global ARG (looper#398): its default, as
+# ${NAME}, $NAME (behind a --platform) and a stage of it; an ARG with no
+# default, a note.
+scan_commit scanargbase Dockerfile "ARG BASE_IMAGE=alpine:3.24@$DIGEST_A
+FROM \${BASE_IMAGE}" svc/Dockerfile "ARG BASE_IMAGE=\"debian:trixie-slim@$DIGEST_A\"
+FROM --platform=\$BUILDPLATFORM \$BASE_IMAGE" stage/Dockerfile "ARG BASE_IMAGE=alpine:3.23@$DIGEST_A
+FROM --platform=\$BUILDPLATFORM \${BASE_IMAGE} AS build
+FROM build" nodefault/Dockerfile "ARG RUNTIME_IMAGE
+FROM \${RUNTIME_IMAGE}"
+scan_commit scanargnodefault Dockerfile "ARG BASE_IMAGE
+FROM \${BASE_IMAGE} AS build
+FROM build"
 # Unpinned FROMs (looper#234): a release Dockerfile's builder stage at a tag, a
 # stage by digest, a base through a global ARG's default, a stage of its own;
 # a CI image's and a test's Dockerfiles, never a release's.
@@ -2940,6 +2952,27 @@ debian:12 tooling false
 debian:trixie-slim@$DIGEST_A shipped true
 ghcr.io/tacplus-dev/tacplus/build:2.6.14@$DIGEST_A tooling false"
 [[ "$got" == "$want" ]] || fail "$got"
+pass
+
+NAME="security: a base image named through a global ARG is its default, scanned (\${X}, \$X, a --platform, a stage of it); one with no default is a note, not a scan (looper#398)"
+if scan BUILD_SHA="${SHA[scanargbase]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err"; then fail "the ARG's base's finding passed"; fi
+scan_verdict_is "fail: "
+got="$(jq -r '[.[] | select(.id == "CVE-2026-40001") | (.where | capture("[(]image (?<r>[^ ]+): ").r) + " " + .scope + " " + (.blocking | tostring)] | sort | join("\n")' "$OUT/security/findings.json")"
+want="alpine:3.23@$DIGEST_A shipped true
+alpine:3.24@$DIGEST_A shipped true
+debian:trixie-slim@$DIGEST_A shipped true"
+[[ "$got" == "$want" ]] || fail "$got"
+# Three images, each scanned once: the stage FROM build is no image.
+[[ "$(ls "$OUT/security/raw" | grep -c -- '-image-[0-9]*\.json$')" == 3 ]] || fail "not three scans: $(ls "$OUT/security/raw")"
+grep -qxF -- '- trivy: base image not analyzed: FROM ${RUNTIME_IMAGE} has no default in nodefault/Dockerfile' "$OUT/security/summary.md" ||
+  fail "no note: $(cat "$OUT/security/summary.md")"
+# Alone, an ARG with no default fails nothing: the note, no image scanned.
+scan BUILD_SHA="${SHA[scanargnodefault]}" "${NIGHTLY[@]}" -- run 2>"$TMP/err" || fail "an ARG with no default failed the run: $(cat "$OUT/security/verdict")"
+scan_verdict_is pass
+[[ -z "$(ls "$OUT/security/raw" | grep -- '-image-')" ]] || fail "an image was scanned: $(ls "$OUT/security/raw")"
+[[ "$(grep -c 'base image not analyzed' "$OUT/security/summary.md")" == 1 ]] &&
+  grep -qxF -- '- trivy: base image not analyzed: FROM ${BASE_IMAGE} has no default in Dockerfile' "$OUT/security/summary.md" ||
+  fail "not one note: $(cat "$OUT/security/summary.md")"
 pass
 
 NAME="security: code the gates generated is scanned too; a build's gitleaks reads the commit's templates, not it, a nightly's reads it (looper#207)"

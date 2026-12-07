@@ -746,8 +746,10 @@ tool_trivy() { # tree label prefix
   else norm "$SCAN_OUT/norm/trivy-$2.json" "$JQ_TRIVY" "$raw" --arg where "$3"; fi
   # The Dockerfiles' base images (by name: a private one it cannot read is not
   # analyzed); a CI image's, only Dockerfiles under ci/ building on it, is CI tooling (looper#225),
-  # and a builder stage's, which the last stage only copies from (looper#289).
-  while read -r ref scope; do
+  # and a builder stage's, which the last stage only copies from (looper#289);
+  # one through an ARG with no default is a note, not a scan (looper#398).
+  while read -r ref scope where; do
+    if [[ "$scope" == - ]]; then notes+=("trivy: base image not analyzed: FROM $ref has no default in $3$where"); continue; fi
     i=$((i + 1)); raw="$SCAN_OUT/raw/trivy-$2-image-$i.json"; rc=0
     trivy image -q --scanners vuln --format json -o "$raw" "$ref" 2>"$raw.log" || rc=$?
     if ((rc != 0)); then notes+=("trivy: image $ref: not analyzed ($(tool_cause "$raw.log"))"); continue; fi
@@ -824,18 +826,24 @@ tool_jars() { # tree label prefix
 # outside ci/ is built on it (FROM it, or FROM a stage built on it), else
 # tooling: a CI image's (a Dockerfile under ci/, looper#225), or a builder
 # stage's, which the image ships nothing of but what a later stage copies
-# from it (looper#289).
+# from it (looper#289). A FROM of a global ARG (`ARG BASE=alpine:3.24` then
+# `FROM ${BASE}`, `$BASE` or `${BASE:-x}`) is its default, as the pins check
+# reads it (DOCKERFILE_FROMS_AWK's ARG lines, shared); one still holding a `$`
+# (an ARG with no default: a build-arg only the pipeline passes) is
+# "<ref as written> - <Dockerfile>", a note of the caller's (looper#398).
 base_images() { # tree
-  local f
+  local f from='toupper($1) == "FROM"'
   while read -r f; do
-    awk -v scope="$([[ "${f#"$1"/}" == ci/* ]] && echo tooling || echo shipped)" \
-        'toupper($1) == "FROM" { n++; r = ""; for (i = 2; i <= NF; i++) if ($i !~ /^--/) { r = $i; break }
-           if (tolower(r) in stage) parent[n] = stage[tolower(r)]; else ref[n] = r
-           for (j = i + 1; j < NF; j++) if (toupper($j) == "AS") stage[tolower($(j + 1))] = n }
-         END { for (k = n; k > 0; k = (k in parent) ? parent[k] : 0) last[k] = 1
-           for (k = 1; k <= n; k++) if ((r = ref[k]) != "" && r != "scratch" && r !~ /\$/) print r, (scope == "shipped" && (k in last)) ? "shipped" : "tooling" }' "$f"
+    awk -v scope="$([[ "${f#"$1"/}" == ci/* ]] && echo tooling || echo shipped)" -v file="${f#"$1"/}" \
+        "${DOCKERFILE_FROMS_AWK%%"$from"*}"'
+         toupper($1) == "FROM" { seen_from = 1; c++; w = ""; for (i = 2; i <= NF; i++) if ($i !~ /^--/) { w = $i; break }
+           r = subst(w); if (tolower(r) in stage) parent[c] = stage[tolower(r)]; else { ref[c] = r; written[c] = w }
+           for (j = i + 1; j < NF; j++) if (toupper($j) == "AS") stage[tolower($(j + 1))] = c }
+         END { for (k = c; k > 0; k = (k in parent) ? parent[k] : 0) last[k] = 1
+           for (k = 1; k <= c; k++) if ((r = ref[k]) != "" && r != "scratch")
+             if (r ~ /\$/) print written[k], "-", file; else print r, (scope == "shipped" && (k in last)) ? "shipped" : "tooling" }' "$f"
   done < <(find "$1" \( -name .git -o -name node_modules -o -name target \) -prune -o -type f \( -name Dockerfile -o -name '*.Dockerfile' -o -name 'Dockerfile.*' \) -print) |
-    LC_ALL=C sort -u | awk '!($1 in s) || $2 == "shipped" { s[$1] = $2 } END { for (r in s) print r, s[r] }' | LC_ALL=C sort
+    LC_ALL=C sort -u | awk '$2 == "-" { print; next } !($1 in s) || $2 == "shipped" { s[$1] = $2 } END { for (r in s) print r, s[r] }' | LC_ALL=C sort
 }
 
 # The FROMs of a Dockerfile that name an image (not a stage, not scratch), as
