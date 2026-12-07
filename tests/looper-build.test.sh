@@ -1029,6 +1029,35 @@ pin="$(cd "$TMP" && BUILD_OUT="$TMP/own-pin" BUILD_REPO=looper BUILD_SHA="$(git 
 [[ ! -e "$ROOT/tacplus.lock" ]] || fail "the looper repository has a tacplus.lock: it is no tacplus project, its pin is build.lock"
 pass
 
+NAME="a pin following tacplus main: tacplus: main with commit: <40 hex> and the image by digest, of no line (tacplus#1154)"
+mkdir -p "$TMP/mainpin"
+printf 'tacplus: main\ncommit: %s\nbuild_image: ghcr.io/tacplus-dev/tacplus/build:20261207-5728ae2@%s\n' "$(printf 'a%.0s' {1..40})" "$DIGEST_A" > "$TMP/mainpin/tacplus.lock"
+pin="$(cd "$TMP" && BUILD_OUT="$TMP/mainpin-out" BUILD_REPO=demo BUILD_SHA="${SHA[pass]}" \
+         bash -c 'mkdir -p "$BUILD_OUT"; source "$1"; read_pin "$2"; echo "commit=$(pin_commit "$2")"' _ "$ROOT/looper-build" "$TMP/mainpin" 2>"$TMP/err")" ||
+  fail "$(cat "$TMP/mainpin-out/build-verdict" 2>/dev/null) $(cat "$TMP/err")"
+[[ "$pin" == "ghcr.io/tacplus-dev/tacplus/build:20261207-5728ae2@$DIGEST_A
+commit=$(printf 'a%.0s' {1..40})" ]] || fail "read_pin/pin_commit printed '$pin'"
+# A release-line image under a main pin is of no line to check: it passes too.
+printf 'tacplus: main\ncommit: %s\nbuild_image: us-docker.pkg.dev/tags-example/tacplus/build:2.5.3@%s\n' "$(printf 'a%.0s' {1..40})" "$DIGEST_A" > "$TMP/mainpin/tacplus.lock"
+(cd "$TMP" && BUILD_OUT="$TMP/mainpin-out" BUILD_REPO=demo BUILD_SHA="${SHA[pass]}" \
+   bash -c 'mkdir -p "$BUILD_OUT"; source "$1"; read_pin "$2" >/dev/null' _ "$ROOT/looper-build" "$TMP/mainpin" 2>"$TMP/err") ||
+  fail "a main pin with a release-line image was refused: $(cat "$TMP/mainpin-out/build-verdict" 2>/dev/null)"
+# Without commit: refused, naming what is missing.
+printf 'tacplus: main\nbuild_image: ghcr.io/tacplus-dev/tacplus/build:20261207-5728ae2@%s\n' "$DIGEST_A" > "$TMP/mainpin/tacplus.lock"
+if (cd "$TMP" && BUILD_OUT="$TMP/mainpin-out" BUILD_REPO=demo BUILD_SHA="${SHA[pass]}" \
+      bash -c 'mkdir -p "$BUILD_OUT"; source "$1"; read_pin "$2"' _ "$ROOT/looper-build" "$TMP/mainpin" >/dev/null 2>"$TMP/err"); then
+  fail "a main pin without commit: was accepted"
+fi
+grep -q "tacplus: main needs commit: <40 hex>" "$TMP/mainpin-out/build-verdict" || fail "$(cat "$TMP/mainpin-out/build-verdict")"
+# A main pin by tag, not digest: refused as any pin.
+printf 'tacplus: main\ncommit: %s\nbuild_image: ghcr.io/tacplus-dev/tacplus/build:latest\n' "$(printf 'a%.0s' {1..40})" > "$TMP/mainpin/tacplus.lock"
+if (cd "$TMP" && BUILD_OUT="$TMP/mainpin-out" BUILD_REPO=demo BUILD_SHA="${SHA[pass]}" \
+      bash -c 'mkdir -p "$BUILD_OUT"; source "$1"; read_pin "$2"' _ "$ROOT/looper-build" "$TMP/mainpin" >/dev/null 2>"$TMP/err"); then
+  fail "a main pin by tag was accepted"
+fi
+grep -q "must name the image by digest" "$TMP/mainpin-out/build-verdict" || fail "$(cat "$TMP/mainpin-out/build-verdict")"
+pass
+
 NAME="plan: a commit that is not there fails"
 if build BUILD_SHA="$(printf '1%.0s' {1..40})" -- plan 2>"$TMP/err"; then fail "planned"; fi
 verdict_is "fail: tacplus-dev/demo has no commit"

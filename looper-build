@@ -481,10 +481,13 @@ refuse_push_credential() { # dir
 # --- the pin ----------------------------------------------------------------
 
 # tacplus.lock, as tacplus validates it (pkg/tacplusyaml/lock.go): an exact
-# release and the build image by digest, of the same line. A repository that
-# is no tacplus project (the looper's, looper#71) pins its build image alone,
-# by digest, in build.lock, in the same form (`build_image: <image>`). Prints
-# the image.
+# release and the build image by digest, of the same line; or, following main
+# (tacplus#1154, tacplus-dev/roadmap decisions/release-cycle-2026-12-01.md rule
+# 5), `tacplus: main` with `commit: <40 hex>` (the main commit the image's
+# tacplus builds from source) and the build image by digest, of no line. A
+# repository that is no tacplus project (the looper's, looper#71) pins its build
+# image alone, by digest, in build.lock, in the same form (`build_image:
+# <image>`). Prints the image.
 PIN_IMAGE='^[a-z0-9][a-z0-9._/-]*(:([A-Za-z0-9_][A-Za-z0-9._-]*))?@sha256:[0-9a-f]{64}$'
 read_pin() { # dir
   local lock="$1/tacplus.lock" version image tag
@@ -497,8 +500,15 @@ read_pin() { # dir
   [[ -f "$lock" ]] || verdict fail "no pin: $BUILD_REPO has no tacplus.lock (nor build.lock) at $BUILD_SHA (run \`tacplus pin\` and commit it)"
   version="$(pin_version "$1")"
   image="$(sed -n 's/^build_image:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$lock" | head -1)"
+  if [[ "$version" == main ]]; then
+    [[ "$(pin_commit "$1")" =~ ^[0-9a-f]{40}$ ]] ||
+      verdict fail "tacplus.lock: tacplus: main needs commit: <40 hex>, the main commit it is built with (run \`tacplus pin --version main\`)"
+    [[ "$image" =~ $PIN_IMAGE ]] ||
+      verdict fail "tacplus.lock: build_image: '$image' must name the image by digest (<name>[:<tag>]@sha256:<64 hex>)"
+    echo "$image"; return 0
+  fi
   [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+$ ]] ||
-    verdict fail "tacplus.lock: tacplus: '$version' must be an exact MAJOR.MINOR.PATCH release"
+    verdict fail "tacplus.lock: tacplus: '$version' must be an exact MAJOR.MINOR.PATCH release, or main with commit:"
   local line="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
   [[ "$image" =~ $PIN_IMAGE ]] ||
     verdict fail "tacplus.lock: build_image: '$image' must name the image by digest (<name>[:<tag>]@sha256:<64 hex>)"
@@ -509,10 +519,16 @@ read_pin() { # dir
   echo "$image"
 }
 
-# tacplus.lock's release (X.Y.Z, as read_pin checked it); none, a build.lock's.
+# tacplus.lock's release (X.Y.Z, or main, as read_pin checked it); none, a build.lock's.
 pin_version() { # dir
   [[ -f "$1/tacplus.lock" ]] || return 0
   sed -n 's/^tacplus:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1/tacplus.lock" | head -1
+}
+
+# A main pin's commit (tacplus.lock `commit:`, 40 hex as read_pin checked it); none otherwise.
+pin_commit() { # dir
+  [[ -f "$1/tacplus.lock" ]] || return 0
+  sed -n 's/^commit:[[:space:]]*"\{0,1\}\([^"[:space:]]*\)"\{0,1\}[[:space:]]*$/\1/p' "$1/tacplus.lock" | head -1
 }
 
 # The tacplus a branch release is built with (looper#262; the decision's D4,
@@ -603,6 +619,9 @@ cmd_plan() {
   if [[ -n "${BUILD_RELEASE:-}" ]]; then
     local version; version="$(pin_version "$src")"
     if [[ -z "$version" ]]; then BUILD_TACPLUS_COMMIT=none; log "release: $BUILD_REPO pins build.lock: no tacplus it is built with"
+    elif [[ "$version" == main ]]; then
+      BUILD_TACPLUS_COMMIT="$(pin_commit "$src")"
+      log "release: $BUILD_REPO is built with tacplus main ${BUILD_TACPLUS_COMMIT:0:12}, in $image"
     else
       BUILD_TACPLUS_COMMIT="$(pin_tacplus_commit "$src" "$version")"
       log "release: $BUILD_REPO is built with tacplus $version, ${BUILD_TACPLUS_COMMIT:0:12}, in $image"
