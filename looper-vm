@@ -1598,20 +1598,34 @@ mirror_login() {
   fi
 }
 
+# A ghcr.io image named through another project's Artifact Registry remote
+# repository of ghcr.io (<region>-docker.pkg.dev/<project>/ghcr/<the rest>:
+# cloud's build.lock names the dev project's cache, which its own CI pulls
+# through, cloud 5874b6b) is that ghcr.io image, the same digest (content
+# addressed): ghcr_image gives its ghcr.io name, so that this VM pulls it through
+# its own cache (another project's wants a credential this VM has not: "denied:
+# Unauthenticated request"), else from ghcr.io. Any other image is itself.
+ghcr_image() { # image
+  if [[ "$1" =~ ^[a-z0-9-]+-docker\.pkg\.dev/[^/]+/ghcr/(.+)$ ]]; then echo "ghcr.io/${BASH_REMATCH[1]}"; else echo "$1"; fi
+}
+
 # An image, pulled (by digest: a failure here is the run's to say), and the
-# reference to run it as in PULLED: a ghcr.io one through the cache, the same
-# digest, said; ghcr.io's own when the cache does not give it, said.
+# reference to run it as in PULLED: a ghcr.io one (named so, or through a
+# project's cache, ghcr_image) through the cache, the same digest, said;
+# ghcr.io's own when the cache does not give it, said.
 PULLED=""
 pull() { # image what
-  PULLED="$1"
-  if [[ -n "$CREDS" && "$1" == ghcr.io/* ]]; then
-    local ref="$MIRROR/${1#ghcr.io/}"
+  local img; img="$(ghcr_image "$1")"
+  [[ "$img" == "$1" ]] || echo "$2 $1 is $img, pulled as such"
+  PULLED="$img"
+  if [[ -n "$CREDS" && "$img" == ghcr.io/* ]]; then
+    local ref="$MIRROR/${img#ghcr.io/}"
     if DOCKER_CONFIG="$CREDS" "$DOCKER" pull -q "$ref" >/dev/null 2>&1 {SLOT_FD}>&-; then
       PULLED="$ref"; echo "$2 through the ghcr.io cache: $ref"; return 0
     fi
     echo "the ghcr.io cache did not give $ref: $2 from ghcr.io (through the NAT)"
   fi
-  "$DOCKER" pull -q "$1" >/dev/null 2>&1 {SLOT_FD}>&- || true
+  "$DOCKER" pull -q "$img" >/dev/null 2>&1 {SLOT_FD}>&- || true
 }
 
 build() {

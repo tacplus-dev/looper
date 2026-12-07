@@ -754,6 +754,48 @@ has "$(cat "$FIX/docker-pulls")" "pull -q $pin DOCKER_CONFIG="
 grep -q -- "^run --rm .* $pin bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
 pass
 
+# A ghcr.io image named through another project's Artifact Registry cache of
+# ghcr.io (cloud's build.lock: us-central1-docker.pkg.dev/tacplus-dev/ghcr/…,
+# cloud 5874b6b) is that ghcr.io image, the same digest: pulled through this
+# VM's own cache, said, never from the other project's (its credential is not
+# this VM's); ghcr.io's own when the cache does not give it; from ghcr.io with
+# no cache set. The gates still see the pin as written. An image on another
+# host, or in a pkg.dev repository not named ghcr, is not rewritten.
+fixture build-other-cache
+mkdir -p "$FIX/tmp"
+other="us-central1-docker.pkg.dev/tacplus-dev/ghcr/tacplus-dev/build@sha256:$(printf 'b%.0s' {1..64})"
+git init -q -b main "$FIX/clone"
+echo "build_image: $other" > "$FIX/clone/build.lock"
+printf 'full:\n  run: '"'"'echo "BUILD_IMAGE=$BUILD_IMAGE DOCKER_CONFIG=${DOCKER_CONFIG:-none}"'"'"'\n' > "$FIX/clone/gates.yaml"
+git -C "$FIX/clone" add -A; git -C "$FIX/clone" commit -qm other; c="$(git -C "$FIX/clone" rev-parse HEAD)"
+mb "$FIX/other.log" LOOPER_GHCR_MIRROR="$mirror" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/other.log")"
+l="$(cat "$FIX/other.log")"
+has "$l" "its build image $other is ghcr.io/tacplus-dev/build@sha256:"
+has "$l" "its build image through the ghcr.io cache: $mirror/tacplus-dev/build@sha256:"
+has "$l" "BUILD_IMAGE=$other DOCKER_CONFIG=none"
+has "$l" "verdict: success: the gates full passed"
+pulls="$(cat "$FIX/docker-pulls")"
+has "$pulls" "pull -q $mirror/tacplus-dev/build@sha256:"
+! grep -q 'pull -q us-central1-docker.pkg.dev/tacplus-dev/' <<<"$pulls" || fail "pulled from the other project's cache: $pulls"
+grep -q -- "^run --rm .* $mirror/tacplus-dev/build@sha256:b* bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+touch "$FIX/mirror-down"
+mb "$FIX/other-down.log" LOOPER_GHCR_MIRROR="$mirror" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/other-down.log")"
+has "$(cat "$FIX/other-down.log")" "the ghcr.io cache did not give $mirror/tacplus-dev/build@sha256:"
+has "$(cat "$FIX/docker-pulls")" "pull -q ghcr.io/tacplus-dev/build@sha256:"
+grep -q -- "^run --rm .* ghcr.io/tacplus-dev/build@sha256:b* bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+rm -f "$FIX/mirror-down"
+mb "$FIX/other-unset.log" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/other-unset.log")"
+has "$(cat "$FIX/docker-pulls")" "pull -q ghcr.io/tacplus-dev/build@sha256:"
+grep -q -- "^run --rm .* ghcr.io/tacplus-dev/build@sha256:b* bash " "$FIX/docker-runs" || fail "the gates ran in: $(cat "$FIX/docker-runs")"
+# Not a ghcr.io cache's path: as written.
+notghcr="us-central1-docker.pkg.dev/tacplus-dev/images/tacplus-dev/build@sha256:$(printf 'b%.0s' {1..64})"
+sed -i "s|^build_image: .*|build_image: $notghcr|" "$FIX/clone/build.lock"
+git -C "$FIX/clone" commit -qam notghcr; c="$(git -C "$FIX/clone" rev-parse HEAD)"
+mb "$FIX/notghcr.log" LOOPER_GHCR_MIRROR="$mirror" LOOPER_VM_DIND_IMAGE= || fail "exited $?: $(cat "$FIX/notghcr.log")"
+has "$(cat "$FIX/docker-pulls")" "pull -q $notghcr DOCKER_CONFIG="
+! grep -q 'is ghcr.io' "$FIX/notghcr.log" || fail "rewritten: $(cat "$FIX/notghcr.log")"
+pass
+
 # --- build slots (looper#248) --------------------------------------------------------
 # LOOPER_VM_BUILDS=2 and three builds at once: two run, the third waits and
 # says so in its log, first come first served; the parent's pass logs the
