@@ -35,6 +35,10 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by ag
   dependencies (`dependency:go-offline` at its root) into `$HOME/.m2/repository`, which Trivy reads: Maven Central refused
   Trivy's own fetches (429) and it exited 1 on tacplus's trees. A reactor Maven cannot resolve is a note; Trivy's exit
   still fails the run.
+- **A release's commit status** (tacplus-dev/tacplus#1238, item 3): set by its child job `scan-status`
+  (`looper-build scan-status`, after the security job, `when: always`) with a token minted when it posts; the release's
+  security job mints none (its checks took 74 minutes, its token minted before them was refused, 401). An ordinary
+  build's stays the security job's (four jobs, #237). Live once the hub's CI file pins an image of this change.
 - **The hub** (#393): Remote Control logs its session link once per start and discards terminal redraws.
 - **Codex** (#385, first part): the image pins Codex CLI 0.174.0; project startup reads the optional `codex-auth` secret into private persistent homes for the parent and child, preserving newer refreshed files. Cross-vendor review remains to be built.
 - **The project looper** (#373; Jody, 2026-12-02, tacplus-dev/roadmap `decisions/project-looper-2026-12-02.md`):

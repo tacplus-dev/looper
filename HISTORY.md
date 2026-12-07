@@ -247,3 +247,4 @@ Append-only: add entries at the end, never edit or remove one (CI enforces it). 
 - 2026-12-06 looper: Answer Remote Control consent for the hub on Jody’s behalf.
 - 2026-12-06 agent issue The hub logs the Remote Control session link once and discards terminal redraws (#393)
 - 2026-12-07 agent issue Trivy exits 1 on tacplus's trees (Maven Central's 429): fetch each Maven reactor's dependencies with Maven before it reads the poms (tacplus-dev/tacplus#1238)
+- 2026-12-07 agent issue A release's commit status is refused (401) after its 74-minute checks: set it from a scan-status job with a token minted when it posts (tacplus-dev/tacplus#1238)

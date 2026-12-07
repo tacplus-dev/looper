@@ -22,6 +22,10 @@
 #            build's verdict, the commit status: the gates' reason, the
 #            security checks', or pass (a release's is report-pass's, after
 #            publish), the one status job of an ordinary build (looper#237)
+#   scan-status  a release's scan-status job, after its security job:
+#            the status that job's outcome calls for, with a token minted
+#            when it posts (an hour's: the release's checks take longer,
+#            tacplus-dev/tacplus#1238)
 #   verify   in that image too, on a release tag and on a verify run (the
 #            nightly's, looper#74): `just verify`, the formal verification,
 #            which no land runs (tacplus-dev/tacplus#275); a verify run skips
@@ -175,6 +179,7 @@ usage: looper-build plan                  write build-gates.yml (the gates job, 
        looper-build gates-local           the gates of the checkout BUILD_SRC at BUILD_SHA (a looper VM's local build)
        looper-build status STATE [TEXT]   the commit status: pending, success or failure
        looper-build scan                  the security checks (looper-scan run, report), then the build's commit status
+       looper-build scan-status           a release's: the commit status its security job's outcome calls for, a token minted now
        looper-build publish [--dry-run]   the release image, its digest and archive (--dry-run: build only)
        looper-build sbom                  the release image's SBOM, of publish's archive (image.tar)
        looper-build verify                just verify on the commit (a verify run: when verify-changed says run)
@@ -1196,6 +1201,33 @@ EOF
     expire_in: 90 days
     paths: [security/]
 EOF
+  # A release's commit status, after its security checks (an hour and more:
+  # longer than a token minted before them lasts), with a token minted when
+  # it posts (tacplus-dev/tacplus#1238): also when they failed or left no
+  # verdict. release-report (.post) and the parent's report-fail run after
+  # it, and keep the reason it set. Not named security-*: that is a
+  # repository's security job (a repository named status).
+  if is_release && [[ "${BUILD_NIGHTLY:-}" != true ]]; then cat <<EOF
+scan-status:
+  image: "$BUILD_SCAN_IMAGE"
+  tags: [$BUILD_RUNNER_TAGS]
+  needs: [{job: gates, artifacts: true}, {job: "security-$BUILD_REPO", artifacts: true}]
+  when: always
+  variables:
+    GIT_STRATEGY: none
+    BUILD_REPO: "$BUILD_REPO"
+    BUILD_SHA: "$BUILD_SHA"
+    BUILD_TAG: "${BUILD_TAG:-}"
+    BUILD_RELEASE: "${BUILD_RELEASE:-}"
+    BUILD_ORG: "$BUILD_ORG"
+    BUILD_GATES: "${BUILD_GATES:-}"
+    BUILD_BASE: "${BUILD_BASE:-}"
+    BUILD_CONTEXT: "${BUILD_CONTEXT:-}"
+    BUILD_STATUS_URL: "${CI_PIPELINE_URL:-}"
+  script:
+    - looper-build scan-status
+EOF
+  fi
   # A nightly's gates verdict, main's as it is, published for the nightly scan
   # (looper#73): the scan reads it rather than run the gates with Docker.
   [[ "${BUILD_NIGHTLY:-}" != true ]] || cat <<EOF
@@ -1974,29 +2006,56 @@ failure_set() { # token url
 # The security job (looper#49), and the build's verdict (looper#237: one job
 # where gates-failed, security-report, security-failed and report-pass were):
 # looper-scan run, its report (whose failure fails nothing), then the commit
-# status, by cmd_status: the gates' reason when they failed, or that their job
-# left no verdict (its runner lost or timed out, looper#148); else the
-# security checks' (looper#144); else pass, but a release's, which the
-# parent's report-pass sets once publish passed. A nightly's sets none.
-# Exits as the scan did, or 1 when the status could not be set. The status's
-# token is minted first: looper-scan run removes the app's key before the
-# repository's code runs, and with it every later token (every candidate red
-# on its status alone, its gates and checks green: 2026-11-25). The token is
-# no exported variable: the scan and the code it runs never see it; only the
-# status step is given it.
+# status (scan_status). A nightly's sets none. Exits as the scan did, or 1
+# when the status could not be set. The status's token is minted first:
+# looper-scan run removes the app's key before the repository's code runs,
+# and with it every later token (every candidate red on its status alone, its
+# gates and checks green: 2026-11-25). The token is no exported variable: the
+# scan and the code it runs never see it; only the status step is given it.
+# It lasts an hour (GitHub's), and a release's checks (CodeQL, Trivy) took 74
+# minutes: GitHub refused the status, 401 (tacplus-dev/tacplus#1238). So a
+# release's security job mints no token and sets no status: its job
+# scan-status does (cmd_scan_status), after it, with a token minted when
+# it posts. An ordinary build's stays here: four jobs (looper#237).
 cmd_scan() {
-  local rc=0 st=() token=""
-  if [[ "${BUILD_NIGHTLY:-}" != true ]]; then
+  local rc=0 token=""
+  if [[ "${BUILD_NIGHTLY:-}" != true ]] && ! is_release; then
     token="$(reader_token '"statuses":"write","metadata":"read"' "$BUILD_REPO")" ||
       log "scan: no token for the commit status before the checks (the status step tries again)"
   fi
   looper-scan run || rc=$?
   looper-scan report || log "scan: the security report failed (it fails no build)"
   if [[ "${BUILD_NIGHTLY:-}" == true ]]; then log "scan: a nightly: no commit status"; return "$rc"; fi
+  if is_release; then log "scan: a release: its commit status is scan-status's, with a token of its own"; return "$rc"; fi
+  scan_status "$( ((rc == 0)) || echo "the security checks exited $rc and left no verdict")" "$token" ||
+    { log "scan: the commit status was not set"; return 1; }
+  return "$rc"
+}
+
+# A release's scan-status job (tacplus-dev/tacplus#1238): the status its
+# security job's outcome calls for, from the gates' and the security job's
+# artifacts (build-verdict, security/verdict), with a token minted now (the
+# app's key is this job's, and no repository code runs in it). Exits 1 when
+# the status could not be set.
+cmd_scan_status() {
+  local failed=""
+  [[ "$(head -n 1 "$BUILD_OUT/security/verdict" 2>/dev/null)" == pass ]] ||
+    failed="the security job left none: it failed before its verdict, was killed or timed out"
+  scan_status "$failed" || { log "scan-status: the commit status was not set"; return 1; }
+}
+
+# The build's verdict on the commit, by cmd_status: the gates' reason when
+# they failed, or that their job left no verdict (its runner lost or timed
+# out, looper#148); else, the checks failed (why: what to say when they left
+# no verdict), the security checks' (looper#144); else pass, but a release's,
+# which the parent's report-pass sets once publish passed. The token, when
+# given, is the one minted before the checks; none, cmd_status mints one.
+scan_status() { # failed-why [token]
+  local st=()
   if [[ "$(head -n 1 "$BUILD_OUT/build-verdict" 2>/dev/null)" != pass ]]; then
     st=(BUILD_NO_VERDICT="no gates verdict: the gates job's runner was lost (runner_system_failure, after GitLab's retries) or it timed out" "$SELF" status failure)
-  elif (( rc )); then
-    st=(BUILD_STATUS_OF=security BUILD_NO_VERDICT="no security verdict: the security checks exited $rc and left no verdict" "$SELF" status failure)
+  elif [[ -n "$1" ]]; then
+    st=(BUILD_STATUS_OF=security BUILD_NO_VERDICT="no security verdict: $1" "$SELF" status failure)
   elif [[ -n "${BUILD_TAG:-}" ]]; then
     log "scan: a release: its pass is report-pass's, once publish passed"; return 0
   elif [[ -n "${BUILD_RELEASE:-}" ]]; then
@@ -2004,8 +2063,7 @@ cmd_scan() {
   else
     st=("$SELF" status success)
   fi
-  BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="$token" env "${st[@]}" || { log "scan: the commit status was not set"; return 1; }
-  return "$rc"
+  BUILD_OUT="$BUILD_OUT" BUILD_STATUS_TOKEN="${2:-}" env "${st[@]}"
 }
 
 # --- publish ----------------------------------------------------------------
@@ -2404,6 +2462,7 @@ case "${1:-}" in
   gates-local) cmd_gates_local ;;
   status) shift; cmd_status "$@" ;;
   scan) cmd_scan ;;
+  scan-status) cmd_scan_status ;;
   publish) shift; cmd_publish "$@" ;;
   sbom) cmd_sbom ;;
   verify) cmd_verify ;;

@@ -1918,15 +1918,66 @@ scan_job pass SCAN_RC=3
 status_is "failure|no security verdict: the security checks exited 3 and left no verdict"
 pass
 
-NAME="scan: a release's pass is report-pass's, after publish; its failure the security job's"
+# A release's checks (CodeQL, Trivy) outlast a token minted before them (an hour: tacplus-dev/tacplus#1238, 74
+# minutes and a 401): its security job mints none and sets no status; scan-status does, minting its own.
+NAME="scan: a release's security job mints no status token and sets no status, red or green; scan-status does"
 scan_job pass BUILD_TAG=v1.2.3
 (( scan_rc == 0 )) || fail "exited $scan_rc: $(cat "$TMP/err")"
-# Its token is minted before the checks (looper#246), for a failure's status; a pass sets none.
-! grep -q '^status ' "$TMP/api.log" || fail "a release's pass set before its publish: $(cat "$TMP/api.log")"
-grep -q "a release: its pass is report-pass's" "$TMP/err" || fail "$(cat "$TMP/err")"
+! grep -q '^status \|statuses' "$TMP/api.log" || fail "a release's security job set a status or minted its token: $(cat "$TMP/api.log")"
+grep -q "a release: its commit status is scan-status's" "$TMP/err" || fail "$(cat "$TMP/err")"
 scan_job pass BUILD_TAG=v1.2.3 SCAN_RC=1 SCAN_VERDICT="fail: trivy: CVE-2026-1 in libfoo"
 (( scan_rc == 1 )) || fail "exited $scan_rc"
+! grep -q '^status \|statuses' "$TMP/api.log" || fail "a release's security job set a status or minted its token: $(cat "$TMP/api.log")"
+scan_job pass BUILD_RELEASE=main SCAN_RC=1 SCAN_VERDICT="fail: trivy: CVE-2026-1 in libfoo"
+(( scan_rc == 1 )) && ! grep -q '^status \|statuses' "$TMP/api.log" || fail "a branch release's: $scan_rc $(cat "$TMP/api.log")"
+pass
+
+# scan-status as the child pipeline runs it: the gates' and the security job's artifacts (none: none), the
+# app's key its own (no looper-scan run removed it), the parent's pipeline 1.
+status_job() { # gates-verdict security-verdict [VAR=value...]
+  OUT="$TMP/out-status"; rm -rf "$OUT"; mkdir -p "$OUT"; : > "$TMP/api.log"; : > "$TMP/scan-calls"
+  [[ "$1" == none ]] || echo "$1" > "$OUT/build-verdict"
+  [[ "$2" == none ]] || { mkdir -p "$OUT/security"; echo "$2" > "$OUT/security/verdict"; }
+  scan_rc=0; cp "$TMP/app.pem" "$OUT/app.pem"
+  env -i PATH="$TMP/scanstub:$TMP/bin:$PATH" HOME="$TMP/home" TACPLUS_READER_APP_ID="$APP_ID" TACPLUS_READER_INSTALLATION_ID="$INSTALLATION" \
+    TACPLUS_READER_APP_KEY="$OUT/app.pem" BUILD_REPO=demo BUILD_SHA="${SHA[pass]}" BUILD_OUT="$OUT" BUILD_TAG=v1.2.3 \
+    CI_PIPELINE_URL=https://gitlab.com/tacplus-dev/build/-/pipelines/2 BUILD_STATUS_URL=https://gitlab.com/tacplus-dev/build/-/pipelines/1 \
+    "${@:3}" "$ROOT/looper-build" scan-status 2>"$TMP/err" || scan_rc=$?
+}
+NAME="scan-status: a release's status after its checks, with a token minted when it posts (tacplus-dev/tacplus#1238)"
+status_job pass "fail: trivy: CVE-2026-1 in libfoo"
+(( scan_rc == 0 )) || fail "exited $scan_rc: $(cat "$TMP/err")"
 status_is "failure|security: trivy: CVE-2026-1 in libfoo"
+[[ "$(grep -o '^token .*\|^status ' "$TMP/api.log" | paste -sd'|')" == 'token {"permissions":{"statuses":"write","metadata":"read"},"repositories":["demo"]}|status ' ]] ||
+  fail "not a statuses token minted for the status: $(cat "$TMP/api.log")"
+[[ ! -s "$TMP/scan-calls" ]] || fail "it ran the checks: $(cat "$TMP/scan-calls")"
+status_job pass none
+status_is "failure|no security verdict: the security job left none: it failed before its verdict, was killed or timed out"
+status_job "fail: the gates docs (gates.yaml) exited 1 (gates.log)" "fail: no gates artifacts"
+status_is "failure|the gates docs (gates.yaml) exited 1 (gates.log)"
+# Green: a release's pass is report-pass's (a tag) or release-report's (a branch), once publish passed.
+status_job pass pass
+(( scan_rc == 0 )) && ! grep -q '^status ' "$TMP/api.log" || fail "a release's pass set before its publish: $scan_rc $(cat "$TMP/api.log")"
+status_job pass pass BUILD_TAG= BUILD_RELEASE=main
+(( scan_rc == 0 )) && ! grep -q '^status ' "$TMP/api.log" || fail "a branch release's pass set before its publish: $scan_rc $(cat "$TMP/api.log")"
+# A status it cannot set fails it.
+status_job pass "fail: trivy: CVE-2026-1 in libfoo" TACPLUS_READER_APP_KEY="$TMP/no-such-key.pem"
+(( scan_rc == 1 )) && grep -q "scan-status: the commit status was not set" "$TMP/err" || fail "$scan_rc: $(cat "$TMP/err")"
+pass
+
+NAME="plan: a release's scan-status job, after its security job, also when it failed; an ordinary build's and a nightly's none"
+build BUILD_SHA="${SHA[release]}" BUILD_TAG=v1.2.3 CI_COMMIT_TAG=demo/v1.2.3 -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$OUT/build-verdict" "$TMP/err" 2>/dev/null)"
+sed -n '/^scan-status:$/,/^[^ ]/p' "$OUT/build-gates.yml" > "$TMP/status.yml"
+for l in '  needs: [{job: gates, artifacts: true}, {job: "security-demo", artifacts: true}]' '  when: always' \
+         '    BUILD_TAG: "v1.2.3"' "    BUILD_SHA: \"${SHA[release]}\"" '    BUILD_STATUS_URL: "https://gitlab.com/tacplus-dev/build/-/pipelines/1"' \
+         '    - looper-build scan-status'; do
+  grep -qxF -- "$l" "$TMP/status.yml" || fail "the scan-status job lacks '$l': $(cat "$TMP/status.yml")"
+done
+"$ROOT/looper-ci-lint" "$OUT/build-gates.yml" > "$TMP/lint" 2>&1 || fail "not valid GitLab CI: $(cat "$TMP/lint")"
+build BUILD_SHA="${SHA[pass]}" -- plan 2>"$TMP/err" || fail "plan failed: $(cat "$TMP/err")"
+! grep -q '^scan-status:$' "$OUT/build-gates.yml" || fail "an ordinary build has a scan-status job"
+build BUILD_SHA= BUILD_NIGHTLY=true -- plan 2>"$TMP/err" || fail "nightly plan failed: $(cat "$TMP/err")"
+! grep -q '^scan-status:$' "$OUT/build-gates.yml" || fail "a nightly has a scan-status job"
 pass
 
 NAME="scan: a nightly's sets no commit status, red or green"
@@ -4011,8 +4062,8 @@ y="$OUT/build-gates.yml"
 [[ "$(grep -c "^    BUILD_SHA: \"${SHA[release]}\"\$" "$y")" == "$(grep -c '^    BUILD_SHA: ' "$y")" ]] || fail "a job builds another commit: $(grep BUILD_SHA "$y")"
 ! grep -q "$main_head" "$y" || fail "main's head is in the release"
 jobs="$(grep -oE '^[a-z][A-Za-z0-9_-]*:' "$y" | grep -vx 'default:' | paste -sd' ' -)"
-[[ "$jobs" == "gates: security-demo: verify-demo: verify-report: publish-demo: sbom-demo: release-report:" ]] || fail "jobs: $jobs"
-[[ "$(grep -c '^    BUILD_RELEASE: "main"$' "$y")" == 6 ]] || fail "not every job is the release's: $(grep -n BUILD_RELEASE "$y")"
+[[ "$jobs" == "gates: security-demo: scan-status: verify-demo: verify-report: publish-demo: sbom-demo: release-report:" ]] || fail "jobs: $jobs"
+[[ "$(grep -c '^    BUILD_RELEASE: "main"$' "$y")" == 7 ]] || fail "not every job is the release's: $(grep -n BUILD_RELEASE "$y")"
 grep -qxF '    BUILD_GATES: ""' <(sed -n '/^gates:$/,/^security-demo:$/p' "$y") || fail "not its full gates"
 grep -qxF '    BUILD_WAIT: ""' "$y" || fail "a release has a wait: $(grep BUILD_WAIT "$y")"
 grep -qxF '    BUILD_SCAN_KIND: "release"' "$y" || fail "not a release's security checks: $(grep BUILD_SCAN_KIND "$y")"

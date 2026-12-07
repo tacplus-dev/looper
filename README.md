@@ -1323,7 +1323,10 @@ jobs run `looper-build`, from this image.
   lines (`just gates exited 127: sh: 1: trivy: not found; error: ...`, looper#144).
 - **`security-<repo>`** (`looper-build scan`), in the looper image: the security checks of the commit and of the
   code its gates generated, which fail the build as a gate does ([Security checks](#security-checks), looper#49), and
-  their report; then the build's verdict, the commit status (below).
+  their report; then the build's verdict, the commit status (below), but a release's.
+- **`scan-status`**, a release's alone (`looper-build scan-status`), in the looper image after `security-<repo>`
+  (also when it fails): the release's commit status, with a token minted when it posts (tacplus-dev/tacplus#1238,
+  below).
 - **`gates-report`**, a nightly's alone, in the looper image after `gates` (also when they fail; allowed to fail):
   the gates' verdict on main as the repository's latest (looper#73), the generic package `gates-<repo>`, version
   `latest`: `record` (`repo`, `kind nightly`, `checked` the commit, `result` pass, fail or none, `why` a red one's
@@ -1371,7 +1374,15 @@ jobs run `looper-build`, from this image.
   child's `security-<repo>` job, after the scan, sets the verdict (looper#237). It reads the gates' artifact `build-verdict`: red gates' own reason, or, with
   none, `no gates verdict: ...`, that the `gates` job's runner was lost on every try (or it timed out, looper#148);
   the gates green, a failed scan's `security: <why>` from its `security/verdict`, or `no security verdict: ...`
-  when it left none (looper#144); else pass. The manager's "not merged" line quotes it, so it says which failed. A
+  when it left none (looper#144); else pass. The manager's "not merged" line quotes it, so it says which failed. The
+  security job mints the status's token before the checks (`looper-scan run` deletes the app's key before the
+  repository's code runs), and GitHub's installation token lasts an hour: a release's checks (CodeQL and Trivy) took 74
+  minutes and the status was refused, 401 (tacplus-dev/tacplus#1238). So a **release's** security job mints no status
+  token and sets no status; its child job **`scan-status`** (`looper-build scan-status`, after it, `when: always`,
+  the `gates` and security job's artifacts) sets the same verdict with a token minted when it posts: the gates'
+  reason, `security: <why>`, or `no security verdict: the security job left none: ...` (failed before its verdict,
+  killed or timed out); a release's pass stays `report-pass`'s or `release-report`'s. An ordinary build keeps its four
+  jobs (below) and its status set by the security job. A
   release's pass is its parent's **`report-pass`**, once its publish and SBOM passed, and **`report-fail`** says
   `the build failed` when no job set a reason (it leaves one set by this pipeline be); with `BUILD_CHILD_VERDICT`
   no other build has either (without, every build's `report-pass` sets the security job's pass again).
