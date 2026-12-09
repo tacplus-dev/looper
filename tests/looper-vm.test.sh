@@ -89,13 +89,22 @@ STUB
 cat > "$FIX/bin/claude" <<'STUB'
 #!/bin/bash
 cat >/dev/null
+read -r started < "$FIX/now"
 echo session >> "$FIX/sessions"
-while [[ ! -f "$FIX/end" ]]; do sleep .05; done
+while [[ ! -f "$FIX/end" ]]; do
+  read -r current < "$FIX/now"
+  if (( current-started >= 3600 )) && [[ -f "$FIX/stop-order" ]]; then
+    cat "$FIX/stop-order" >> "$FIX/read-orders"
+    exit 0
+  fi
+  sleep .05
+done
 read -r rc < "$FIX/end"; rm "$FIX/end"; exit "$rc"
 STUB
 cat > "$FIX/bin/gh" <<'STUB'
 #!/bin/bash
-echo "$*" >> "$FIX/comments"
+[[ "$*" == "issue comment 1169 -R tacplus-dev/tacplus --body-file -" ]] || exit 1
+cat >> "$FIX/comments"
 STUB
 cat > "$FIX/bin/curl" <<'STUB'
 #!/bin/bash
@@ -107,6 +116,7 @@ chmod +x "$FIX/bin/"*
 git init -q --bare "$FIX/looper.git"
 tick() { echo "$((1000000+$1*60))" > "$FIX/time.new"; mv "$FIX/time.new" "$FIX/now"; }
 tick 0
+echo "Stop release work until Jody resumes it" > "$FIX/stop-order"
 ARGS=(project --org tacplus-dev)
 vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_RESTART=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_HEARTBEAT_URL=https://heartbeat.invalid/ping
 p="$FIX/cache/project"
@@ -119,13 +129,18 @@ for minute in 15 30 45 60 75 90 105 120 135 150 165; do
   echo "hourly hub update" >> "$FIX/comments"
   # An automated bump can update main without advancing release work.
   printf '%s beta %040d bot\n' "$((1000000+minute*60))" "$minute" >> "$p/lands.log"
-  if (( minute == 60 || minute == 120 )); then echo 0 > "$FIX/end"; fi
   tick "$minute"
   until_true "check at $minute" grep -qx "$((1000000+minute*60))" "$FIX/pings"
   if (( minute < 90 )); then expected=GOOD; elif (( minute < 150 )); then expected=SLOW; else expected=STALLED; fi
   has "$(cat "$p/status")" "RUN $expected last-land=never"
+  if (( minute == 60 || minute == 120 )); then
+    until_true "next hourly session" test -s "$FIX/read-orders"
+    until_true "hourly restart at $minute" awk -v n="$((minute/60+1))" 'END{exit NR<n}' "$FIX/sessions"
+  fi
 done
 [[ "$(grep -c 'SLOW' "$FIX/comments")" == 1 && "$(grep -c 'STALLED' "$FIX/comments")" == 1 ]] || fail "stall replay"
+[[ "$(wc -l < "$FIX/read-orders")" == 2 ]] || fail "stop order was not read by both hourly sessions"
+rm "$FIX/stop-order"
 touch "$FIX/offline"; tick 510
 until_true "heartbeat failure" grep -q 'heartbeat failed' "$FIX/vm.out"
 [[ "$(grep -c STALLED "$FIX/comments")" == 2 ]] || fail "reminder"

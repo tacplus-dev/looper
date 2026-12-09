@@ -863,7 +863,9 @@ project_notice() { # incident key, evidence and decision
     jq -nc --arg msg "$body" '{message:$msg}' >> "$CACHE/hub/work/supervisor-alerts.jsonl"
     echo "$now" > "$delivered.local"
   fi
-  if timeout 10 env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$P/gh" gh issue comment 1169 -R tacplus-dev/tacplus --body "$body" >/dev/null 2>&1; then
+  local -a send=(env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$P/gh" gh issue comment 1169 -R tacplus-dev/tacplus --body-file -)
+  if [[ -n "${LOOPER_PROJECT_ALERT_CMD:-}" ]]; then send=("$LOOPER_PROJECT_ALERT_CMD"); fi
+  if timeout 10 "${send[@]}" <<<"$body" >/dev/null 2>&1; then
     echo "$now" > "$delivered"
   else
     log "supervisor alert $key: hub thread delivery failed"
