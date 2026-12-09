@@ -1184,14 +1184,11 @@ project_parent() {
   [[ -f "$GOAL" ]] || die "no goal file $GOAL (LOOPER_PROJECT_GOAL)"
   STOP_GRACE="${LOOPER_VM_STOP_GRACE:-60}"
   export -n LOOPER_HEARTBEAT_URL
-  local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now
+  local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now z
   for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
   (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
   SLOTS="$(build_slots)" || exit 2
-  # Bash can run a trap while parsing a command substitution. Reap and
-  # checkpoint at a loop boundary, with a complete session PID and state.
-  local stop_requested=0 poll_pid=""
-  trap 'stop_requested=1; if [[ -n "$poll_pid" ]]; then kill "$poll_pid" 2>/dev/null || true; fi' TERM INT
+  trap project_stop TERM INT
   cache_ready
   STATE="$CACHE/vm"; P="$CACHE/project"; mkdir -p "$STATE" "$P"
   vm_credentials
@@ -1212,7 +1209,6 @@ project_parent() {
   P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
   log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
   while :; do
-    (( ! stop_requested )) || project_stop
     now=$(date +%s)
     if [[ -n "$P_SESSION" ]] && ! kill -0 "$P_SESSION" 2>/dev/null; then
       rc=0; wait "$P_SESSION" 2>/dev/null || rc=$?
@@ -1242,10 +1238,8 @@ project_parent() {
     delay=$((next_check - $(date +%s)))
     (( delay > 0 )) || continue
     (( delay <= POLL )) || delay="$POLL"
-    sleep "$delay" & poll_pid=$!
-    if (( stop_requested )); then kill "$poll_pid" 2>/dev/null || true; fi
-    wait "$poll_pid" 2>/dev/null || true
-    poll_pid=""
+    sleep "$delay" & z=$!
+    wait "$z" 2>/dev/null || true
   done
 }
 
