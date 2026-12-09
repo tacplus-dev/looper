@@ -1,6 +1,8 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-07 by agent (#225, tacplus#1238).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-09 by Codex (looper#400).
+
+- **Project supervision** (#400, first slice): the project supervisor records RUN/HOLD and gated lands, checks progress every 15 minutes, alerts the hub on incidents and can ping an off-box heartbeat.
 
 - **Version / line:** unreleased (no tags); the image `ghcr.io/tacplus-dev/looper` (`main`, `main-<sha7>`; the plan
   runs it by digest, the attested build of main, #115) is built FROM the tacplus
