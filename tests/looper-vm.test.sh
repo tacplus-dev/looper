@@ -99,7 +99,7 @@ echo "$*" >> "$FIX/comments"
 STUB
 cat > "$FIX/bin/curl" <<'STUB'
 #!/bin/bash
-[[ "$*" == *heartbeat.invalid* ]] || exit 1
+[[ "$*" == *"--config -"* ]] && grep -qx 'url = "https://heartbeat.invalid/ping"' || exit 1
 cat "$FIX/now" >> "$FIX/pings"
 [[ ! -f "$FIX/offline" ]]
 STUB
@@ -113,18 +113,23 @@ p="$FIX/cache/project"
 until_true "first supervision check" test -s "$FIX/pings"
 parent_cmd() { env PATH="$FIX/bin:$PATH" FIX="$FIX" LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" "$ROOT/looper-vm" project "$@"; }
 parent_cmd critical 1
+has "$(cat "$p/status")" "RUN UNKNOWN"
 for minute in 15 30 45 60 75 90 105 120 135 150 165; do
   echo "Report: stop order unchanged at minute $minute" > "$p/state.md"
   echo "hourly hub update" >> "$FIX/comments"
+  # An automated bump can update main without advancing release work.
+  printf '%s beta %040d bot\n' "$((1000000+minute*60))" "$minute" >> "$p/lands.log"
   if (( minute == 60 || minute == 120 )); then echo 0 > "$FIX/end"; fi
   tick "$minute"
   until_true "check at $minute" grep -qx "$((1000000+minute*60))" "$FIX/pings"
+  if (( minute < 90 )); then expected=GOOD; elif (( minute < 150 )); then expected=SLOW; else expected=STALLED; fi
+  has "$(cat "$p/status")" "RUN $expected last-land=never"
 done
 [[ "$(grep -c 'SLOW' "$FIX/comments")" == 1 && "$(grep -c 'STALLED' "$FIX/comments")" == 1 ]] || fail "stall replay"
 touch "$FIX/offline"; tick 510
 until_true "heartbeat failure" grep -q 'heartbeat failed' "$FIX/vm.out"
 [[ "$(grep -c STALLED "$FIX/comments")" == 2 ]] || fail "reminder"
-parent_cmd hold --by Jody --reason 'stop order' --scope release --review-at 1030660
+rc=0; parent_cmd hold --by Jody --reason 'stop order' --scope release --review-at 1030660 || rc=$?; [[ "$rc" == 3 ]] || fail "hold command exit"
 echo 3 > "$FIX/end"
 until_true "hold exit" grep -q 'exit 3' "$FIX/vm.out"
 n="$(wc -l < "$FIX/sessions")"
@@ -132,6 +137,15 @@ tick 525
 until_true "overdue HOLD" grep -q 'review overdue' "$FIX/comments"
 [[ "$(wc -l < "$FIX/sessions")" == "$n" ]] || fail "restarted into HOLD"
 hold="$(jq -r .id "$p/control.json")"
+jq -e '.issuer=="Jody" and .reason=="stop order" and .scope=="release" and .review_at==1030660' "$p/control.json" >/dev/null || fail "HOLD record"
+kill -TERM "$VM"; wait "$VM"; VM=""
+mv "$FIX/cache" "$FIX/old-cache"
+vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_RESTART=0 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git"
+until_true "restored status available" test -s "$p/status"
+has "$(cat "$p/status")" "HOLD HOLD"
+[[ "$(wc -l < "$FIX/sessions")" == "$n" && "$(grep -c 'review overdue' "$FIX/comments")" == 1 ]] || fail "HOLD lost on restore"
+tick 540; until_true "next check" grep -q 'heartbeat URL unset' "$FIX/vm.out"
+[[ "$(grep -c 'heartbeat URL unset' "$FIX/vm.out")" == 1 ]] || fail "unset heartbeat logged repeatedly"
 LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project run --hold obsolete --by Jody --reason resume && fail "stale resume"
 LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project run --hold "$hold" --by Jody --reason resume
 until_true "explicit RUN" grep -q '"state":"RUN"' "$p/control.json"
@@ -1222,7 +1236,7 @@ has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main
 has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main, main-green with it"
 [[ "$(main_of alpha)" == "$(cat "$FIX/first-alpha")" && "$(main_of alpha)" != "$a0" && "$(main_of beta)" == "$(cat "$FIX/first-beta")" ]] ||
   fail "the mains: $(main_of alpha) $(main_of beta)"
-for r in alpha beta; do grep -q " $r $(cat "$FIX/first-$r")$" "$FIX/cache/project/lands.log" || fail "missing gated land for $r"; done
+for r in alpha beta; do grep -q " $r $(cat "$FIX/first-$r") progress$" "$FIX/cache/project/lands.log" || fail "missing gated land for $r"; done
 # main-green follows each pushed main (looper#397): alpha's, behind on main's history, fast-forwarded; beta's, none
 # before, made.
 [[ "$(git --git-dir "$FIX/forge/alpha.git" rev-parse main-green)" == "$(cat "$FIX/first-alpha")" &&
@@ -1241,6 +1255,20 @@ has "$(cat "$FIX/calls")" "claude child 1 cwd=$FIX/cache/project/children/c1 gh=
 has "$(cat "$FIX/child-push")" "only the project looper's parent commits"; grep -qx 'rc 0' "$FIX/child-push" && fail "the child pushed"
 has "$(cat "$FIX/child-land")" "a child does not land"; grep -qx 'rc 0' "$FIX/child-land" && fail "the child landed"
 git --git-dir "$FIX/forge/alpha.git" log --format=%s main | grep -q "child's" && fail "the child's commit reached main"
+# A gated bot-only bump is recorded separately. Retrying its identical SHA
+# records no second land. Earlier failed and off-main requests left no entries.
+records="$FIX/cache/project/lands.log"
+[[ "$(wc -l < "$records")" == 2 ]] || fail "unexpected land records"
+bot="$FIX/cache/project/work/bump"
+git clone -q "file://$FIX/forge/alpha.git" "$bot"
+git -C "$bot" -c user.name=automation -c user.email='automation[bot]@users.noreply.github.com' \
+  commit -q --allow-empty --author='automation <automation[bot]@users.noreply.github.com>' -m bump
+for attempt in 1 2; do
+  rc=0; LOOPER_PROJECT_SPOOL="$FIX/cache/project/spool" "$ROOT/looper-vm" project land --repo alpha --dir "$bot" || rc=$?
+  (( rc == attempt-1 )) || fail "bot land attempt $attempt returned $rc"
+done
+grep -q " alpha $(git -C "$bot" rev-parse HEAD) bot$" "$records" || fail "bot classification"
+[[ "$(wc -l < "$records")" == 3 ]] || fail "repeat counted"
 # The one line, on demand.
 out="$(LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project report)"
 has "$out" "Report: two mains landed; nothing failing; seatrials next; nothing (the state of "
@@ -1336,6 +1364,12 @@ sleep 0.5
 ! grep -q 'Capacity: 1/32' "$FIX/vm.out" || fail "Remote Control redraws were logged"
 ! LC_ALL=C grep -q $'\033' "$FIX/vm.out" || fail "terminal escape codes were logged"
 has "$(cat "$FIX/calls")" "rc remote-control --name tacplus-dev hub cwd=$FIX/cache/hub/work home=$FIX/cache/hub/home config=$FIX/cache/hub/home/.claude model=none"
+settings="$FIX/cache/hub/work/.claude/settings.local.json"
+jq -e '.hooks.FileChanged[] | select(.matcher=="supervisor-alerts.jsonl") | .hooks[] | select(.asyncRewake==true)' "$settings" >/dev/null || fail "missing hub alert hook"
+echo '{"message":"HOLD reviewed-id"}' >> "$FIX/cache/hub/work/supervisor-alerts.jsonl"
+rc=0; out="$(LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project hub-alerts 2>&1)" || rc=$?
+[[ "$rc" == 2 && "$out" == *reviewed-id* ]] || fail "hub hook did not wake the session"
+LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project hub-alerts || fail "hub repeated a delivered alert"
 grep -q 'c0de' "$FIX/vm.out" && fail "the code was logged"
 jq -e --arg w "$FIX/cache/hub/work" '.projects[$w].hasTrustDialogAccepted == true' "$FIX/cache/hub/home/.claude/.claude.json" >/dev/null ||
   fail "the hub's work directory is not trusted: $(cat "$FIX/cache/hub/home/.claude/.claude.json")"
