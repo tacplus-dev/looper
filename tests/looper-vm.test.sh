@@ -78,6 +78,74 @@ started() { grep -q "^start $1 " "$FIX/calls"; } # issue
 running() { grep -q "^alpha#$1 " "$FIX/cache/vm/running" 2>/dev/null; } # issue
 not_running() { [[ -f "$FIX/cache/vm/running" ]] && ! grep -q "^alpha#$1 " "$FIX/cache/vm/running"; } # issue
 
+# Replay the December 9 stop order against the real supervisor, using a local
+# state remote. Only epoch time is virtual. A ping acknowledges each check.
+fixture supervision
+mkdir -p "$FIX/bin"
+cat > "$FIX/bin/date" <<'STUB'
+#!/bin/bash
+if [[ "$*" == +%s ]]; then cat "$FIX/now"; else exec /bin/date "$@"; fi
+STUB
+cat > "$FIX/bin/claude" <<'STUB'
+#!/bin/bash
+cat >/dev/null
+echo session >> "$FIX/sessions"
+while [[ ! -f "$FIX/end" ]]; do sleep .05; done
+read -r rc < "$FIX/end"; rm "$FIX/end"; exit "$rc"
+STUB
+cat > "$FIX/bin/gh" <<'STUB'
+#!/bin/bash
+echo "$*" >> "$FIX/comments"
+STUB
+cat > "$FIX/bin/curl" <<'STUB'
+#!/bin/bash
+[[ "$*" == *heartbeat.invalid* ]] || exit 1
+cat "$FIX/now" >> "$FIX/pings"
+[[ ! -f "$FIX/offline" ]]
+STUB
+chmod +x "$FIX/bin/"*
+git init -q --bare "$FIX/looper.git"
+tick() { echo "$((1000000+$1*60))" > "$FIX/time.new"; mv "$FIX/time.new" "$FIX/now"; }
+tick 0
+ARGS=(project --org tacplus-dev)
+vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_RESTART=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_HEARTBEAT_URL=https://heartbeat.invalid/ping
+p="$FIX/cache/project"
+until_true "first supervision check" test -s "$FIX/pings"
+parent_cmd() { env PATH="$FIX/bin:$PATH" FIX="$FIX" LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" "$ROOT/looper-vm" project "$@"; }
+parent_cmd critical 1
+for minute in 15 30 45 60 75 90 105 120 135 150 165; do
+  echo "Report: stop order unchanged at minute $minute" > "$p/state.md"
+  echo "hourly hub update" >> "$FIX/comments"
+  if (( minute == 60 || minute == 120 )); then echo 0 > "$FIX/end"; fi
+  tick "$minute"
+  until_true "check at $minute" grep -qx "$((1000000+minute*60))" "$FIX/pings"
+done
+[[ "$(grep -c 'SLOW' "$FIX/comments")" == 1 && "$(grep -c 'STALLED' "$FIX/comments")" == 1 ]] || fail "stall replay"
+touch "$FIX/offline"; tick 510
+until_true "heartbeat failure" grep -q 'heartbeat failed' "$FIX/vm.out"
+[[ "$(grep -c STALLED "$FIX/comments")" == 2 ]] || fail "reminder"
+parent_cmd hold --by Jody --reason 'stop order' --scope release --review-at 1030660
+echo 3 > "$FIX/end"
+until_true "hold exit" grep -q 'exit 3' "$FIX/vm.out"
+n="$(wc -l < "$FIX/sessions")"
+tick 525
+until_true "overdue HOLD" grep -q 'review overdue' "$FIX/comments"
+[[ "$(wc -l < "$FIX/sessions")" == "$n" ]] || fail "restarted into HOLD"
+hold="$(jq -r .id "$p/control.json")"
+LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project run --hold obsolete --by Jody --reason resume && fail "stale resume"
+LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project run --hold "$hold" --by Jody --reason resume
+until_true "explicit RUN" grep -q '"state":"RUN"' "$p/control.json"
+for code in 7 0 0; do
+  until_true "parent available" test ! -e "$FIX/end"
+  echo "$code" > "$FIX/end"
+  until_true "session exited" test ! -e "$FIX/end"
+done
+until_true "quick exits" grep -q 'three short sessions' "$FIX/comments"
+grep -q 'failure, exit 7' "$FIX/comments" || fail "failure exit missing"
+kill -TERM "$VM"; wait "$VM"; VM=""
+ARGS=(--repo alpha)
+pass
+
 # --- the parent never blocks ----------------------------------------------------
 # Issues 1 and 2 start at once and never end; 3, ready later, starts beside
 # them. A list that hangs then holds up nothing: 2 ends and is reaped, and the
@@ -1154,6 +1222,7 @@ has "$(cat "$FIX/land1")" "alpha: $(cut -c1-7 "$FIX/first-alpha") pushed to main
 has "$(cat "$FIX/land1")" "beta: $(cut -c1-7 "$FIX/first-beta") pushed to main, main-green with it"
 [[ "$(main_of alpha)" == "$(cat "$FIX/first-alpha")" && "$(main_of alpha)" != "$a0" && "$(main_of beta)" == "$(cat "$FIX/first-beta")" ]] ||
   fail "the mains: $(main_of alpha) $(main_of beta)"
+for r in alpha beta; do grep -q " $r $(cat "$FIX/first-$r")$" "$FIX/cache/project/lands.log" || fail "missing gated land for $r"; done
 # main-green follows each pushed main (looper#397): alpha's, behind on main's history, fast-forwarded; beta's, none
 # before, made.
 [[ "$(git --git-dir "$FIX/forge/alpha.git" rev-parse main-green)" == "$(cat "$FIX/first-alpha")" &&
