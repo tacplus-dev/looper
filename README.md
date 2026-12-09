@@ -2462,7 +2462,7 @@ gate in front of main (the release's).
   refuses. It proposes, a branch or a patch in its workspace; the parent reads it and decides.
 - **State, checkpoint and restart.** The parent's state file, `LOOPER_CACHE/project/state.md`, is its checkpoint:
   it keeps it current after each step, on the persistent disk. A session runs at most `LOOPER_PROJECT_SESSION`
-  (4 h); when it ends, for any reason, a fresh one starts `LOOPER_PROJECT_RESTART` seconds later (60, doubled after
+  (4 h); when it ends in RUN, a fresh one starts `LOOPER_PROJECT_RESTART` seconds later (60, doubled after
   each session shorter than 5 minutes, at most an hour) from the goal file and that state, so a session meant to run
   for days is many sessions, each resuming, and any one may undo a past decision. The supervisor commits the state
   file to the looper repository's branch `looper/project-state` (never main, never forced) hourly, after each
@@ -2484,6 +2484,34 @@ looper-vm project child --name NAME --prompt FILE                               
 looper-vm project report                # the one line
 tests/looper-vm.test.sh                 # project*: started from the goal file and its state; a land of two repositories built and pushed to both mains, one red pushing neither, one off main's head refused; a child's push and land refused, its gh the report app's; SIGTERM commits the state to its branch, exit 0; a fresh disk resumes from it; a session that ends followed by a fresh one; the report line
 ```
+
+### Project supervisor states and alerts
+
+`looper-vm project status` prints RUN or HOLD, the progress level, elapsed time since the last qualifying land,
+the open release-critical count and active incidents. The parent sets that count with `looper-vm project critical N`.
+A missing count shows UNKNOWN. While the count is positive in RUN, the supervisor checks every 15 minutes.
+At 90 minutes without a gated land it reports SLOW, at 150 minutes STALLED. Before the first land it measures from
+monitor startup. Resuming a HOLD or reopening work starts a new progress window. Each successful main update
+records UTC epoch, repository, SHA and classification in `project/lands.log`. A range consisting entirely
+of bot-authored bump, relock or dependency-update subjects, or the mechanical `Relock to tacplus main SHA`,
+is recorded as bot activity. A bot-authored fix counts as progress. Checkpoints, comments,
+failed gates and pushes of a SHA already on main cannot reset the timer.
+
+A stop order requires `looper-vm project hold --by WHO --reason WHY --scope SCOPE --review-at EPOCH`.
+The supervisor checkpoints the record and the parent ends its session with code 3. A recorded HOLD also maps a
+clean Claude CLI exit to 3. HOLD survives a restart. Its review time triggers one overdue notice. To resume,
+review the HOLD ID and reason in the hub Remote Control session and explicitly say **resume**. The hub submits
+`looper-vm project run --hold ID --by Jody --reason REASON`. Only the operator's queue accepts releases.
+The supervisor checks the ID again before returning to RUN. Exit 0 in RUN restarts after the usual delay.
+Other exits, including code 3 without a HOLD record, raise a failure incident. Three consecutive sessions shorter
+than five minutes raise a separate incident.
+
+Transitions go to tacplus-dev/tacplus#1169 through the report app and to the hub's persistent alert file. The hub's
+Set `LOOPER_PROJECT_ALERT_CMD` to an executable that reads the alert on stdin to replace the thread delivery. The
+FileChanged and SessionStart hooks wake the Remote Control agent with unread messages. Unresolved incidents repeat
+every six hours. The supervisor pings the optional HTTPS `LOOPER_HEARTBEAT_URL` after each complete check in RUN
+and HOLD. Configure Healthchecks.io with a 15-minute period, 30-minute grace and email notification. A ping failure
+is logged and the supervisor continues. Configure the URL outside the repository.
 
 ## Codex, the second engine
 
