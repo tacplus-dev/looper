@@ -47,3 +47,15 @@ NAME="the image's tacplus line is its base's TACPLUS_LINE, written nowhere else"
 grep -qE '^ENV .*\bLOOPER_TACPLUS_LINE=\$\{TACPLUS_LINE\}( |$)' "$DF" || fail "LOOPER_TACPLUS_LINE is not the base's TACPLUS_LINE"
 grep -qF 'test -n "${TACPLUS_LINE:-}"' "$DF" || fail "the build does not fail on a base that names no TACPLUS_LINE"
 pass
+
+NAME="Codex's code-mode host is installed beside codex, from codex's release, verified for each architecture"
+# Without it codex 0.174 answers text and runs no tool call (tacplus-dev/tacplus#1169, 2026-12-09).
+for a in ARM64 AMD64; do
+  grep -qE "^[[:space:]]*(ARG[[:space:]]+)?CODEX_HOST_${a}_SHA256=[0-9a-f]{64}( |\\\\|\$)" "$DF" || fail "no pinned CODEX_HOST_${a}_SHA256"
+done
+grep -qF 'host="codex-code-mode-host-$arch-unknown-linux-musl"' "$DF" || fail "the host is not the musl build for the image's architecture"
+grep -qF '/releases/download/rust-v$CODEX_VERSION/$host.tar.gz' "$DF" || fail "the host is not fetched from codex's own release"
+grep -qF 'echo "$hostsum  $d/host.tgz" | sha256sum -c -' "$DF" || fail "the host archive is not verified"
+grep -qF 'install -m 0755 "$d/$host" /usr/local/bin/codex-code-mode-host' "$DF" || fail "the host is not at /usr/local/bin/codex-code-mode-host, where codex looks"
+grep -qF "codex-code-mode-host --help | grep -q 'grpc+stdio'" "$DF" || fail "the build does not run the host it installed"
+pass

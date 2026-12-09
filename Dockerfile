@@ -57,19 +57,29 @@ RUN npm install -g "npm@${NPM_VERSION}" && npm cache clean --force && \
     test -n "$v" && test "$(printf '%s\n' 10.7.4 "$v" | sort -V | head -n1)" = 10.7.4 || \
       { echo "npm $(npm --version 2>/dev/null || echo ?): ip-address ${v:-?}, not $NPM_VERSION with 10.7.4 or later (GHSA-rxp7-6hxx-x8q5)" >&2; exit 1; }
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
-# Codex's upstream release archives, pinned and verified for each image architecture.
+# Codex's upstream release archives, pinned and verified for each image architecture:
+# codex, and the code-mode host from the same release, beside it. codex 0.174 runs
+# every tool call (a shell command included) through /usr/local/bin/codex-code-mode-host
+# and, without it, answers text but runs nothing ("failed to spawn code-mode host";
+# tacplus-dev/tacplus#1169, 2026-12-09).
 ARG CODEX_VERSION=0.174.0 \
     CODEX_ARM64_SHA256=0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f \
-    CODEX_AMD64_SHA256=f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1
+    CODEX_AMD64_SHA256=f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1 \
+    CODEX_HOST_ARM64_SHA256=3aa036ef5704bd69b6a879a2cd660269fb34419423773fbbe0fe491109b25198 \
+    CODEX_HOST_AMD64_SHA256=9cdd310f36f72e7cab61856a9e21820512235bd41923eab1f86cf73623d11e74
 RUN set -eu; case "$(dpkg --print-architecture)" in \
-      arm64) arch=aarch64; sum="$CODEX_ARM64_SHA256" ;; \
-      amd64) arch=x86_64; sum="$CODEX_AMD64_SHA256" ;; \
+      arm64) arch=aarch64; sum="$CODEX_ARM64_SHA256"; hostsum="$CODEX_HOST_ARM64_SHA256" ;; \
+      amd64) arch=x86_64; sum="$CODEX_AMD64_SHA256"; hostsum="$CODEX_HOST_AMD64_SHA256" ;; \
       *) exit 1 ;; esac; \
-    d="$(mktemp -d)"; name="codex-$arch-unknown-linux-musl"; \
+    d="$(mktemp -d)"; name="codex-$arch-unknown-linux-musl"; host="codex-code-mode-host-$arch-unknown-linux-musl"; \
     curl -fsSL -o "$d/codex.tgz" "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/$name.tar.gz"; \
+    curl -fsSL -o "$d/host.tgz" "https://github.com/openai/codex/releases/download/rust-v$CODEX_VERSION/$host.tar.gz"; \
     echo "$sum  $d/codex.tgz" | sha256sum -c -; \
+    echo "$hostsum  $d/host.tgz" | sha256sum -c -; \
     tar -xzf "$d/codex.tgz" -C "$d"; install -m 0755 "$d/$name" /usr/local/bin/codex; \
-    codex --version | grep -qx "codex-cli $CODEX_VERSION"; rm -rf "$d"
+    tar -xzf "$d/host.tgz" -C "$d"; install -m 0755 "$d/$host" /usr/local/bin/codex-code-mode-host; \
+    codex --version | grep -qx "codex-cli $CODEX_VERSION"; \
+    codex-code-mode-host --help | grep -q 'grpc+stdio'; rm -rf "$d"
 # glab: the model's way to GitLab issues on a GitLab-hosted instance (SeaBeam's,
 # looper#29), as gh is on GitHub; the looper itself calls GitLab's API with curl.
 # Built here with GO_TOOLCHAIN (below) by its module checksum, as the scanners

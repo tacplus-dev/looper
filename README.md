@@ -2516,7 +2516,12 @@ is logged and the supervisor continues. Configure the URL outside the repository
 ## Codex, the second engine
 
 The image includes `codex` 0.174.0, installed from OpenAI's architecture-specific release archive with its
-SHA-256 pinned in the Dockerfile. The project looper reads the latest version of the Secret Manager secret
+SHA-256 pinned in the Dockerfile, with the release's `codex-code-mode-host` beside it at
+`/usr/local/bin/codex-code-mode-host` (pinned the same way): codex runs every tool call through that host and,
+without it, answers text but runs no command. The VM's container allows no unprivileged user namespaces, so
+Codex's own sandbox (bubblewrap) cannot start there: a caller that wants Codex to run commands uses
+`codex exec -s danger-full-access -c approval_policy='"never"'`, inside the isolation it already has (a project
+child is its own Unix user in its own workspace). The project looper reads the latest version of the Secret Manager secret
 `codex-auth` (`LOOPER_VM_CODEX_SECRET` changes the name) in `LOOPER_VM_SECRET_PROJECT` (default `tacplus-ci`).
 Its payload is the base64 encoding of Codex's `auth.json`. The project VM's service account needs permission to
 read the secret and describe its versions. No credential goes into the image or environment.
