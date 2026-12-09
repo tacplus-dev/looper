@@ -2492,8 +2492,9 @@ the open release-critical count and active incidents. The parent sets that count
 A missing count shows UNKNOWN. While the count is positive in RUN, the supervisor checks every 15 minutes.
 At 90 minutes without a gated land it reports SLOW, at 150 minutes STALLED. Before the first land it measures from
 monitor startup. Resuming a HOLD or reopening work starts a new progress window. Each successful main update
-records UTC epoch, repository, SHA and classification in `project/lands.log`. A range authored entirely by
-GitHub bot identities (author email containing `[bot]@`) is recorded as bot activity. Checkpoints, comments,
+records UTC epoch, repository, SHA and classification in `project/lands.log`. A range consisting entirely
+of bot-authored bump, relock or dependency-update subjects, or the mechanical `Relock to tacplus main SHA`,
+is recorded as bot activity. A bot-authored fix counts as progress. Checkpoints, comments,
 failed gates and pushes of a SHA already on main cannot reset the timer.
 
 A stop order requires `looper-vm project hold --by WHO --reason WHY --scope SCOPE --review-at EPOCH`.

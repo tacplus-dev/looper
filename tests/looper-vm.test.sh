@@ -1284,6 +1284,10 @@ for attempt in 1 2; do
 done
 grep -q " alpha $(git -C "$bot" rev-parse HEAD) bot$" "$records" || fail "bot classification"
 [[ "$(wc -l < "$records")" == 3 ]] || fail "repeat counted"
+# The merger bot also authors real fixes. Its identity alone cannot decide.
+git -C "$bot" commit -q --allow-empty --author='automation <automation[bot]@users.noreply.github.com>' -m 'Fix supervisor restart'
+LOOPER_PROJECT_SPOOL="$FIX/cache/project/spool" "$ROOT/looper-vm" project land --repo alpha --dir "$bot"
+grep -q " alpha $(git -C "$bot" rev-parse HEAD) progress$" "$records" || fail "bot-authored fix omitted"
 # The one line, on demand.
 out="$(LOOPER_CACHE="$FIX/cache" "$ROOT/looper-vm" project report)"
 has "$out" "Report: two mains landed; nothing failing; seatrials next; nothing (the state of "

@@ -1051,8 +1051,18 @@ project_land_run() { # id request
     git -C "$s" merge-base --is-ancestor "$main" "$sha" ||
       { project_answer "$id" 1 "$r: ${sha:0:7} is not on main's head ${main:0:7}: fetch, rebase and land again"; return; }
     [[ "$main" != "$sha" ]] || { project_answer "$id" 1 "$r: ${sha:0:7} is main's head already: nothing to land"; return; }
-    # A bot-only range is recorded for audit but cannot reset the progress clock.
-    if git -C "$s" log --format='%ae' "$main..$sha" | awk 'tolower($0) !~ /\[bot\]@/ {human=1} END {exit !human}'; then classes+=(progress); else classes+=(bot); fi
+    # The merger bot authors real fixes too. Ignore a range only when every
+    # commit is a bot bump or one of repo-looper's marked mechanical relocks.
+    if git -C "$s" log --format='%ae%x09%s' "$main..$sha" |
+       awk -F '\t' '{
+         bot = tolower($1) ~ /\[bot\]@/
+         bump = tolower($2) ~ /^((chore|build)\(deps[^)]*\): )?(bump|relock|update dependencies)([ :]|$)/
+         if (!(bot && bump) && $2 !~ /^Relock to tacplus main [0-9a-f]+$/) work=1
+       } END {exit !work}'; then
+      classes+=(progress)
+    else
+      classes+=(bot)
+    fi
     R+=("$r") S+=("$sha") B+=("$s")
     $PROJECT_BUILD --repo "$r" --dir "$s" --sha "$sha" --base "$main" ${GATES_OF[$id]:+--gates "${GATES_OF[$id]}"} --log "$P/lands/$id-$r.log" > /dev/null 2>&1 &
     pids+=($!)
@@ -1174,11 +1184,14 @@ project_parent() {
   [[ -f "$GOAL" ]] || die "no goal file $GOAL (LOOPER_PROJECT_GOAL)"
   STOP_GRACE="${LOOPER_VM_STOP_GRACE:-60}"
   export -n LOOPER_HEARTBEAT_URL
-  local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now z
+  local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now
   for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
   (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
   SLOTS="$(build_slots)" || exit 2
-  trap project_stop TERM INT
+  # Bash can run a trap while parsing a command substitution. Reap and
+  # checkpoint at a loop boundary, with a complete session PID and state.
+  local stop_requested=0 poll_pid=""
+  trap 'stop_requested=1; if [[ -n "$poll_pid" ]]; then kill "$poll_pid" 2>/dev/null || true; fi' TERM INT
   cache_ready
   STATE="$CACHE/vm"; P="$CACHE/project"; mkdir -p "$STATE" "$P"
   vm_credentials
@@ -1199,6 +1212,7 @@ project_parent() {
   P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
   log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
   while :; do
+    (( ! stop_requested )) || project_stop
     now=$(date +%s)
     if [[ -n "$P_SESSION" ]] && ! kill -0 "$P_SESSION" 2>/dev/null; then
       rc=0; wait "$P_SESSION" 2>/dev/null || rc=$?
@@ -1228,8 +1242,10 @@ project_parent() {
     delay=$((next_check - $(date +%s)))
     (( delay > 0 )) || continue
     (( delay <= POLL )) || delay="$POLL"
-    sleep "$delay" & z=$!
-    wait "$z" 2>/dev/null || true
+    sleep "$delay" & poll_pid=$!
+    if (( stop_requested )); then kill "$poll_pid" 2>/dev/null || true; fi
+    wait "$poll_pid" 2>/dev/null || true
+    poll_pid=""
   done
 }
 
