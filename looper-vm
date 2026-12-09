@@ -859,7 +859,7 @@ project_notice() { # incident key, evidence and decision
   if [[ -f "$delivered" ]] && (( now - sent < 21600 )); then return; fi
   # The hub replays unread lines after a restart. Keep the external report
   # token on its existing path. A failed forge delivery retries next check.
-  if [[ ! -f "$delivered.local" ]] || (( now - $(cat "$delivered.local") >= 21600 )); then
+  if [[ ! -f "$delivered.local" ]] || { [[ "$key" != overdue ]] && (( now - $(cat "$delivered.local") >= 21600 )); }; then
     jq -nc --arg msg "$body" '{message:$msg}' >> "$CACHE/hub/work/supervisor-alerts.jsonl"
     echo "$now" > "$delivered.local"
   fi
@@ -1195,7 +1195,7 @@ project_parent() {
   touch "$P/lands.log"
   [[ -f "$P/monitor/since" ]] || echo "$now" > "$P/monitor/since"
   [[ -f "$P/monitor/quick" ]] || echo 0 > "$P/monitor/quick"
-  local next_check=0
+  local next_check="$now" delay
   P_DELAY="$restart"; P_CHECKPOINTED=$(date +%s)
   log "the project looper of $ORG: the goal $GOAL, the state $P/state.md (committed to $PROJECT_STATE_BRANCH), pushes as $LOOPER_MERGER_KEY's app $LOOPER_MERGER_APP_ID, $SLOTS local build(s) at once"
   while :; do
@@ -1219,10 +1219,16 @@ project_parent() {
       wait "${P_JOB[$v]}" 2>/dev/null || true; unset "P_JOB[$v]" "GATES_OF[$v]"
     done
     project_requests
-    if (( now >= next_check )); then project_check; project_heartbeat; next_check=$((now+900)); fi
+    if (( now >= next_check )); then
+      project_check; project_heartbeat
+      next_check=$((next_check + ((now-next_check)/900+1)*900))
+    fi
     if (( now - P_CHECKPOINTED >= every )); then project_state checkpoint "hourly"; P_CHECKPOINTED=$now; fi
     builds_said
-    sleep "$POLL" & z=$!
+    delay=$((next_check - $(date +%s)))
+    (( delay > 0 )) || continue
+    (( delay <= POLL )) || delay="$POLL"
+    sleep "$delay" & z=$!
     wait "$z" 2>/dev/null || true
   done
 }
