@@ -4075,13 +4075,13 @@ mem=$(( $(awk '$1 == "MemTotal:" { print int($2 / 1024) }' /proc/meminfo) )); ((
 ram=$((mem - (mem / 4 > 2048 ? mem / 4 : 2048))); ((ram > 1024)) || ram=1024
 cpus="$(nproc)"; ((cpus < 2)) || cpus=2
 if scan BUILD_SHA="${SHA[scanpod]}" BUILD_SCAN_KIND=nightly -- run 2>"$TMP/err"; then fail "passed"; fi
-for c in create analyze; do
-  grep -q "^codeql database $c .* --ram=$ram --threads=$cpus\$" "$TMP/codeql.log" || fail "$c not sized to the job ($ram MB, $cpus CPUs): $(cat "$TMP/codeql.log")"
-done
+grep -q "^codeql database create .* --ram=$ram --threads=$cpus\$" "$TMP/codeql.log" || fail "create not sized to the job ($ram MB, $cpus CPUs): $(cat "$TMP/codeql.log")"
+grep -q "^codeql database analyze .* --ram=$ram --off-heap-ram=$((ram * 2 / 9)) --threads=$cpus\$" "$TMP/codeql.log" ||
+  fail "analyze not sized to the job ($ram MB, $((ram * 2 / 9)) off heap, $cpus CPUs): $(cat "$TMP/codeql.log")"
 grep -qxF -e "- codeql: source: go: 1200 MB at its peak of the job's $mem MB (--ram $ram, --threads $cpus)" "$OUT/security/summary.md" ||
   fail "no peak: $(cat "$OUT/security/summary.md")"
 if scan BUILD_SHA="${SHA[scanpod]}" BUILD_SCAN_KIND=nightly BUILD_CODEQL_RAM=9000 BUILD_CODEQL_THREADS=3 -- run 2>"$TMP/err"; then fail "passed"; fi
-grep -q "^codeql database analyze .* --ram=9000 --threads=3\$" "$TMP/codeql.log" || fail "not the --ram and --threads asked for: $(cat "$TMP/codeql.log")"
+grep -q "^codeql database analyze .* --ram=9000 --off-heap-ram=2000 --threads=3\$" "$TMP/codeql.log" || fail "not the --ram and --threads asked for: $(cat "$TMP/codeql.log")"
 if scan BUILD_SHA="${SHA[scanpod]}" BUILD_SCAN_KIND=nightly BUILD_CODEQL_RAM=9g -- run 2>"$TMP/err"; then fail "passed"; fi
 grep -qxF -e "- codeql: BUILD_CODEQL_RAM '9g' is not a size in MB" "$OUT/security/summary.md" || fail "$(cat "$OUT/security/summary.md")"
 [[ ! -s "$TMP/codeql.log" ]] || fail "CodeQL ran: $(cat "$TMP/codeql.log")"

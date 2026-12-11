@@ -1779,6 +1779,10 @@ to both `database create` and `database analyze`, sized to the job's cgroup, nev
 - `--threads` is the CPU limit, rounded down, at least 1.
 - `--ram` is the memory limit less a reserve of 2048 MB or a quarter of the limit, whichever is larger. The reserve
   covers the JVMs' own memory and the native extractors' (Rust's), which `--ram` does not bound.
+- `database analyze` also gets `--off-heap-ram`, two ninths of `--ram` (2048 of 9216) (tacplus-dev/tacplus#1169).
+  CodeQL's own split of 9216 MB gives the query JVM `-Xmx3486M` and 3731 MB off heap. Its cache may hold 60% of that
+  heap, the "Java heap maximum" (2091 MiB) its out-of-heap error names (2988 MiB at -Xmx4981M). tacplus's generated Java (5319 files) ran out
+  of it in a release job. With 2048 MB off heap, CodeQL gives the JVM `-Xmx4981M` from the same total.
 
 `BUILD_CODEQL_RAM` (MB) and `BUILD_CODEQL_THREADS` override them. The job that runs CodeQL, a nightly's or a
 release's `security-<repo>`, asks `BUILD_SCAN_CODEQL_REQUESTS` (`"<cpu> <memory> <cpu limit> <memory limit>"`, default

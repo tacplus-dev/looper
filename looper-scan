@@ -692,6 +692,15 @@ codeql_ram() {
   m="$(job_memory_mb)"; r=$((m / 4 > CODEQL_RESERVE_MB ? m / 4 : CODEQL_RESERVE_MB))
   echo $((m - r > 1024 ? m - r : 1024))
 }
+# The analysis's off-heap share of --ram (tacplus#1169): CodeQL's own split
+# of 9216 MB gives the query JVM -Xmx3486M and 3731 MB off heap, and its
+# cache may hold 60% of that heap (the 'Java heap maximum' of its out-of-heap
+# error: 2091 MiB); tacplus's generated Java ran out of it in a release job.
+# Two ninths of --ram off heap (2048 of 9216) leaves CodeQL -Xmx4981M from
+# the same total: the same queries, the same files, the same --ram.
+codeql_off_heap() { # ram
+  echo $(($1 * 2 / 9))
+}
 codeql_threads() {
   if [[ -n "$CODEQL_THREADS" ]]; then
     [[ "$CODEQL_THREADS" =~ ^[1-9][0-9]*$ ]] || return 1
@@ -955,7 +964,7 @@ tool_codeql() { # tree label prefix
     peak_of "$peak" codeql database create "$db" --language="$lang" --build-mode="$mode" --source-root="$1" --overwrite -q \
       --ram="$ram" --threads="$threads" > "$SCAN_OUT/raw/codeql-$2-$lang.log" 2>&1 &&
     peak_of "$peak" codeql database analyze "$db" "codeql/$lang-queries" --format=sarif-latest --output="$raw" -q \
-      --ram="$ram" --threads="$threads" >> "$SCAN_OUT/raw/codeql-$2-$lang.log" 2>&1 || rc=$?
+      --ram="$ram" --off-heap-ram="$(codeql_off_heap "$ram")" --threads="$threads" >> "$SCAN_OUT/raw/codeql-$2-$lang.log" 2>&1 || rc=$?
     [[ ! -f "$peak" ]] || peaks+=("codeql: $2: $lang: $(cat "$peak") MB at its peak of the job's $(job_memory_mb) MB (--ram $ram, --threads $threads)")
     if ((rc != 0)); then
       tool_error codeql "$1" "$1" "$lang: $(tool_cause "$SCAN_OUT/raw/codeql-$2-$lang.log") (--ram $ram of the job's $(job_memory_mb) MB)"; continue
