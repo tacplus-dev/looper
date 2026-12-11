@@ -59,3 +59,9 @@ grep -qF 'echo "$hostsum  $d/host.tgz" | sha256sum -c -' "$DF" || fail "the host
 grep -qF 'install -m 0755 "$d/$host" /usr/local/bin/codex-code-mode-host' "$DF" || fail "the host is not at /usr/local/bin/codex-code-mode-host, where codex looks"
 grep -qF "codex-code-mode-host --help | grep -q 'grpc+stdio'" "$DF" || fail "the build does not run the host it installed"
 pass
+
+NAME="the image's own go is GO_TOOLCHAIN, the Go looper-scan's govulncheck judges the standard library by (tacplus#1169)"
+grep -q '^ARG GO_TOOLCHAIN=go[0-9]' "$DF" || fail "no ARG GO_TOOLCHAIN default"
+grep -q 'cp -a "$r" /usr/local/go;' "$DF" || fail "the base's GOROOT is not replaced by GO_TOOLCHAIN's"
+grep -q '"$(GOTOOLCHAIN=local go env GOVERSION)" = "$GO_TOOLCHAIN"' "$DF" || fail "the build does not check the image's go is GO_TOOLCHAIN"
+pass

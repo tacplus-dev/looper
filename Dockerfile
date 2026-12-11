@@ -94,9 +94,17 @@ RUN set -eu; case "$(dpkg --print-architecture)" in \
 # download directory (its checksums still checked by sum.golang.org's tiles
 # there), and a module made here builds what its go mod tidy fetched.
 COPY go-fetch /usr/local/lib/looper/
-ARG GO_TOOLCHAIN=go1.27.4 GLAB_VERSION=1.130.0
+# The image's own go is GO_TOOLCHAIN too (tacplus#1169): looper-scan's govulncheck judges the standard
+# library of every module it scans by the go on PATH, so a base whose go is older reports that go's
+# advisories (GO-2026-7037..7052 on go1.27.4) against code the build image's newer go builds. The
+# toolchain is go-fetch's download (its checksum from sum.golang.org), copied over the base's GOROOT.
+ARG GO_TOOLCHAIN=go1.27.5 GLAB_VERSION=1.130.0
 RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
-    GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch version; GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch install -n "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
+    GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch version; \
+    r="$(GOTOOLCHAIN="$GO_TOOLCHAIN" go env GOROOT)"; \
+    if [ "$r" != /usr/local/go ]; then rm -rf /usr/local/go; cp -a "$r" /usr/local/go; chmod -R u+w /usr/local/go; fi; \
+    [ "$(GOTOOLCHAIN=local go env GOVERSION)" = "$GO_TOOLCHAIN" ] || { echo "the image's go is not $GO_TOOLCHAIN" >&2; exit 1; }; \
+    GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch install -n "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
     GOPROXY="file://$(go env GOMODCACHE)/cache/download" GOTOOLCHAIN="$GO_TOOLCHAIN" GOBIN=/usr/local/bin GOFLAGS=-mod=mod go install \
       -ldflags "-w -X main.version=v$GLAB_VERSION" "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
     go clean -cache -modcache; glab --version | grep -q "^glab $GLAB_VERSION "; \
@@ -160,7 +168,7 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
 # reachable vulnerabilities (looper#63: its Go's stdlib; looper#64: x/net
 # GO-2026-6860/6866, x/crypto's openpgp GO-2026-5932): they are built here with
 # GO_TOOLCHAIN, a Go release the go command fetches and checks by its own checksum,
-# and each so built must report it (looper#124: go1.27.4 for net/http's GO-2026-6859).
+# and each so built must report it (looper#124: go1.27.4 for net/http's GO-2026-6859; go1.27.5, tacplus#1169).
 # govulncheck too (looper#109): it type-checks a module with the Go it was built
 # with, and the base image's go1.26 cannot load a `go 1.27` module; the smoke
 # proves it scans one (vuln.go.dev: the network). It builds the call graph (SSA)
