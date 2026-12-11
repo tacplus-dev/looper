@@ -65,3 +65,23 @@ grep -q '^ARG GO_TOOLCHAIN=go[0-9]' "$DF" || fail "no ARG GO_TOOLCHAIN default"
 grep -q 'cp -a "$r" /usr/local/go;' "$DF" || fail "the base's GOROOT is not replaced by GO_TOOLCHAIN's"
 grep -q '"$(GOTOOLCHAIN=local go env GOVERSION)" = "$GO_TOOLCHAIN"' "$DF" || fail "the build does not check the image's go is GO_TOOLCHAIN"
 pass
+
+NAME="every Go program the image ships is built with GO_TOOLCHAIN and x/net X_NET_VERSION or later, the base's included (tacplus#1169)"
+grep -q '^ARG GO_TOOLCHAIN=[^ ]* GLAB_VERSION=[^ ]* X_NET_VERSION=[0-9]' "$DF" || fail "no ARG X_NET_VERSION default beside GO_TOOLCHAIN"
+grep -q "^ARG DOCKER_CLI_VERSION=" "$DF" || fail "no ARG DOCKER_CLI_VERSION: the base's docker is not rebuilt"
+grep -q "for b in docker buildkit-runc rootlesskit protoc-gen-go protoc-gen-go-grpc; do" "$DF" || fail "the build does not check the base's programs it rebuilt"
+for b in docker buildkit-runc rootlesskit; do grep -qF -- "-o /usr/local/bin/$b" "$DF" || fail "$b is not rebuilt into /usr/local/bin"; done
+for m in protobuf/cmd/protoc-gen-go grpc/cmd/protoc-gen-go-grpc; do grep -qF "go-fetch install -n \"google.golang.org/$m@v" "$DF" || fail "google.golang.org/$m is not rebuilt"; done
+grep -qF 'go version "/usr/local/bin/$b" | grep -qx "/usr/local/bin/$b: $GO_TOOLCHAIN"; done; \' "$DF" || fail "the rebuilt programs' Go is not checked"
+grep -qF 'go version -m /usr/local/bin/docker | grep -q "github.com/docker/distribution[[:space:]]*v$DOCKER_DISTRIBUTION_VERSION+incompatible[[:space:]]"' "$DF" ||
+  fail "docker's github.com/docker/distribution (GO-2026-6778) is not checked"
+grep -q 'go install[^|]*glab@' "$DF" && fail "glab is installed from its release's go.mod, which cannot require X_NET_VERSION"
+grep -q 'go install[^|]*syft@' "$DF" && fail "syft is installed from its release's go.mod, which cannot require X_NET_VERSION"
+n="$(grep -c -- '-require "golang.org/x/net@v$X_NET_VERSION"' "$DF")"
+[ "$n" -ge 6 ] || fail "x/net X_NET_VERSION is required in $n modules, not the 6 of glab, gh, buildkitd, Trivy, gosec, Syft"
+for b in glab gh trivy; do
+  grep -qF "go version -m /usr/local/bin/$b | grep -q \"golang.org/x/net[[:space:]]*v\$X_NET_VERSION[[:space:]]\"" "$DF" || fail "$b's x/net is not checked"
+done
+grep -qF 'go version -m "/usr/local/bin/$b" | grep -q "golang.org/x/net[[:space:]]*v$X_NET_VERSION[[:space:]]"' "$DF" || fail "buildkitd's x/net is not checked"
+grep -qF 'for b in gosec syft; do atleast "$b" golang.org/x/net "$X_NET_VERSION"; done' "$DF" || fail "gosec's and syft's x/net are not checked"
+pass

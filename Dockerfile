@@ -98,17 +98,24 @@ COPY go-fetch /usr/local/lib/looper/
 # library of every module it scans by the go on PATH, so a base whose go is older reports that go's
 # advisories (GO-2026-7037..7052 on go1.27.4) against code the build image's newer go builds. The
 # toolchain is go-fetch's download (its checksum from sum.golang.org), copied over the base's GOROOT.
-ARG GO_TOOLCHAIN=go1.27.5 GLAB_VERSION=1.130.0
-RUN set -eu; export PATH="$PATH:/usr/local/lib/looper"; \
+# X_NET_VERSION: golang.org/x/net at least this in every Go program this file builds whose release
+# requires an older one (GO-2026-7051, IDNA, fixed in v0.64.0; tacplus#1169): glab, gh, buildkitd,
+# Trivy, gosec and Syft, each in a module that requires it, each checked below. Drop a program's
+# requirement when its release requires X_NET_VERSION or later.
+# glab in a module made here (as gh below), so that it can require X_NET_VERSION.
+ARG GO_TOOLCHAIN=go1.27.5 GLAB_VERSION=1.130.0 X_NET_VERSION=0.64.0
+RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
     GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch version; \
     r="$(GOTOOLCHAIN="$GO_TOOLCHAIN" go env GOROOT)"; \
     if [ "$r" != /usr/local/go ]; then rm -rf /usr/local/go; cp -a "$r" /usr/local/go; chmod -R u+w /usr/local/go; fi; \
     [ "$(GOTOOLCHAIN=local go env GOVERSION)" = "$GO_TOOLCHAIN" ] || { echo "the image's go is not $GO_TOOLCHAIN" >&2; exit 1; }; \
-    GOTOOLCHAIN="$GO_TOOLCHAIN" go-fetch install -n "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
-    GOPROXY="file://$(go env GOMODCACHE)/cache/download" GOTOOLCHAIN="$GO_TOOLCHAIN" GOBIN=/usr/local/bin GOFLAGS=-mod=mod go install \
-      -ldflags "-w -X main.version=v$GLAB_VERSION" "gitlab.com/gitlab-org/cli/cmd/glab@v$GLAB_VERSION"; \
-    go clean -cache -modcache; glab --version | grep -q "^glab $GLAB_VERSION "; \
-    go version /usr/local/bin/glab | grep -qx "/usr/local/bin/glab: $GO_TOOLCHAIN"
+    (cd "$d"; export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; c=gitlab.com/gitlab-org/cli; \
+      go mod init looper.local/glab 2>/dev/null; \
+      go mod edit -require "$c@v$GLAB_VERSION" -tool "$c/cmd/glab" -require "golang.org/x/net@v$X_NET_VERSION"; \
+      go-fetch mod tidy; go build -ldflags "-w -X main.version=v$GLAB_VERSION" -o /usr/local/bin/glab "$c/cmd/glab"); \
+    go clean -cache -modcache; rm -rf "$d"; glab --version | grep -q "^glab $GLAB_VERSION "; \
+    go version /usr/local/bin/glab | grep -qx "/usr/local/bin/glab: $GO_TOOLCHAIN"; \
+    go version -m /usr/local/bin/glab | grep -q "golang.org/x/net[[:space:]]*v$X_NET_VERSION[[:space:]]"
 # gh, replaced (looper#199): build:2.8's gh (2.103.2) has
 # go.opentelemetry.io/otel/trace v1.44.0 (GO-2026-6974) and
 # github.com/gorilla/websocket v1.5.3 (GO-2026-6278, fixed in an untagged
@@ -123,11 +130,13 @@ ARG GH_VERSION=2.105.0 GH_WEBSOCKET_VERSION=1.5.4-0.20240701034025-d67f41855da4
 RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
     (cd "$d"; export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; c=github.com/cli/cli/v2; \
       go-fetch version; go mod init looper.local/gh 2>/dev/null; \
-      go mod edit -require "$c@v$GH_VERSION" -tool "$c/cmd/gh" -require "github.com/gorilla/websocket@v$GH_WEBSOCKET_VERSION"; \
+      go mod edit -require "$c@v$GH_VERSION" -tool "$c/cmd/gh" -require "github.com/gorilla/websocket@v$GH_WEBSOCKET_VERSION" \
+        -require "golang.org/x/net@v$X_NET_VERSION"; \
       go-fetch mod tidy; go build -ldflags "-w -X $c/internal/build.Version=$GH_VERSION" -o /usr/local/bin/gh "$c/cmd/gh"); \
     gh --version | grep -q "^gh version $GH_VERSION"; \
     go version /usr/local/bin/gh | grep -qx "/usr/local/bin/gh: $GO_TOOLCHAIN"; \
     go version -m /usr/local/bin/gh | grep -q "github.com/gorilla/websocket[[:space:]]*v$GH_WEBSOCKET_VERSION[[:space:]]"; \
+    go version -m /usr/local/bin/gh | grep -q "golang.org/x/net[[:space:]]*v$X_NET_VERSION[[:space:]]"; \
     for m in otel otel/trace; do v="$(go version -m /usr/local/bin/gh | awk -v m="go.opentelemetry.io/$m" '$1 == "dep" && $2 == m { print $3 }')"; \
       test -n "$v" && test "$(printf '%s\n' v1.47.0 "$v" | sort -V | head -n1)" = v1.47.0 || \
         { echo "gh: go.opentelemetry.io/$m ${v:-missing}, not v1.47.0 or later" >&2; exit 1; }; done; \
@@ -143,13 +152,13 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
 # record above, so the scan says they are this image's. Drop it when build:2.8
 # itself carries otel v1.47.0 or later in both (tacplus-dev/tacplus#1109).
 ARG BUILDKIT_VERSION=0.34.2 BUILDKIT_COMMIT=8c579433824224dc64a158cf8734495b6e2b186a BUILDKIT_OTEL_VERSION=1.47.0 \
-    BUILDKIT_GO_ARCHIVE_VERSION=0.3.3 BUILDKIT_X_NET_VERSION=0.62.0
+    BUILDKIT_GO_ARCHIVE_VERSION=0.3.3
 RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
     (export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; bk=github.com/moby/buildkit; o=go.opentelemetry.io/otel; \
       go-fetch version; go-fetch mod download "$bk@v$BUILDKIT_VERSION"; \
       cp -R "$(go mod download -json "$bk@v$BUILDKIT_VERSION" | jq -r .Dir)" "$d/buildkit"; chmod -R u+w "$d/buildkit"; cd "$d/buildkit"; \
       go mod edit -require "$o@v$BUILDKIT_OTEL_VERSION" -require "$o/sdk@v$BUILDKIT_OTEL_VERSION" -require "$o/trace@v$BUILDKIT_OTEL_VERSION" \
-        -require "github.com/moby/go-archive@v$BUILDKIT_GO_ARCHIVE_VERSION" -require "golang.org/x/net@v$BUILDKIT_X_NET_VERSION"; \
+        -require "github.com/moby/go-archive@v$BUILDKIT_GO_ARCHIVE_VERSION" -require "golang.org/x/net@v$X_NET_VERSION"; \
       go-fetch mod tidy; \
       ldflags="-X $bk/version.Version=v$BUILDKIT_VERSION -X $bk/version.Revision=$BUILDKIT_COMMIT -X $bk/version.Package=$bk"; \
       CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -tags "osusergo netgo static_build seccomp" -o /usr/local/bin/buildkitd ./cmd/buildkitd; \
@@ -157,9 +166,53 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
     for b in buildkitd buildctl; do \
       "$b" --version | grep -qx "$b github.com/moby/buildkit v$BUILDKIT_VERSION $BUILDKIT_COMMIT"; \
       go version "/usr/local/bin/$b" | grep -qx "/usr/local/bin/$b: $GO_TOOLCHAIN"; \
+      go version -m "/usr/local/bin/$b" | grep -q "golang.org/x/net[[:space:]]*v$X_NET_VERSION[[:space:]]"; \
       for m in otel otel/sdk otel/trace; do v="$(go version -m "/usr/local/bin/$b" | awk -v m="go.opentelemetry.io/$m" '$1 == "dep" && $2 == m { print $3 }')"; \
         test -n "$v" && test "$(printf '%s\n' "v$BUILDKIT_OTEL_VERSION" "$v" | sort -V | head -n1)" = "v$BUILDKIT_OTEL_VERSION" || \
           { echo "$b: go.opentelemetry.io/$m ${v:-missing}, not v$BUILDKIT_OTEL_VERSION or later (GO-2026-6974, GO-2026-6975)" >&2; exit 1; }; done; done; \
+    go clean -cache -modcache; rm -rf "$d"
+# The base image's other Go programs, rebuilt as buildkitd is (tacplus#1169): build:2.8's docker
+# (docker:29-cli's), buildkit-runc, rootlesskit, protoc-gen-go and protoc-gen-go-grpc are built with
+# go1.27.4 (GO-2026-7037..7052, its net/http, encoding/json and mime/multipart), so no looper image
+# passes its own scan. Each at the base's version, from its module by its checksum, with GO_TOOLCHAIN,
+# after the record above, so the scan says they are this image's. The docker CLI has no go.mod (its
+# vendor.mod is one), so it builds in modules: its dependencies become visible to govulncheck, which
+# then reports github.com/docker/distribution v2.8.3's GO-2026-6778 (client.manifests.Get), fixed in
+# DOCKER_DISTRIBUTION_VERSION, an untagged commit upstream did not test with this CLI. runc as BuildKit's
+# release builds it: cgo, libseccomp linked static. Drop this step when the base carries a build of each
+# with GO_TOOLCHAIN or later (tacplus-dev/tacplus's build image 20261211-b087e16 does but docker's).
+ARG DOCKER_CLI_VERSION=29.10.1 DOCKER_CLI_COMMIT=c48360f DOCKER_DISTRIBUTION_VERSION=2.8.4-0.20260923142519-db037680f2ac \
+    RUNC_VERSION=1.5.2 RUNC_COMMIT=29dd3dc2b13b4123162e5fe132504bb4b15569f1 ROOTLESSKIT_VERSION=3.3.0 \
+    PROTOC_GEN_GO_VERSION=1.36.11 PROTOC_GEN_GO_GRPC_VERSION=1.6.0
+RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
+    apt-get update && apt-get install -y --no-install-recommends libseccomp-dev; \
+    (export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; go-fetch version; \
+      src() { go-fetch mod download "$1"; cp -R "$(go mod download -json "$1" | jq -r .Dir)" "$d/$2"; chmod -R u+w "$d/$2"; }; \
+      src "github.com/docker/cli@v$DOCKER_CLI_VERSION+incompatible" docker; \
+      (cd "$d/docker"; cp vendor.mod go.mod; cp vendor.sum go.sum; \
+        go mod edit -require "github.com/docker/distribution@v$DOCKER_DISTRIBUTION_VERSION+incompatible"; go-fetch mod tidy; \
+        v=github.com/docker/cli/cli/version; \
+        CGO_ENABLED=0 go build -trimpath -tags grpcnotrace -o /usr/local/bin/docker \
+          -ldflags "-w -X $v.GitCommit=$DOCKER_CLI_COMMIT -X $v.Version=$DOCKER_CLI_VERSION -X '$v.PlatformName=Docker Engine - Community'" ./cmd/docker); \
+      src "github.com/opencontainers/runc@v$RUNC_VERSION" runc; \
+      (cd "$d/runc"; go-fetch mod download; \
+        CGO_ENABLED=1 go build -trimpath -tags "apparmor seccomp netgo cgo static_build osusergo" -o /usr/local/bin/buildkit-runc \
+          -ldflags "-X main.version=$RUNC_VERSION -X main.gitCommit=$RUNC_COMMIT -extldflags -static" .); \
+      src "github.com/rootless-containers/rootlesskit/v3@v$ROOTLESSKIT_VERSION" rootlesskit; \
+      (cd "$d/rootlesskit"; go-fetch mod download; CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/rootlesskit ./cmd/rootlesskit); \
+      go-fetch install -n "google.golang.org/protobuf/cmd/protoc-gen-go@v$PROTOC_GEN_GO_VERSION"; \
+      go-fetch install -n "google.golang.org/grpc/cmd/protoc-gen-go-grpc@v$PROTOC_GEN_GO_GRPC_VERSION"; \
+      for m in "google.golang.org/protobuf/cmd/protoc-gen-go@v$PROTOC_GEN_GO_VERSION" "google.golang.org/grpc/cmd/protoc-gen-go-grpc@v$PROTOC_GEN_GO_GRPC_VERSION"; do \
+        GOPROXY="file://$(go env GOMODCACHE)/cache/download" GOBIN=/usr/local/bin CGO_ENABLED=0 go install "$m"; done); \
+    apt-get purge -y libseccomp-dev && rm -rf /var/lib/apt/lists/*; \
+    for b in docker buildkit-runc rootlesskit protoc-gen-go protoc-gen-go-grpc; do \
+      go version "/usr/local/bin/$b" | grep -qx "/usr/local/bin/$b: $GO_TOOLCHAIN"; done; \
+    docker --version | grep -qx "Docker version $DOCKER_CLI_VERSION, build $DOCKER_CLI_COMMIT"; \
+    go version -m /usr/local/bin/docker | grep -q "github.com/docker/distribution[[:space:]]*v$DOCKER_DISTRIBUTION_VERSION+incompatible[[:space:]]"; \
+    buildkit-runc --version | grep -qx "runc version $RUNC_VERSION"; buildkit-runc --version | grep -q '^libseccomp: '; \
+    rootlesskit --version | grep -qx "rootlesskit version $ROOTLESSKIT_VERSION"; \
+    protoc-gen-go --version | grep -qx "protoc-gen-go v$PROTOC_GEN_GO_VERSION"; \
+    protoc-gen-go-grpc --version | grep -qx "protoc-gen-go-grpc $PROTOC_GEN_GO_GRPC_VERSION"; \
     go clean -cache -modcache; rm -rf "$d"
 # The build pipeline's security checks (looper-scan, looper#49): every scanner
 # pinned, each release archive checked against its sha256 here (linux/arm64,
@@ -216,11 +269,13 @@ RUN set -eu; d="$(mktemp -d)"; export PATH="$PATH:/usr/local/lib/looper"; \
     (cd "$d"; export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; tr=github.com/aquasecurity/trivy; \
       go-fetch version; go mod init looper.local/trivy 2>/dev/null; \
       go mod edit -require "$tr@v$TRIVY_VERSION" -require "github.com/klauspost/compress@v$TRIVY_COMPRESS_VERSION" -tool "$tr/cmd/trivy" \
-        -require "go.opentelemetry.io/otel/sdk@v$TRIVY_OTEL_VERSION" -require "go.opentelemetry.io/otel/trace@v$TRIVY_OTEL_VERSION"; \
+        -require "go.opentelemetry.io/otel/sdk@v$TRIVY_OTEL_VERSION" -require "go.opentelemetry.io/otel/trace@v$TRIVY_OTEL_VERSION" \
+        -require "golang.org/x/net@v$X_NET_VERSION"; \
       go-fetch mod tidy; go build -ldflags "-w -X $tr/pkg/version/app.ver=$TRIVY_VERSION" -o /usr/local/bin/trivy "$tr/cmd/trivy"); \
     trivy --version | grep -qx "Version: $TRIVY_VERSION"; \
     go version /usr/local/bin/trivy | grep -qx "/usr/local/bin/trivy: $GO_TOOLCHAIN"; \
     go version -m /usr/local/bin/trivy | grep -q "github.com/klauspost/compress[[:space:]]*v$TRIVY_COMPRESS_VERSION[[:space:]]"; \
+    go version -m /usr/local/bin/trivy | grep -q "golang.org/x/net[[:space:]]*v$X_NET_VERSION[[:space:]]"; \
     for m in sdk trace; do go version -m /usr/local/bin/trivy | grep -q "go.opentelemetry.io/otel/$m[[:space:]]*v$TRIVY_OTEL_VERSION[[:space:]]"; done; \
     go clean -cache -modcache; rm -rf "$d"
 ARG OSV_SCANNER_VERSION=2.7.1 OSV_SCANNER_OTEL_VERSION=1.47.0
@@ -233,8 +288,7 @@ ARG FINDSECBUGS_VERSION=1.14.0 FINDSECBUGS_SHA256=6fa340344fa433ff46c2985dab1010
 ARG GOVULNCHECK_VERSION=1.9.0
 RUN set -eu; test "$(dpkg --print-architecture)" = arm64; d="$(mktemp -d)"; gh=https://github.com; \
     export PATH="$PATH:/usr/local/lib/looper"; (export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; go-fetch version; \
-      go-fetch install -n "golang.org/x/vuln/cmd/govulncheck@v$GOVULNCHECK_VERSION"; \
-      CGO_ENABLED=0 go-fetch install -n "github.com/anchore/syft/cmd/syft@v$SYFT_VERSION"); \
+      go-fetch install -n "golang.org/x/vuln/cmd/govulncheck@v$GOVULNCHECK_VERSION"); \
     fetched="file://$(go env GOMODCACHE)/cache/download"; \
     get() { curl -fsSL -o "$d/$1" "$2"; echo "$3  $d/$1" | sha256sum -c -; }; \
     get deny.tgz "$gh/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/cargo-deny-$CARGO_DENY_VERSION-aarch64-unknown-linux-musl.tar.gz" "$CARGO_DENY_SHA256"; \
@@ -253,7 +307,8 @@ RUN set -eu; test "$(dpkg --print-architecture)" = arm64; d="$(mktemp -d)"; gh=h
     jq -s -e '[.[] | .finding? // empty | select(.trace[0].function == "Parse") | .osv] | index("GO-2021-0113")' "$d/govulncheck.json" >/dev/null; \
     mkdir "$d/gosec"; (cd "$d/gosec"; export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod; gs=github.com/securego/gosec/v2; \
       go-fetch version; go mod init looper.local/gosec 2>/dev/null; \
-      go mod edit -require "$gs@v$GOSEC_VERSION" -tool "$gs/cmd/gosec" -require "github.com/gorilla/websocket@v$GOSEC_WEBSOCKET_VERSION"; \
+      go mod edit -require "$gs@v$GOSEC_VERSION" -tool "$gs/cmd/gosec" -require "github.com/gorilla/websocket@v$GOSEC_WEBSOCKET_VERSION" \
+        -require "golang.org/x/net@v$X_NET_VERSION"; \
       go-fetch mod tidy; go build -ldflags "-w -X main.Version=$GOSEC_VERSION -X main.GitTag=v$GOSEC_VERSION" -o /usr/local/bin/gosec "$gs/cmd/gosec"); \
     gosec -version | grep -qx "Version: $GOSEC_VERSION"; \
     go version -m /usr/local/bin/gosec | grep -q "github.com/gorilla/websocket[[:space:]]*v$GOSEC_WEBSOCKET_VERSION[[:space:]]"; \
@@ -271,14 +326,17 @@ RUN set -eu; test "$(dpkg --print-architecture)" = arm64; d="$(mktemp -d)"; gh=h
     gitleaks version | grep -qx "$GITLEAKS_VERSION"; \
     go version -m /usr/local/bin/gitleaks | grep -q "github.com/klauspost/compress[[:space:]]*v$GITLEAKS_COMPRESS_VERSION[[:space:]]"; \
     go version -m /usr/local/bin/gitleaks | grep -q "github.com/andybalholm/brotli[[:space:]]*v$GITLEAKS_BROTLI_VERSION[[:space:]]"; \
-    GOPROXY="$fetched" GOTOOLCHAIN="$GO_TOOLCHAIN" GOBIN=/usr/local/bin GOFLAGS=-mod=mod CGO_ENABLED=0 go install \
-      -ldflags "-w -X main.version=$SYFT_VERSION" "github.com/anchore/syft/cmd/syft@v$SYFT_VERSION"; \
+    mkdir "$d/syft"; (cd "$d/syft"; export GOTOOLCHAIN="$GO_TOOLCHAIN" GOFLAGS=-mod=mod CGO_ENABLED=0; sy=github.com/anchore/syft; \
+      go-fetch version; go mod init looper.local/syft 2>/dev/null; \
+      go mod edit -require "$sy@v$SYFT_VERSION" -tool "$sy/cmd/syft" -require "golang.org/x/net@v$X_NET_VERSION"; \
+      go-fetch mod tidy; go build -ldflags "-w -X main.version=$SYFT_VERSION" -o /usr/local/bin/syft "$sy/cmd/syft"); \
     syft --version | grep -qx "syft $SYFT_VERSION"; \
     atleast() { v="$(go version -m "/usr/local/bin/$1" | awk -v m="$2" '$1 == "dep" && $2 == m { print $3 }')"; \
       test -n "$v" && test "$(printf '%s\n' "v$3" "$v" | sort -V | head -n1)" = "v$3" || \
         { echo "$1: $2 ${v:-missing}, not v$3 or later" >&2; exit 1; }; }; \
     atleast osv-scanner github.com/klauspost/compress 1.20.2; \
-    atleast syft github.com/andybalholm/brotli 1.2.7; atleast syft golang.org/x/net 0.62.0; \
+    atleast syft github.com/andybalholm/brotli 1.2.7; \
+    for b in gosec syft; do atleast "$b" golang.org/x/net "$X_NET_VERSION"; done; \
     atleast syft go.opentelemetry.io/otel/sdk 1.47.0; atleast syft go.opentelemetry.io/otel/trace 1.47.0; \
     for b in gosec osv-scanner gitleaks syft; do go version "/usr/local/bin/$b" | grep -qx "/usr/local/bin/$b: $GO_TOOLCHAIN"; done; \
     go clean -cache -modcache; \
