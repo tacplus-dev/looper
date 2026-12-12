@@ -1196,10 +1196,9 @@ login; a secret it cannot read is named in `sources` and the project is not read
   preparation until its script ran), `LOOPER_RECAP_VM_WAIT` 300 seconds or more in all, an item (`capacity/vm`,
   `capacity/pods`) over `LOOPER_RECAP_VM_WAIT_HOURS` (1); **how often the normal pool was full** (`pool_full`: of the
   pods that ran there, those that waited Pending and those the scheduler found no node with room for, `Unschedulable`
-  in the log); and what one more VM (`one_more_vm`: `LOOPER_RECAP_VM_MACHINE`, t2a-standard-8, at
-  `LOOPER_RECAP_VM_USD_HOUR`, 0.308) or **one more node** of the normal pool (`one_more_node`: `LOOPER_RECAP_NODE_MACHINE`,
-  c4a-standard-2, at `LOOPER_RECAP_NODE_USD_HOUR`, 0.089, about $65 a month; set both from the billing) costs a day,
-  so a 4th node is Jody's call from the numbers (`decisions/merge-train-2026-11-04.md`, addendum). A pod's wait for
+  in the log); and which machine one more VM (`one_more_vm`: `LOOPER_RECAP_VM_MACHINE`, t2a-standard-8) or **one more
+  node** of the normal pool (`one_more_node`: `LOOPER_RECAP_NODE_MACHINE`, c4a-standard-2) would be, with no price: the
+  recap is public, and cost information stays private (tacplus#1169), so a 4th node is Jody's call from the measurements (`decisions/merge-train-2026-11-04.md`, addendum). A pod's wait for
   room is not a slow preparation: it is left out of the project's prepare time and kept in its pool's
   (`runner_pools`, each with its `executor`, `pods_pending` and `pool_full`). Capacity is manual: the advice is a
   scale-up for Jody to decide, never an autoscaling change.

@@ -278,16 +278,16 @@ lacks "$(q '.items[].evidence[]')" "caps.yaml"
 # Capacity: the queue p90 of every job, the issues whose report waited for room (looper#84): for a VM
 # (tacplus#16 97 minutes, the scan holding nothing; kernel#4 50) or, on the in-cluster control runner, for the
 # runner to take its pod and for a node with room (kernel#5: a minute's queue and 20 minutes Pending, the pool
-# full: no node had the memory), in all and per repository; how often the normal pool was full; one more VM
-# and one more node a day.
-[[ "$(q '.capacity | "\(.queue_minutes.p90) \(.waiting_for_room.issues) \(.waiting_for_room.hours) \(.one_more_vm.machine) \(.one_more_vm.usd_day) \(.one_more_node.machine) \(.one_more_node.usd_day)"')" == "20 4 3.13 t2a-standard-8 7.39 c4a-standard-2 2.14" ]] ||
+# full: no node had the memory), in all and per repository; how often the normal pool was full; which machines
+# one more VM and one more node would be.
+[[ "$(q '.capacity | "\(.queue_minutes.p90) \(.waiting_for_room.issues) \(.waiting_for_room.hours) \(.one_more_vm.machine) \(.one_more_node.machine)"')" == "20 4 3.13 t2a-standard-8 c4a-standard-2" ]] ||
   fail "capacity: $(q .capacity)"
 [[ "$(q '.capacity.waiting_for_room.by_repo | to_entries | map("\(.key)=\(.value)") | join(" ")')" == "kernel=1.18 tacplus=1.95" ]] || fail "by repository: $(q .capacity.waiting_for_room.by_repo)"
 [[ "$(q '[.capacity.waiting_for_room.jobs[] | "\(.repo)#\(.issue) \(.kind) \(.minutes) \(.pending_minutes) \(.pool_full) \(.pool)"] | join(", ")')" == "tacplus#16 vm 97 0 false tacplus-dev arm64 autoscale-16, kernel#4 vm 50 0 false tacplus-dev arm64 autoscaler, kernel#5 pod 21 20 true tacplus-dev control (cluster, ci, normal pool), tacplus#12 vm 20 0 false tacplus-dev arm64 autoscale-16" ]] ||
   fail "the waits for room: $(q .capacity.waiting_for_room)"
 [[ "$(q '.capacity.pool_full | "\(.pods) \(.pending) \(.full)"')" == "1 1 1" ]] || fail "the pool full: $(q .capacity.pool_full)"
-has "$(q '.items[] | select(.key == "capacity/vm") | "\(.over) \(.summary)"')" "true 3 issues waited 2.78 h for a VM (tacplus#16 97 min, kernel#4 50 min, tacplus#12 20 min); queue p90 20 min; one more t2a-standard-8 is about \$7.39 a day"
-has "$(q '.items[] | select(.key == "capacity/pods") | "\(.over) \(.summary)"')" "false 1 issue waited 0.35 h for room on the normal pool (kernel#5 21 min; kernel 1.18 h); the pool was full for 1 of 1 pods; queue p90 20 min; one more c4a-standard-2 node is about \$2.14 a day"
+has "$(q '.items[] | select(.key == "capacity/vm") | "\(.over) \(.summary)"')" "true 3 issues waited 2.78 h for a VM (tacplus#16 97 min, kernel#4 50 min, tacplus#12 20 min); queue p90 20 min. Capacity review threshold: 1 h; the scale-up is Jody's call"
+has "$(q '.items[] | select(.key == "capacity/pods") | "\(.over) \(.summary)"')" "false 1 issue waited 0.35 h for room on the normal pool (kernel#5 21 min; kernel 1.18 h); the pool was full for 1 of 1 pods; queue p90 20 min. Capacity review threshold: 1 h; the scale-up is Jody's call"
 # The control runner's pool: its executor, the pods that waited Pending and those no node had room for.
 [[ "$(q '.runner_pools["tacplus-dev control (cluster, ci, normal pool)"] | "\(.executor) \(.jobs) \(.vms) \(.pods_pending) \(.pool_full) \(.boot_to_ready_s.max)"')" == "kubernetes 1 1 1 1 1200" ]] || fail "the control pool: $(q .runner_pools)"
 [[ "$(q '.runner_pools["tacplus-dev arm64 autoscaler"] | "\(.executor) \(.pods_pending) \(.pool_full)"')" == "docker-autoscaler 0 0" ]] || fail "the VM pool: $(q .runner_pools)"
@@ -297,8 +297,27 @@ lacks "$(q '.items[].key')" "capacity/tacplus-dev"
 [[ "$(q '[.requests | to_entries[] | "\(.key) \(.value.pods) \(.value.cpu.requested)/\(.value.cpu.used.p90) \(.value.memory.requested)/\(.value.memory.used.p90)"] | join(", ")')" == "control 1 50/6 256/70, manager 1 50/20 256/90, report 1 100/12 512/340" ]] ||
   fail "the requests: $(q .requests)"
 lacks "$(q '.items[].key')" "requests/"
-[[ "$(LOOPER_RECAP_VM_USD_HOUR=1.5 LOOPER_RECAP_VM_MACHINE=t2a-standard-16 LOOPER_RECAP_NODE_USD_HOUR=0.2 LOOPER_RECAP_NODE_MACHINE=c4a-standard-4 recap collect --until "$UNTIL" 2>/dev/null | jq -r '.capacity | "\(.one_more_vm.machine) \(.one_more_vm.usd_day) \(.one_more_node.machine) \(.one_more_node.usd_day)"')" == "t2a-standard-16 36 c4a-standard-4 4.8" ]] ||
-  fail "the VM's price"
+LOOPER_RECAP_VM_USD_HOUR=1.5 LOOPER_RECAP_VM_MACHINE=t2a-standard-16 LOOPER_RECAP_NODE_USD_HOUR=0.2 LOOPER_RECAP_NODE_MACHINE=c4a-standard-4 recap collect --until "$UNTIL" 2>/dev/null |
+  jq -e '.capacity | .one_more_vm == {"machine": "t2a-standard-16"} and .one_more_node == {"machine": "c4a-standard-4"} and (tostring | test("usd|[$]"; "i") | not)' >/dev/null ||
+  fail "the configured machines without prices"
+pass
+
+# Public recap data carries the capacity measurements even with the old prices set (tacplus#1169).
+NAME=no-pricing
+LOOPER_RECAP_VM_USD_HOUR=1.5 LOOPER_RECAP_NODE_USD_HOUR=0.2 recap collect --until "$UNTIL" > "$TMP/collect.json" || fail "collect"
+recap classify "$TMP/collect.json" --history "$FX/history" > "$TMP/classify.json" || fail "classify"
+recap report "$TMP/collect.json" "$TMP/classify.json" > "$TMP/report.md" || fail "report"
+for f in collect.json classify.json report.md; do
+  if grep -qF '$' "$TMP/$f"; then fail "dollar sign in $f"; fi
+  if grep -qiF usd "$TMP/$f"; then fail "usd in $f"; fi
+done
+for f in collect.json classify.json; do
+  jq -e 'all(paths | last | strings; test("price|budget|billing|cost|usd|rate_"; "i") | not)' "$TMP/$f" >/dev/null || fail "pricing key in $f"
+done
+if grep -Eiqw 'price|budget|billing' "$TMP/report.md"; then fail "pricing in report.md"; fi
+[[ "$(jq -r '.capacity | "\(.one_more_vm.machine) \(.one_more_node.machine) \(.waiting_for_room.issues)"' "$TMP/collect.json")" == "t2a-standard-8 c4a-standard-2 4" ]] ||
+  fail "capacity: $(jq -c .capacity "$TMP/collect.json")"
+has "$(cat "$TMP/report.md")" "Capacity: queue p90 20 min over 26 jobs"
 pass
 
 NAME=classify
@@ -378,7 +397,7 @@ lacks "$R" "Caps:"; lacks "$R" "caps.yaml"
 # The runs and tokens per model (looper#136), the most runs first.
 has "$R" "Models by day (looper#162; claude-fable-5-1's share of the tokens, over 25% named): 2026-11-02 claude-fable-5-1 34.3%, over (1 of 3 runs); 2026-11-01 claude-fable-5-1 75%, over (4 of 6 runs)."
 has "$R" "Models: claude-opus-5-5 2 runs, 3,657,700 tokens (input 1,700, output 46,000, cache read 3,400,000, cache write 210,000); claude-fable-5-1 1 run, 1,911,800 tokens (input 800, output 21,000, cache read 1,800,000, cache write 90,000), refused 1; claude-haiku-5-5 0 runs, 1,200 tokens"
-has "$R" "Capacity: queue p90 20 min over 26 jobs; 4 issues waited 3.13 h for room ([tacplus#16](https://gitlab.com/tacplus-dev/looper/-/jobs/1310) 97 min for a VM, [kernel#4](https://gitlab.com/tacplus-dev/looper/-/jobs/1702) 50 min for a VM, [kernel#5](https://gitlab.com/tacplus-dev/looper/-/jobs/1800) 21 min (20 pending); by repository: kernel 1.18 h, tacplus 1.95 h); the normal pool was full for 1 of 1 pods (1 waited pending); one more t2a-standard-8 VM is about \$7.39 a day (\$0.308 an hour), one more c4a-standard-2 node about \$2.14 a day (\$0.089 an hour). Requests against use (looper#165): control CPU 50m asked, used p50 6, p90 6, max 6m, memory 256Mi asked, used p50 70, p90 70, max 70Mi (1 pod); manager CPU 50m asked, used p50 20, p90 20, max 20m, memory 256Mi asked, used p50 90, p90 90, max 90Mi (1 pod); report CPU 100m asked, used p50 12, p90 12, max 12m, memory 512Mi asked, used p50 340, p90 340, max 340Mi (1 pod)."
+has "$R" "Capacity: queue p90 20 min over 26 jobs; 4 issues waited 3.13 h for room ([tacplus#16](https://gitlab.com/tacplus-dev/looper/-/jobs/1310) 97 min for a VM, [kernel#4](https://gitlab.com/tacplus-dev/looper/-/jobs/1702) 50 min for a VM, [kernel#5](https://gitlab.com/tacplus-dev/looper/-/jobs/1800) 21 min (20 pending); by repository: kernel 1.18 h, tacplus 1.95 h); the normal pool was full for 1 of 1 pods (1 waited pending). Requests against use (looper#165): control CPU 50m asked, used p50 6, p90 6, max 6m, memory 256Mi asked, used p50 70, p90 70, max 70Mi (1 pod); manager CPU 50m asked, used p50 20, p90 20, max 20m, memory 256Mi asked, used p50 90, p90 90, max 90Mi (1 pod); report CPU 100m asked, used p50 12, p90 12, max 12m, memory 512Mi asked, used p50 340, p90 340, max 340Mi (1 pod)."
 has "$R" "- \`wait/tacplus\`: tacplus: ready issues waited 2.25 h with no report job "; has "$R" "(2 of 7 nights, over its threshold tonight, 2.25 h of waiting). No advice tonight."
 has "$(sed -n '/^## Once/,$p' <<<"$R")" "- \`manager/kernel/backlog\`: kernel: its manager behind: "
 has "$(sed -n '/^## Once/,$p' <<<"$R")" "(1 night running; advice after 2)."

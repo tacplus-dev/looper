@@ -57,9 +57,8 @@
 #       in-cluster runners for the runner to take its pod and for a node with
 #       room (its queue and its pod's Pending time, read from its log); how
 #       often the normal pool was full (the pods no node had room for); and
-#       one more VM's and one more node's cost a day, the numbers for a manual
-#       scale-up (merge-train-2026-11-04.md's addendum: a 4th node is Jody's
-#       call from them). The
+#       which machines one more VM and one more node would be (merge-train-2026-11-04.md's
+#       addendum: a 4th node is Jody's call from the recap's numbers). The
 #       control jobs' queues (looper#104): looper-plan's and looper-kick's,
 #       created to started (to canceled for one canceled before it started),
 #       each its own line of the report. The
@@ -153,10 +152,8 @@
 # lag p90 in a repository, the merger's bound of one gate's age, looper#295; LOOPER_RECAP_CHECK_CONTEXT
 # its status, looper/rolling-check), LOOPER_RECAP_TOP_BLOCKERS (10: the open blockers the report ranks,
 # looper#317), LOOPER_RECAP_PR_BLOCKER_DAYS (1: a pull request blocking issues that long, an item). One more VM: LOOPER_RECAP_VM_MACHINE
-# (t2a-standard-8) at LOOPER_RECAP_VM_USD_HOUR (0.308, its on-demand list
-# price; set it from the billing); one more node of the normal pool (looper#84):
-# LOOPER_RECAP_NODE_MACHINE (c4a-standard-2) at LOOPER_RECAP_NODE_USD_HOUR
-# (0.089). LOOPER_RECAP_PASS (180 s, the kicker's
+# (t2a-standard-8); one more node of the normal pool (looper#84):
+# LOOPER_RECAP_NODE_MACHINE (c4a-standard-2). LOOPER_RECAP_PASS (180 s, the kicker's
 # LOOPER_INTERVAL), LOOPER_RECAP_BUILD_CONTEXT (tacplus-dev/build).
 # Environment: GITLAB_TOKEN (read_api; sent on stdin, never on a command line),
 # LOOPER_BUILD_API (https://gitlab.com/api/v4), LOOPER_RECAP_PAGES (10 pages of
@@ -228,12 +225,11 @@ CONTROL = ("looper-plan", "looper-kick")
 PASS_S = int(num("LOOPER_RECAP_PASS", 180))
 PASS_GAP = 600
 # One more VM, for the manual scale-up (Jody, 2026-11-03: "somebody tells me and
-# we spin up more vms"): its machine and on-demand price an hour.
-VM = {"machine": ENV.get("LOOPER_RECAP_VM_MACHINE", "t2a-standard-8"), "usd_hour": num("LOOPER_RECAP_VM_USD_HOUR", 0.308)}
+# we spin up more vms"): its machine. Pricing stays out of public recap data (tacplus#1169).
+VM = {"machine": ENV.get("LOOPER_RECAP_VM_MACHINE", "t2a-standard-8")}
 # One more node of the normal pool (looper#84; merge-train-2026-11-04.md's addendum: a 4th c4a-standard-2 is
-# Jody's call from the recap's numbers): its machine and on-demand price an hour (about $65 a month; set it
-# from the billing).
-NODE = {"machine": ENV.get("LOOPER_RECAP_NODE_MACHINE", "c4a-standard-2"), "usd_hour": num("LOOPER_RECAP_NODE_USD_HOUR", 0.089)}
+# Jody's call from the recap's numbers): its machine.
+NODE = {"machine": ENV.get("LOOPER_RECAP_NODE_MACHINE", "c4a-standard-2")}
 # The hours the nightly fan-out (tacplus-dev/build) should have quiet (looper#185):
 # its schedule starts it in the quietest so many hours of the lands' builds.
 NIGHTLY_HOURS = max(1, min(24, int(num("LOOPER_RECAP_NIGHTLY_HOURS", 3))))
@@ -1317,16 +1313,12 @@ def capacity_of(queues, waits, pools, items):
     on the in-cluster runners (looper#84), for the runner to take its pod and
     then for a node with room (its queue and its pod's Pending time); how often
     the normal pool was full (the pods no node had room for, of the pods that
-    ran); and what one more VM (LOOPER_RECAP_VM_MACHINE at
-    LOOPER_RECAP_VM_USD_HOUR) or one more node (LOOPER_RECAP_NODE_MACHINE at
-    LOOPER_RECAP_NODE_USD_HOUR) costs a day."""
+    ran); and which machine one more VM or one more node would be."""
     q = dist([x["s"] for x in queues])
     wh = sum(x["s"] for x in waits)
     by_repo = {}
     for x in waits:
         by_repo[x["repo"]] = by_repo.get(x["repo"], 0) + x["s"]
-    vm = dict(VM, usd_hour=whole(VM["usd_hour"]), usd_day=whole(round(VM["usd_hour"] * 24, 2)))
-    node = dict(NODE, usd_hour=whole(NODE["usd_hour"]), usd_day=whole(round(NODE["usd_hour"] * 24, 2)))
     k8s = [p for p in pools.values() if p["executor"] == "kubernetes"]
     full = {"pods": sum(p["jobs"] for p in k8s), "pending": sum(p["pods_pending"] for p in k8s), "full": sum(p["pool_full"] for p in k8s)}
     out = {"queue_minutes": q and {k: minutes(v) if k != "n" else v for k, v in q.items()},
@@ -1334,7 +1326,7 @@ def capacity_of(queues, waits, pools, items):
                                 "jobs": [{"repo": x["repo"], "issue": x["issue"], "kind": x["kind"], "minutes": minutes(x["s"]),
                                           "pending_minutes": minutes(x["pending_s"]), "pool_full": x["full"], "url": x["url"], "pool": x["pool"]}
                                          for x in sorted(waits, key=lambda x: (-x["s"], x["url"]))]},
-           "pool_full": full, "one_more_vm": vm, "one_more_node": node}
+           "pool_full": full, "one_more_vm": dict(VM), "one_more_node": dict(NODE)}
 
     def waited(xs):
         return ", ".join("%s#%d %s min" % (x["repo"], x["issue"], minutes(x["s"])) for x in sorted(xs, key=lambda x: (-x["s"], x["url"])))
@@ -1344,8 +1336,8 @@ def capacity_of(queues, waits, pools, items):
         items.append({"key": "capacity/vm", "count": len(vms), "over": h >= T["vm_wait_hours"] * 3600, "recovered": False,
                       "wait_hours": hours(h),
                       "summary": f"{len(vms)} issue{'s' * (len(vms) != 1)} waited {hours(h)} h for a VM ({waited(vms)}); "
-                                 f"queue p90 {minutes(q['p90']) if q else '-'} min; one more {vm['machine']} is about ${vm['usd_day']} a day "
-                                 f"(threshold {whole(T['vm_wait_hours'])} h; the scale-up is Jody's call)",
+                                 f"queue p90 {minutes(q['p90']) if q else '-'} min. "
+                                 f"Capacity review threshold: {whole(T['vm_wait_hours'])} h; the scale-up is Jody's call",
                       "evidence": sorted(x["url"] for x in vms)[:5]})
     pods = [x for x in waits if x["kind"] == "pod"]
     if pods:
@@ -1354,9 +1346,8 @@ def capacity_of(queues, waits, pools, items):
                       "wait_hours": hours(h),
                       "summary": f"{len(pods)} issue{'s' * (len(pods) != 1)} waited {hours(h)} h for room on the normal pool ({waited(pods)}; "
                                  f"{', '.join('%s %s h' % (r, hours(v)) for r, v in sorted(by_repo.items()) if any(x['repo'] == r for x in pods))}); "
-                                 f"the pool was full for {full['full']} of {full['pods']} pods; queue p90 {minutes(q['p90']) if q else '-'} min; "
-                                 f"one more {node['machine']} node is about ${node['usd_day']} a day "
-                                 f"(threshold {whole(T['vm_wait_hours'])} h; the scale-up is Jody's call)",
+                                 f"the pool was full for {full['full']} of {full['pods']} pods; queue p90 {minutes(q['p90']) if q else '-'} min. "
+                                 f"Capacity review threshold: {whole(T['vm_wait_hours'])} h; the scale-up is Jody's call",
                       "evidence": sorted(x["url"] for x in pods)[:5]})
     return out
 
@@ -2430,16 +2421,14 @@ def report(night, classes, sdir, cov):
                  + ", ".join((f"[{x['repo']}]({x['url']})" if x["url"] else x["repo"]) + f" ({x['why']})" for x in ng["no_report"]) + "."))
     cp = night.get("capacity")
     if cp:
-        w, vm, node, full = cp["waiting_for_room"], cp["one_more_vm"], cp["one_more_node"], cp["pool_full"]
+        w, full = cp["waiting_for_room"], cp["pool_full"]
         L.append(f"Capacity: queue p90 {(cp['queue_minutes'] or {}).get('p90', '-')} min over {(cp['queue_minutes'] or {}).get('n', 0)} jobs; "
                  f"{w['issues']} issue{'s' * (w['issues'] != 1)} waited {w['hours']} h for room"
                  + (" (" + ", ".join(f"[{x['repo']}#{x['issue']}]({x['url']}) {x['minutes']} min"
                                      + (f" ({x['pending_minutes']} pending)" if x["kind"] == "pod" else " for a VM") for x in w["jobs"][:3])
                     + (f"; by repository: {', '.join(f'{r} {h} h' for r, h in w['by_repo'].items())}" if len(w["by_repo"]) > 1 else "") + ")" if w["jobs"] else "")
                  + (f"; the normal pool was full for {full['full']} of {full['pods']} pods ({full['pending']} waited pending)" if full["pods"] else "")
-                 + f"; one more {vm['machine']} VM is about ${vm['usd_day']} a day (${vm['usd_hour']} an hour), "
-                 f"one more {node['machine']} node about ${node['usd_day']} a day (${node['usd_hour']} an hour)."
-                 + requests_line(night.get("requests")))
+                 + "." + requests_line(night.get("requests")))
     for name, what in (("looper-plan", "Plan"), ("looper-kick", "Kick")):
         c = (night.get("control") or {}).get(name)
         if c is None:

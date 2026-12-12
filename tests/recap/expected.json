@@ -318,14 +318,10 @@
  },
  "capacity": {
   "one_more_node": {
-   "machine": "c4a-standard-2",
-   "usd_day": 2.14,
-   "usd_hour": 0.089
+   "machine": "c4a-standard-2"
   },
   "one_more_vm": {
-   "machine": "t2a-standard-8",
-   "usd_day": 7.39,
-   "usd_hour": 0.308
+   "machine": "t2a-standard-8"
   },
   "pool_full": {
    "full": 1,
@@ -690,7 +686,7 @@
    "key": "capacity/pods",
    "over": false,
    "recovered": false,
-   "summary": "1 issue waited 0.35 h for room on the normal pool (kernel#5 21 min; kernel 1.18 h); the pool was full for 1 of 1 pods; queue p90 20 min; one more c4a-standard-2 node is about $2.14 a day (threshold 1 h; the scale-up is Jody's call)",
+   "summary": "1 issue waited 0.35 h for room on the normal pool (kernel#5 21 min; kernel 1.18 h); the pool was full for 1 of 1 pods; queue p90 20 min. Capacity review threshold: 1 h; the scale-up is Jody's call",
    "wait_hours": 0.35
   },
   {
@@ -703,7 +699,7 @@
    "key": "capacity/vm",
    "over": true,
    "recovered": false,
-   "summary": "3 issues waited 2.78 h for a VM (tacplus#16 97 min, kernel#4 50 min, tacplus#12 20 min); queue p90 20 min; one more t2a-standard-8 is about $7.39 a day (threshold 1 h; the scale-up is Jody's call)",
+   "summary": "3 issues waited 2.78 h for a VM (tacplus#16 97 min, kernel#4 50 min, tacplus#12 20 min); queue p90 20 min. Capacity review threshold: 1 h; the scale-up is Jody's call",
    "wait_hours": 2.78
   },
   {

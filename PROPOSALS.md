@@ -920,9 +920,6 @@ the looper then marks it `promoted` or `declined` here with the date.
   hold and lander lines (slot use, held reasons, `queued since`), which #70 retired; they matter only for logs from
   before it. Once the 7 nights' history holds none, drop them and the report's slot-use line, so the summary shows
   only the managers, caps and capacity.
-- **One more VM's cost from the billing** (2026-11-03, #72): the recap's cost of a VM a day is
-  `LOOPER_RECAP_VM_USD_HOUR` (the t2a-standard-8 on-demand list price, 0.308) times 24, not what jody1-328023 pays.
-  The Cloud Billing catalog API (`gcloud billing` SKUs) or the billing export would give the real price, disk included.
 - **The recap's thresholds from the history** (2026-11-03, #57): the thresholds are fixed (environment
   `LOOPER_RECAP_*`); once a few weeks of `suggestions/recap/*.json` exist, a p90 against the 7 nights' own p90
   would flag a regression the fixed numbers miss.

@@ -1,6 +1,6 @@
 # State: looper
 
-Overwritten to stay current (loopers and agents). Last updated: 2026-12-09 by Codex (looper#400).
+Overwritten to stay current (loopers and agents). Last updated: 2026-12-12 (tacplus#1169: the recap carries no pricing).
 
 - **Project supervision** (#400, first slice): the project supervisor records RUN/HOLD and gated lands, checks progress every 15 minutes, alerts the hub on incidents and can ping an off-box heartbeat.
 
@@ -289,8 +289,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-09 by Co
   after its merges and reverts from GitHub, redone work; per repository's cap, from the kicker's `capacity:` line a
   pass, the hours ready issues waited at it, how often all reports were busy (and running) and the merge backlog, with advice to
   raise or lower it after two nights running, a raise only for waits while all its reports ran, else the pool's item
-  `capacity/<pool>` (#92); a scan holds a queued report only in its resource group (#92); the capacity: queue p90, issues waiting for a VM and one more VM's cost
-  a day, for Jody's manual scale-up, #72; the runs and tokens per model and the refused models, #136; every repository whose nightly published no report, and why, an item `nightly/no_report` always over, #220; the release lines and backports, #275: every open backport ready to merge (green, CLEAN, its main issue closed) with its age, oldest first, the lines with unreleased merges and the supported lines' CI, and `looper-recap act` labels a backport ready over 2 days `backport:ready`, files one `bug` per red supported line and dispatches each supported line's `ci.yml` nightly, which needs the looper's app to hold Actions: write; every open issue whose blockers are all closed, with its age and what else holds it, an item when nothing does, #276; the open blockers ranked by the approved issues waiting on each (`LOOPER_RECAP_TOP_BLOCKERS`, 10) and every pull request blocking one open over `LOOPER_RECAP_PR_BLOCKER_DAYS` (1) days, its base and waiters, an item `blocker-pr/<repo>/<n>`, #317; the rolling check's lag per repository with a main-green, each merge on main to the check's verdict on it or a later head, an item `check-lag/<repo>` over 30 minutes, #295) and classifies its items against the 7 nights (recurring: advice, ranked by the hours of waiting it
+  `capacity/<pool>` (#92); a scan holds a queued report only in its resource group (#92); the capacity: queue p90, issues waiting for a VM and the machine one more VM
+  or node would be (no price: cost information stays out of the public recap, tacplus#1169), for Jody's manual scale-up, #72; the runs and tokens per model and the refused models, #136; every repository whose nightly published no report, and why, an item `nightly/no_report` always over, #220; the release lines and backports, #275: every open backport ready to merge (green, CLEAN, its main issue closed) with its age, oldest first, the lines with unreleased merges and the supported lines' CI, and `looper-recap act` labels a backport ready over 2 days `backport:ready`, files one `bug` per red supported line and dispatches each supported line's `ci.yml` nightly, which needs the looper's app to hold Actions: write; every open issue whose blockers are all closed, with its age and what else holds it, an item when nothing does, #276; the open blockers ranked by the approved issues waiting on each (`LOOPER_RECAP_TOP_BLOCKERS`, 10) and every pull request blocking one open over `LOOPER_RECAP_PR_BLOCKER_DAYS` (1) days, its base and waiters, an item `blocker-pr/<repo>/<n>`, #317; the rolling check's lag per repository with a main-green, each merge on main to the check's verdict on it or a later head, an item `check-lag/<repo>` over 30 minutes, #295) and classifies its items against the 7 nights (recurring: advice, ranked by the hours of waiting it
   would remove; transient and once: one line); the model writes the advice as Performance, Operability or Cost
   suggestions with cause, change, gain and numbers (`looper-suggest check` refuses advice without numbers), and the
   looper commits `suggestions/recap/<night>.md` and `.json` with them, for Jody's daily report. Trace propagation
@@ -488,8 +488,8 @@ Overwritten to stay current (loopers and agents). Last updated: 2026-12-09 by Co
   which writes the verdict the manager job trusts; the recap has not run against the live APIs yet (its first night does); it reads tacplus-dev/build's
   jobs with `GITLAB_TOKEN` (#85), its bot a Reporter there once tacplus-dev/cloud#12's `apply:gitlab` has run on
   main (until then `sources` names the 404), and the image's revision only where it has `docker buildx`:
-  otherwise its `sources` says so; Cloud Build is not read (#85); one more VM's cost is the t2a-standard-8 on-demand list price (`LOOPER_RECAP_VM_USD_HOUR`,
-  0.308) and one more node's the c4a-standard-2's (`LOOPER_RECAP_NODE_USD_HOUR`, 0.089, #84), not the billing's; a pod's wait
+  otherwise its `sources` says so; Cloud Build is not read (#85); one more VM and one more node are their machines only (t2a-standard-8, c4a-standard-2,
+  #84), no price (tacplus#1169); a pod's wait
   for room is read from its job's log as the executor's preparation while it said `Pending` (the image pull included:
   GitLab's timestamped logs would separate them, PROPOSALS.md); a red main is read from the `tacplus-dev/build` commit status, which only a build of the
   merged commit sets (#71 redefines the build jobs);
