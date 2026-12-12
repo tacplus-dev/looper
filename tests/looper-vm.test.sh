@@ -121,6 +121,56 @@ inbox_cmd running 12 >/dev/null 2>&1 && fail "stale assignment accepted"
 kill -TERM "$VM"; wait "$VM"; VM=""
 pass
 
+# An established project with no remote must respect local HOLD and refuse partial or stale state.
+fixture required_state
+ARGS=(project --org tacplus-dev)
+mkdir -p "$FIX/bin"
+printf '%s\n' '#!/bin/bash' 'cat > "$FIX/prompt"' 'sleep 1000' > "$FIX/bin/claude"
+chmod +x "$FIX/bin/claude"
+required_end() { kill -TERM "$VM"; wait "$VM"; VM=""; rm -f "$FIX/prompt"; }
+p="$FIX/cache/project"
+mkdir -p "$p/monitor"
+echo "looper-vm cache 1" >"$FIX/cache/.looper-vm"
+echo current >"$p/state.md"
+echo 0 >"$p/monitor/quick"
+date +%s >"$p/monitor/since"
+touch "$p/lands.log"
+echo '{"state":"HOLD","id":"paused","review_at":2000000000}' >"$p/control.json"
+required_launch() {
+  vm LOOPER_PROJECT_REQUIRE_STATE=1 PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REMOTE="file://$FIX/offline/%s.git"
+}
+required_refuse() {
+  required_launch
+  until_true "refusal: $1" grep -qF "$1" "$FIX/vm.out"
+  wait "$VM" && fail "expected refusal"
+  VM=""
+  [[ ! -s "$FIX/prompt" ]] || fail "parent started"
+}
+required_launch
+until_true "HOLD preserved" grep -s -q '^HOLD ' "$p/status"
+sleep 1
+[[ ! -s "$FIX/prompt" ]] || fail "parent started under HOLD"
+required_end
+echo "ok HOLD"
+echo '{"state":"RUN"}' >"$p/control.json"
+required_launch
+until_true "parent reads current state" grep -s -q current "$FIX/prompt"
+required_end
+grep -qx current "$p/state.md"
+echo "ok same disk remote unavailable"
+rm "$p/control.json"
+required_refuse "partial local project state"
+echo "ok partial"
+echo '{"state":"HOLD","id":"bad","review_at":null}' >"$p/control.json"
+required_refuse "required project state missing or invalid"
+echo "ok malformed HOLD"
+rm "$p/control.json"
+rm -f "$p/state.md" "$p/lands.log"
+git -C "$p/state-repo" update-ref refs/remotes/state HEAD
+required_refuse "required project checkpoint unavailable"
+echo "ok stale ref"
+pass
+
 # Replay the December 9 stop order against the real supervisor, using a local
 # state remote. Only epoch time is virtual. A ping acknowledges each check.
 fixture supervision

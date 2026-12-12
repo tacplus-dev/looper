@@ -200,6 +200,9 @@
 # A build's crates: LOOPER_CRATES_MIRROR (the proxy's registry URL,
 # sparse+https://….run.app/index/; unset, crates.io), LOOPER_CRATES_PROBE
 # (seconds its probe is given, default 10).
+# LOOPER_PROJECT_REQUIRE_STATE=1 requires an established project's local
+# state or a successful checkpoint restore before starting the parent.
+# Leave unset for first boot of a new project.
 # The project looper's: LOOPER_PROJECT_GOAL, LOOPER_PROJECT_MODEL (default
 # LOOPER_MODEL_HIGH's claude-fable-5-1), LOOPER_PROJECT_CHILD_MODEL (default
 # LOOPER_MODEL_DEFAULT's claude-opus-5-5), LOOPER_PROJECT_SESSION and
@@ -983,6 +986,8 @@ project_state() { # checkpoint|restore why
   [[ -d "$d/.git" ]] || git init -q "$d"
   if project_git 20 -C "$d" fetch -q "$url" "+refs/heads/$PROJECT_STATE_BRANCH:refs/remotes/state" 2>/dev/null; then
     git -C "$d" reset -q --soft refs/remotes/state
+  elif [[ "$1" == restore && "${LOOPER_PROJECT_REQUIRE_STATE:-0}" == 1 ]]; then
+    die "required project checkpoint unavailable"
   fi
   if [[ "$1" == restore ]]; then
     if [[ ! -s "$P/state.md" ]] && git -C "$d" cat-file -e refs/remotes/state:state.md 2>/dev/null; then
@@ -1251,7 +1256,23 @@ project_parent() {
   project_codex
   mkdir -p "$P/monitor" "$P/operator" "$CACHE/hub/work"
   chmod 0700 "$P/operator" "$CACHE/hub"
-  project_state restore start
+  # An established project must recover its control record before it may start.
+  # Fresh projects keep their existing bootstrap path.
+  if [[ "${LOOPER_PROJECT_REQUIRE_STATE:-0}" == 1 ]]; then
+    if [[ -s "$P/state.md" || -e "$P/control.json" || -e "$P/lands.log" ]]; then
+      [[ -s "$P/state.md" && -s "$P/control.json" && -f "$P/lands.log" ]] ||
+        die "partial local project state; refusing to mix it with a checkpoint"
+    else
+      project_state restore start
+    fi
+    [[ -s "$P/state.md" && -f "$P/lands.log" && -s "$P/monitor/quick" && -s "$P/monitor/since" ]] &&
+      jq -se 'length == 1 and (.[0] | .state == "RUN" or
+        (.state == "HOLD" and (.id | type == "string" and length > 0) and
+        (.review_at | type == "number" and floor == . and . >= 0)))' "$P/control.json" >/dev/null ||
+      die "required project state missing or invalid; refusing startup"
+  else
+    project_state restore start
+  fi
   now=$(date +%s)
   [[ -f "$P/control.json" ]] || project_control RUN "" supervisor startup project "$now" null
   touch "$P/lands.log"
