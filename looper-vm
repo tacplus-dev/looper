@@ -857,18 +857,16 @@ project_notice() { # incident key, evidence and decision
   local key="$1" body="$2" delivered="$P/monitor/$1.sent" sent=0
   [[ ! -f "$delivered" ]] || read -r sent < "$delivered"
   if [[ -f "$delivered" ]] && (( now - sent < 21600 )); then return; fi
-  # The hub replays unread lines after a restart. Keep the external report
-  # token on its existing path. A failed forge delivery retries next check.
+  # Retry a failed external command without duplicating the persistent hub alert.
   if [[ ! -f "$delivered.local" ]] || { [[ "$key" != overdue ]] && (( now - $(cat "$delivered.local") >= 21600 )); }; then
     jq -nc --arg msg "$body" '{message:$msg}' >> "$CACHE/hub/work/supervisor-alerts.jsonl"
     echo "$now" > "$delivered.local"
   fi
-  local -a send=(env -u GH_TOKEN -u GITHUB_TOKEN GH_CONFIG_DIR="$P/gh" gh issue comment 1169 -R tacplus-dev/tacplus --body-file -)
-  if [[ -n "${LOOPER_PROJECT_ALERT_CMD:-}" ]]; then send=("$LOOPER_PROJECT_ALERT_CMD"); fi
-  if timeout 10 "${send[@]}" <<<"$body" >/dev/null 2>&1; then
+  if [[ -z "${LOOPER_PROJECT_ALERT_CMD:-}" ]] ||
+      timeout 10 "$LOOPER_PROJECT_ALERT_CMD" <<<"$body" >/dev/null 2>&1; then
     echo "$now" > "$delivered"
   else
-    log "supervisor alert $key: hub thread delivery failed"
+    log "supervisor alert $key: configured alert command failed"
   fi
 }
 project_resolved() { rm -f "$P/monitor/$1.sent" "$P/monitor/$1.sent.local"; }

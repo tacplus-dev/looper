@@ -103,7 +103,12 @@ read -r rc < "$FIX/end"; rm "$FIX/end"; exit "$rc"
 STUB
 cat > "$FIX/bin/gh" <<'STUB'
 #!/bin/bash
-[[ "$*" == "issue comment 1169 -R tacplus-dev/tacplus --body-file -" ]] || exit 1
+touch "$FIX/public-send"
+exit 1
+STUB
+cat > "$FIX/bin/private-alert" <<'STUB'
+#!/bin/bash
+if [[ ! -e "$FIX/first-attempt" ]]; then cat > "$FIX/first-attempt"; exit 1; fi
 cat >> "$FIX/comments"
 STUB
 cat > "$FIX/bin/curl" <<'STUB'
@@ -118,7 +123,7 @@ tick() { echo "$((1000000+$1*60))" > "$FIX/time.new"; mv "$FIX/time.new" "$FIX/n
 tick 0
 echo "Stop release work until Jody resumes it" > "$FIX/stop-order"
 ARGS=(project --org tacplus-dev)
-vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_RESTART=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_HEARTBEAT_URL=https://heartbeat.invalid/ping
+vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_RESTART=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_PROJECT_ALERT_CMD="$FIX/bin/private-alert" LOOPER_HEARTBEAT_URL=https://heartbeat.invalid/ping
 p="$FIX/cache/project"
 until_true "first supervision check" test -s "$FIX/pings"
 parent_cmd() { env PATH="$FIX/bin:$PATH" FIX="$FIX" LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" "$ROOT/looper-vm" project "$@"; }
@@ -138,6 +143,8 @@ for minute in 15 30 45 60 75 90 105 120 135 150 165; do
     until_true "hourly restart at $minute" awk -v n="$((minute/60+1))" 'END{exit NR<n}' "$FIX/sessions"
   fi
 done
+grep -q SLOW "$FIX/first-attempt" || fail "missing failed SLOW attempt"
+[[ "$(grep -c SLOW "$FIX/cache/hub/work/supervisor-alerts.jsonl")" == 1 ]] || fail "retry duplicated local alert"
 [[ "$(grep -c 'SLOW' "$FIX/comments")" == 1 && "$(grep -c 'STALLED' "$FIX/comments")" == 1 ]] || fail "stall replay"
 [[ "$(wc -l < "$FIX/read-orders")" == 2 ]] || fail "stop order was not read by both hourly sessions"
 rm "$FIX/stop-order"
@@ -169,9 +176,11 @@ for code in 7 0 0; do
   echo "$code" > "$FIX/end"
   until_true "session exited" test ! -e "$FIX/end"
 done
-until_true "quick exits" grep -q 'three short sessions' "$FIX/comments"
-grep -q 'failure, exit 7' "$FIX/comments" || fail "failure exit missing"
+alerts="$FIX/cache/hub/work/supervisor-alerts.jsonl"
+until_true "quick exits" grep -q 'three short sessions' "$alerts"
+grep -q 'failure, exit 7' "$alerts" || fail "failure exit missing"
 kill -TERM "$VM"; wait "$VM"; VM=""
+[[ ! -e "$FIX/public-send" ]] || fail "unexpected public delivery"
 ARGS=(--repo alpha)
 pass
 
