@@ -78,6 +78,49 @@ started() { grep -q "^start $1 " "$FIX/calls"; } # issue
 running() { grep -q "^alpha#$1 " "$FIX/cache/vm/running" 2>/dev/null; } # issue
 not_running() { [[ -f "$FIX/cache/vm/running" ]] && ! grep -q "^alpha#$1 " "$FIX/cache/vm/running"; } # issue
 
+# A private adapter supplies references only. Reading the list isn't parent receipt.
+fixture inbox
+mkdir -p "$FIX/bin"
+cat > "$FIX/bin/queue" <<'STUB'
+#!/bin/bash
+if [[ $1 == list ]]; then
+  if [[ -f "$FIX/bad" ]]; then echo '[{"id":-1}]'; exit; fi
+  echo '[{"id":12,"repo":"alpha","issue":7,"state":"ready","created":1000000}]'
+else
+  echo "$*" >> "$FIX/updates"
+fi
+STUB
+cat > "$FIX/bin/claude" <<'STUB'
+#!/bin/bash
+cat > "$FIX/prompt"
+sleep 1000
+STUB
+cat > "$FIX/bin/date" <<'STUB'
+#!/bin/bash
+if [[ "$*" == +%s ]]; then cat "$FIX/now"; else exec /bin/date "$@"; fi
+STUB
+chmod +x "$FIX/bin/"*
+git init -q --bare "$FIX/looper.git"
+echo 1000000 > "$FIX/now"
+ARGS=(project --org tacplus-dev)
+vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_PROJECT_QUEUE_CMD="$FIX/bin/queue"
+p="$FIX/cache/project"
+until_true "project inbox" test -s "$p/inbox.json"
+jq -e '.[0].id == 12' "$p/inbox.json" >/dev/null || fail "missing queued work"
+[[ ! -f "$FIX/updates" ]] || fail "automatic acknowledgment"
+echo 1000300 > "$FIX/now"
+until_true "five minute deadline" grep -qs 'assignment 12' "$FIX/cache/hub/work/supervisor-alerts.jsonl"
+inbox_cmd() { env PATH="$FIX/bin:$PATH" FIX="$FIX" LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" "$ROOT/looper-vm" project "$@"; }
+inbox_cmd ack 99 >/dev/null 2>&1 && fail "unknown assignment"
+inbox_cmd ack 12
+grep -qx 'ack 12' "$FIX/updates" || fail "explicit parent acknowledgment missing"
+[[ $(grep -c 'assignment 12' "$FIX/cache/hub/work/supervisor-alerts.jsonl") == 1 ]] || fail "duplicate overdue notice"
+touch "$FIX/bad"
+until_true "discard stale assignments" test ! -f "$p/inbox.json"
+inbox_cmd running 12 >/dev/null 2>&1 && fail "stale assignment accepted"
+kill -TERM "$VM"; wait "$VM"; VM=""
+pass
+
 # Replay the December 9 stop order against the real supervisor, using a local
 # state remote. Only epoch time is virtual. A ping acknowledges each check.
 fixture supervision

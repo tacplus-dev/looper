@@ -57,6 +57,8 @@
 #                             (exit 0), else nothing pushed (exit 1); a child is refused
 #   looper-vm project child --name NAME --prompt FILE
 #                             the parent's child: a model in its own workspace, which never pushes
+#   looper-vm project ack|running|blocked|review ID
+#                             the parent's update for a private assignment (LOOPER_PROJECT_QUEUE_CMD)
 #   looper-vm project report  the parent's one line for the hub's report
 #   looper-vm hub --org ORG   the hub (looper#376; tacplus-dev/roadmap
 #                             decisions/project-looper-2026-12-02.md, point 6; tacplus-dev/cloud#157's
@@ -888,6 +890,33 @@ project_session_end() { # rc duration
   else rm -f "$P/monitor/failure" "$P/monitor/exit-code"; project_resolved failure; fi
 }
 
+# A private adapter exchanges only issue references and lifecycle states.
+# The parent decides ownership. Polling never claims work or runs issue text.
+project_inbox() {
+  local id
+  [[ -n "${LOOPER_PROJECT_QUEUE_CMD:-}" ]] || return 0
+  [[ "$(jq -r .state "$P/control.json")" == RUN ]] || return 0
+  if ! timeout 10 "$LOOPER_PROJECT_QUEUE_CMD" list 2>/dev/null |
+    jq -es 'if length == 1 and (.[0] | type == "array" and
+      all(.[]; (.id | type == "number" and . > 0 and . == floor) and
+        (.issue | type == "number" and . > 0 and . == floor) and
+        (.repo | test("^[A-Za-z0-9][A-Za-z0-9_.-]*$")) and
+        (.created | type == "number" and . >= 0) and
+        (.state | IN("ready","ack","running","blocked","review"))) and
+      (length == (unique_by(.id) | length)))
+      then .[0] | map({id,repo,issue,created,state}) else error("invalid inbox") end' > "$P/inbox.new" 2>/dev/null; then
+    rm -f "$P/inbox.json" "$P/inbox.new"
+    project_notice inbox "Project inbox unavailable. Check private delivery."
+    return 0
+  fi
+  chmod 0644 "$P/inbox.new"
+  mv "$P/inbox.new" "$P/inbox.json"
+  project_resolved inbox
+  while read -r id; do
+    project_notice "assignment-$id" "No parent receipt for assignment $id after five minutes. Check ownership before retrying."
+  done < <(jq -r --argjson now "$now" '.[] | select(.state=="ready" and .created+300 <= $now) | .id' "$P/inbox.json")
+}
+
 project_check() {
   local state id reason review count=unknown land="" age=never since level=GOOD incidents=() k msg
   state="$(jq -r .state "$P/control.json")"
@@ -983,6 +1012,19 @@ project_state() { # checkpoint|restore why
 # The parent model's prompt: the goal file, this session's facts, the state.
 project_prompt() {
   cat "$GOAL"
+  if [[ -n "${LOOPER_PROJECT_QUEUE_CMD:-}" ]]; then
+    cat <<EOF
+
+Read $P/inbox.json on startup and at least once a minute. Each row names an issue in this project.
+If the inbox is unavailable, do not start new assignments from an old copy. Reconcile existing work first.
+Acknowledge a ready assignment with "$SELF project ack ID" within five minutes. Check existing ownership,
+active children and gates first. Use spare capacity for independent ready work through Codex workers.
+Never start a second writer. Record "$SELF project running ID" only after confirming worker activity,
+"project blocked ID" for missing prerequisites or capacity, and "project review ID" for a worker result.
+Only the project parent integrates a reviewed result through the normal gates. Keep coordination private.
+EOF
+    if [[ -f "$P/inbox.json" ]]; then cat "$P/inbox.json"; fi
+  fi
   cat <<EOF
 
 # This session (looper-vm project, looper#373)
@@ -1118,6 +1160,18 @@ project_requests() {
     [[ "$id" =~ ^[A-Za-z0-9._-]+$ ]] || continue
     kind="$(jq -r '.kind // empty' <<<"$req" 2>/dev/null)" || kind=""
     case "$kind" in
+      ack|running|blocked|review)
+        local item
+        item="$(jq -r .item <<<"$req")"
+        if [[ -n "${LOOPER_PROJECT_QUEUE_CMD:-}" && "$item" =~ ^[1-9][0-9]*$ ]] &&
+          [[ "$(jq -r .state "$P/control.json")" == RUN ]] &&
+          jq -e --argjson id "$item" 'any(.[]; .id==$id)' "$P/inbox.json" >/dev/null &&
+          timeout 10 "$LOOPER_PROJECT_QUEUE_CMD" "$kind" "$item" >/dev/null 2>&1; then
+          project_answer "$id" 0 "assignment $item: $kind"
+          project_inbox
+        else
+          project_answer "$id" 2 "assignment update refused or unavailable"
+        fi ;;
       hold)
         if ! jq -e '([.issuer,.reason,.scope]|all(type=="string" and length>0)) and (.review_at|type=="number" and floor==. and .>=0)' <<<"$req" >/dev/null || [[ "$(jq -r .state "$P/control.json")" != RUN ]]; then
           project_answer "$id" 2 "invalid or already held"; continue
@@ -1221,6 +1275,7 @@ project_parent() {
       project_state checkpoint "a session ended"; P_CHECKPOINTED=$now
     fi
     project_release
+    project_inbox
     [[ -n "$P_SESSION" || "$(jq -r .state "$P/control.json")" == HOLD ]] || (( now < P_NEXT )) || project_session
     for v in "${!P_JOB[@]}"; do
       kill -0 "${P_JOB[$v]}" 2>/dev/null && continue
@@ -1450,6 +1505,9 @@ project() {
   case "${1:-}" in
     land) shift; project_land "$@" ;;
     child) shift; project_child "$@" ;;
+    ack|running|blocked|review)
+      [[ $# == 2 && ${2:-} =~ ^[1-9][0-9]*$ ]] || die "project $1 ID"
+      project_ask "$1" "$(jq -nc --arg item "$2" '{item:$item}')" ;;
     hub-alerts) hub_alerts ;;
     status) cat "$CACHE/project/status" ;;
     critical)
