@@ -2509,8 +2509,9 @@ The supervisor checks the ID again before returning to RUN. Exit 0 in RUN restar
 Other exits, including code 3 without a HOLD record, raise a failure incident. Three consecutive sessions shorter
 than five minutes raise a separate incident.
 
-Transitions go to tacplus-dev/tacplus#1169 through the report app and to the hub's persistent alert file. The hub's
-Set `LOOPER_PROJECT_ALERT_CMD` to an executable that reads the alert on stdin to replace the thread delivery. The
+Transitions go to the hub's persistent alert file. To also deliver alerts to a private destination, set
+`LOOPER_PROJECT_ALERT_CMD` to an executable that reads the alert on stdin. Failed commands retry on the next
+check without repeating the local alert. There is no fallback to a public issue. The
 FileChanged and SessionStart hooks wake the Remote Control agent with unread messages. Unresolved incidents repeat
 every six hours. The supervisor pings the optional HTTPS `LOOPER_HEARTBEAT_URL` after each complete check in RUN
 and HOLD. Configure Healthchecks.io with a 15-minute period, 30-minute grace and email notification. A ping failure
