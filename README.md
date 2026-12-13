@@ -2470,7 +2470,17 @@ gate in front of main (the release's).
   for days is many sessions, each resuming, and any one may undo a past decision. The supervisor commits the state
   file to the looper repository's branch `looper/project-state` (never main, never forced) hourly, after each
   session and on SIGTERM (its session and children stopped, exit 0 within `LOOPER_VM_STOP_GRACE`, 60 s); a disk
-  with no state resumes from that branch.
+  with no state resumes from that branch. For an established project, set `LOOPER_PROJECT_REQUIRE_STATE=1` to
+  require a valid control record before starting the parent. A complete local checkpoint takes precedence, including HOLD.
+- **Dedicated checkpoint transport.** Set `LOOPER_PROJECT_CHECKPOINT_CMD` to the path of an executable installed
+  for the supervisor alone. The supervisor invokes `CMD fetch|push STATE_REPO BRANCH`. `STATE_REPO` is the
+  local checkpoint working repository. `BRANCH` is `LOOPER_PROJECT_STATE_BRANCH`, default `looper/project-state`.
+  On fetch, update `refs/remotes/state` in that repository from the dedicated remote's `refs/heads/BRANCH`.
+  On push, publish local `HEAD` to that branch with a normal fast-forward push. Exit zero only on success.
+  The supervisor allows 20 seconds per operation. The adapter supplies its own destination and service identity
+  and runs with only the supervisor's `PATH` and noninteractive Git settings. An adapter error stays on that
+  transport. The next checkpoint retries an unpublished state even when the disk is unchanged. Product lands
+  continue to use `LOOPER_PROJECT_REMOTE`.
 - **The one line**: the state file's first line, `Report: <progress>; <why not>; <what next>; <what it needs>`,
   which `looper-vm project report` prints for the hub with the state's time. What it judges itself by
   (seatrials' results, each main's build and tests, the cost audit) is in the goal file.

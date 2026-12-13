@@ -200,6 +200,9 @@
 # A build's crates: LOOPER_CRATES_MIRROR (the proxy's registry URL,
 # sparse+https://….run.app/index/; unset, crates.io), LOOPER_CRATES_PROBE
 # (seconds its probe is given, default 10).
+# LOOPER_PROJECT_REQUIRE_STATE=1 requires an established project's local
+# state or a successful checkpoint restore before starting the parent.
+# Leave unset for first boot of a new project.
 # The project looper's: LOOPER_PROJECT_GOAL, LOOPER_PROJECT_MODEL (default
 # LOOPER_MODEL_HIGH's claude-fable-5-1), LOOPER_PROJECT_CHILD_MODEL (default
 # LOOPER_MODEL_DEFAULT's claude-opus-5-5), LOOPER_PROJECT_SESSION and
@@ -210,6 +213,8 @@
 # build), LOOPER_PROJECT_WAIT (a land's client, seconds, default 21600),
 # LOOPER_VM_STOP_GRACE (default 60 here); the pushes' app LOOPER_MERGER_KEY and
 # LOOPER_MERGER_APP_ID (default tacplus-merger, 5971187).
+# LOOPER_PROJECT_CHECKPOINT_CMD, an optional supervisor-only executable:
+# CMD fetch|push STATE_REPO BRANCH (see the README's project looper).
 set -euo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -782,7 +787,7 @@ merger_machine() {
 #     60; doubled after each session shorter than 5 minutes, at most an hour),
 #     its prompt the goal file and the state file. The state file is the
 #     parent's checkpoint, kept on the persistent disk (project/state.md under
-#     the cache) and committed by this process to the looper repository's
+#     the cache) and committed by this process to the checkpoint repository's
 #     branch LOOPER_PROJECT_STATE_BRANCH (default looper/project-state) every
 #     LOOPER_PROJECT_CHECKPOINT seconds (default 3600), after each session and
 #     on SIGTERM; a disk with none starts from that branch's.
@@ -797,7 +802,7 @@ P="" P_SESSION="" P_SESSION_AT=0 P_NEXT=0 P_DELAY="" P_CHECKPOINTED=0
 declare -A P_JOB=()   # request id -> its worker's pid
 AS_PARENT=() AS_CHILD=()
 
-# A repository's URL on the forge, for the land's push and the state's
+# A repository's URL on the forge, for the land and the default state transport
 # (LOOPER_PROJECT_REMOTE, a printf format of the name; tests give file://).
 project_remote() { # repo
   # shellcheck disable=SC2059
@@ -975,14 +980,34 @@ project_release() {
   done
 }
 
-# The state's commit: state.md on LOOPER_PROJECT_STATE_BRANCH of the looper
-# repository, on top of that branch (never forced). At start (restore), a disk
-# with no state takes the branch's.
+# The adapter owns the destination and service authentication. Fetch updates
+# refs/remotes/state from the named branch; push fast-forwards it from HEAD.
+project_state_transport() { # fetch|push state-repo
+  if [[ -n "${LOOPER_PROJECT_CHECKPOINT_CMD:-}" ]]; then
+    env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      timeout -k 5 20 "$LOOPER_PROJECT_CHECKPOINT_CMD" "$1" "$2" "$PROJECT_STATE_BRANCH" </dev/null >/dev/null 2>&1
+    return
+  fi
+  local url; url="$(project_remote looper)"
+  case "$1" in
+    fetch) project_git 20 -C "$2" fetch -q "$url" "+refs/heads/$PROJECT_STATE_BRANCH:refs/remotes/state" ;;
+    push)  project_git 20 -C "$2" push -q "$url" "HEAD:refs/heads/$PROJECT_STATE_BRANCH" ;;
+  esac
+}
+
+# The state's commit, on top of its checkpoint branch (never forced).
 project_state() { # checkpoint|restore why
-  local d="$P/state-repo" url f; url="$(project_remote looper)"
+  local d="$P/state-repo" f fetched=0
   [[ -d "$d/.git" ]] || git init -q "$d"
-  if project_git 20 -C "$d" fetch -q "$url" "+refs/heads/$PROJECT_STATE_BRANCH:refs/remotes/state" 2>/dev/null; then
+  if project_state_transport fetch "$d" 2>/dev/null; then
     git -C "$d" reset -q --soft refs/remotes/state
+    fetched=1
+  elif [[ "$1" == restore && "${LOOPER_PROJECT_REQUIRE_STATE:-0}" == 1 ]]; then
+    die "required project checkpoint unavailable"
+  elif [[ "$1" == restore && -n "${LOOPER_PROJECT_CHECKPOINT_CMD:-}" ]]; then
+    # A cached ref may belong to a previously configured transport.
+    log "could not fetch checkpoint $PROJECT_STATE_BRANCH: using the project disk"
+    return 0
   fi
   if [[ "$1" == restore ]]; then
     if [[ ! -s "$P/state.md" ]] && git -C "$d" cat-file -e refs/remotes/state:state.md 2>/dev/null; then
@@ -1001,12 +1026,18 @@ project_state() { # checkpoint|restore why
   for f in "$d/monitor/"*; do [[ -e "$P/monitor/${f##*/}" ]] || rm -f "$f"; done
   git -C "$d" add -A -- control.json lands.log monitor
   cp "$P/state.md" "$d/state.md"; git -C "$d" add state.md
-  if git -C "$d" diff --cached --quiet 2>/dev/null && git -C "$d" rev-parse -q --verify HEAD >/dev/null; then return 0; fi
-  git -C "$d" -c user.name="tacplus-merger[bot]" -c user.email="tacplus-merger[bot]@users.noreply.github.com" \
-    commit -q -m "project state: $2" -m "$(grep -m1 '^Report:' "$P/state.md" || true)" &&
-    project_git 20 -C "$d" push -q "$url" "HEAD:refs/heads/$PROJECT_STATE_BRANCH" 2>>"$P/project.log" &&
-    log "the state committed ($2): $PROJECT_STATE_BRANCH $(git -C "$d" rev-parse --short HEAD)" ||
+  if git -C "$d" diff --cached --quiet && git -C "$d" rev-parse -q --verify HEAD >/dev/null; then
+    # Only a fresh fetch proves this tree is already on the remote. Otherwise
+    # HEAD may be the local commit left by a rejected push.
+    if (( fetched )); then return 0; fi
+  elif ! git -C "$d" -c user.name="tacplus-merger[bot]" -c user.email="tacplus-merger[bot]@users.noreply.github.com" \
+    commit -q -m "project state: $2" -m "$(grep -m1 '^Report:' "$P/state.md" || true)"; then
     log "the state could not be committed ($2): it is on the disk, the next checkpoint tries again"
+    return 0
+  fi
+  project_state_transport push "$d" 2>>"$P/project.log" &&
+    log "the state committed ($2): $PROJECT_STATE_BRANCH $(git -C "$d" rev-parse --short HEAD)" ||
+    log "the state could not be pushed ($2): it is on the disk, the next checkpoint tries again"
 }
 
 # The parent model's prompt: the goal file, this session's facts, the state.
@@ -1235,7 +1266,7 @@ project_parent() {
   [[ -n "$ORG" && "$ORG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "project --org ORG is required"
   [[ -f "$GOAL" ]] || die "no goal file $GOAL (LOOPER_PROJECT_GOAL)"
   STOP_GRACE="${LOOPER_VM_STOP_GRACE:-60}"
-  export -n LOOPER_HEARTBEAT_URL
+  export -n LOOPER_HEARTBEAT_URL LOOPER_PROJECT_CHECKPOINT_CMD
   local restart="${LOOPER_PROJECT_RESTART:-60}" every="${LOOPER_PROJECT_CHECKPOINT:-3600}" v rc now z
   for v in POLL STOP_GRACE restart every PROJECT_SESSION CHILD_SECONDS; do [[ "${!v}" =~ ^[0-9]+$ ]] || die "$v '${!v}' is not a number of seconds"; done
   (( STOP_GRACE >= 5 )) || die "LOOPER_VM_STOP_GRACE '$STOP_GRACE' is under 5 seconds"
@@ -1251,7 +1282,23 @@ project_parent() {
   project_codex
   mkdir -p "$P/monitor" "$P/operator" "$CACHE/hub/work"
   chmod 0700 "$P/operator" "$CACHE/hub"
-  project_state restore start
+  # An established project must recover its control record before it may start.
+  # Fresh projects keep their existing bootstrap path.
+  if [[ "${LOOPER_PROJECT_REQUIRE_STATE:-0}" == 1 ]]; then
+    if [[ -s "$P/state.md" || -e "$P/control.json" || -e "$P/lands.log" ]]; then
+      [[ -s "$P/state.md" && -s "$P/control.json" && -f "$P/lands.log" ]] ||
+        die "partial local project state; refusing to mix it with a checkpoint"
+    else
+      project_state restore start
+    fi
+    [[ -s "$P/state.md" && -f "$P/lands.log" && -s "$P/monitor/quick" && -s "$P/monitor/since" ]] &&
+      jq -se 'length == 1 and (.[0] | .state == "RUN" or
+        (.state == "HOLD" and (.id | type == "string" and length > 0) and
+        (.review_at | type == "number" and floor == . and . >= 0)))' "$P/control.json" >/dev/null ||
+      die "required project state missing or invalid; refusing startup"
+  else
+    project_state restore start
+  fi
   now=$(date +%s)
   [[ -f "$P/control.json" ]] || project_control RUN "" supervisor startup project "$now" null
   touch "$P/lands.log"

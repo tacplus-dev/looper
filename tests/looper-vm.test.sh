@@ -15,7 +15,7 @@
 # disk, the shared git store) is tests/repo-looper.test.sh's. A rolling check
 # machine (looper#249) runs a stub looper-check per repository. The hub
 # (looper#376) runs a stub claude, its sign-in's code from a stub gcloud.
-# Run: tests/looper-vm.test.sh
+# Run: tests/looper-vm.test.sh [checkpoint]
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/hermetic.sh"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -78,6 +78,103 @@ started() { grep -q "^start $1 " "$FIX/calls"; } # issue
 running() { grep -q "^alpha#$1 " "$FIX/cache/vm/running" 2>/dev/null; } # issue
 not_running() { [[ -f "$FIX/cache/vm/running" ]] && ! grep -q "^alpha#$1 " "$FIX/cache/vm/running"; } # issue
 
+# The first push to an empty checkpoint branch fails. With no disk changes
+# or remote ref to fetch, the next supervisor must still publish that commit.
+fixture checkpoint
+FIX="$(cd "$FIX" && pwd -P)"
+ARGS=(project --org example)
+p="$FIX/cache/project"; branch=recovery/checkpoint
+mkdir -p "$FIX/bin" "$p/monitor"
+printf '#!/bin/sh\nexit 1\n' > "$FIX/bin/gcloud"
+printf '#!/bin/sh\necho "${LOOPER_PROJECT_CHECKPOINT_CMD-unset}" >> "$FIX/models"\n' > "$FIX/bin/claude"
+cat > "$FIX/bin/checkpoint adapter" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+fix="$(cd "$(dirname "$0")/.." && pwd)"
+[[ $# == 3 && $2 == "$fix/cache/project/state-repo" && $3 == recovery/checkpoint ]]
+[[ -z ${GH_TOKEN-}${SSH_AUTH_SOCK-}${CLAUDE_CODE_OAUTH_TOKEN-} ]]
+echo "$1" >> "$fix/transport"
+url="file://$fix/private.git"
+export GIT_ALLOW_PROTOCOL=file
+case "$1" in
+  fetch) [[ ! -e "$fix/offline" ]] && git -C "$2" fetch -q "$url" "+refs/heads/$3:refs/remotes/state" ;;
+  push)  git -C "$2" push -q "$url" "HEAD:refs/heads/$3" ;;
+  *) exit 2 ;;
+esac
+STUB
+chmod +x "$FIX/bin/"*
+git init -q --bare "$FIX/looper.git"
+git init -q --bare "$FIX/private.git"
+echo "looper-vm cache 1" > "$FIX/cache/.looper-vm"
+echo current > "$p/state.md"; echo 0 > "$p/monitor/quick"; date +%s > "$p/monitor/since"
+echo '1 example abc progress' > "$p/lands.log"
+echo '{"state":"HOLD","id":"paused","review_at":2000000000}' > "$p/control.json"
+checkpoint_vm() {
+  vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REQUIRE_STATE=1 \
+    GH_TOKEN=fixture-only SSH_AUTH_SOCK="$FIX/absent-socket" \
+    LOOPER_PROJECT_CHECKPOINT_CMD="$FIX/bin/checkpoint adapter" LOOPER_PROJECT_STATE_BRANCH="$branch" \
+    LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" GIT_ALLOW_PROTOCOL=file GIT_TRACE="$FIX/git.trace" \
+    LOOPER_PROJECT_BUILD=/usr/bin/true LOOPER_PROJECT_RESTART=600
+}
+checkpoint_stop() { kill -TERM "$VM"; wait "$VM"; VM=""; }
+printf '#!/bin/sh\nexit 1\n' > "$FIX/private.git/hooks/pre-receive"
+chmod +x "$FIX/private.git/hooks/pre-receive"
+checkpoint_vm
+until_true "local HOLD checked" test -f "$p/monitor/no-heartbeat"
+checkpoint_stop
+pending="$(git -C "$p/state-repo" rev-parse HEAD)"
+grep -qx push "$FIX/transport" || fail "checkpoint push missed the adapter"
+has "$(cat "$FIX/vm.out")" "the next checkpoint tries again"
+git -C "$FIX/private.git" show-ref --verify --quiet "refs/heads/$branch" && fail "rejected checkpoint published"
+rm "$FIX/private.git/hooks/pre-receive" "$p/status"
+checkpoint_vm
+until_true "same disk HOLD checked again" test -s "$p/status"
+checkpoint_stop
+[[ "$(git -C "$FIX/private.git" rev-parse "$branch")" == "$pending" ]] || fail "unchanged checkpoint was not retried"
+
+# A fresh disk recovers the complete HOLD through the adapter. A newer disk
+# then wins over it. Both the fetch and push must stay off the product remote.
+mv "$p" "$FIX/old-disk"
+checkpoint_vm
+until_true "restored HOLD checked" test -s "$p/status"
+for f in state.md control.json lands.log monitor/quick monitor/since; do cmp "$p/$f" "$FIX/old-disk/$f"; done
+grep -q '^HOLD HOLD' "$p/status" || fail "restored HOLD missing"
+checkpoint_stop
+[[ ! -e "$FIX/models" ]] || fail "restored HOLD ran a model"
+echo newer > "$p/state.md"; echo '{"state":"RUN"}' > "$p/control.json"
+checkpoint_vm
+until_true "newer disk RUN" test -s "$FIX/models"
+grep -qx unset "$FIX/models" || fail "model received checkpoint adapter"
+grep -qx newer "$p/state.md" || fail "newer state overwritten"
+# A gated product land while the adapter is configured still uses the forge.
+git init -q --bare -b main "$FIX/example.git"
+w="$p/work/example"; git init -q -b main "$w"
+git -C "$w" commit -q --allow-empty -m seed
+git -C "$FIX/example.git" fetch -q "file://$w" main:main
+git -C "$w" commit -q --allow-empty -m change
+jq -nc --arg objects "$w/.git/objects" --arg sha "$(git -C "$w" rev-parse HEAD)" \
+  '{kind:"land",repos:[{repo:"example",$objects,$sha}]}' > "$p/spool/example.new"
+mv "$p/spool/example.new" "$p/spool/example.req"
+until_true "product land answered" test -s "$p/spool/example.answer"
+grep -qx 'exit 0' "$p/spool/example.answer" || fail "$(cat "$p/spool/example.answer")"
+[[ "$(git -C "$FIX/example.git" rev-parse main)" == "$(git -C "$w" rev-parse HEAD)" ]] || fail "product land missed main"
+checkpoint_stop
+grep -Fq "$FIX/looper.git" "$FIX/git.trace" && fail "checkpoint accessed product remote"
+[[ "$(git -C "$FIX/private.git" for-each-ref --format='%(refname)' refs/heads)" == "refs/heads/$branch" ]] || fail "unexpected checkpoint branches"
+
+# Even a product repository with a valid checkpoint and a cached tracking
+# ref cannot satisfy required recovery when the adapter is offline.
+git -C "$FIX/looper.git" fetch -q "file://$FIX/private.git" "refs/heads/$branch:refs/heads/$branch"
+rm "$p/state.md" "$p/control.json" "$p/lands.log" "$FIX/models"
+touch "$FIX/offline"
+checkpoint_vm
+until_true "required adapter fetch refused" grep -q "required project checkpoint unavailable" "$FIX/vm.out"
+wait "$VM" && fail "accepted offline checkpoint"; VM=""
+[[ ! -e "$FIX/models" ]] || fail "model started after refused restore"
+grep -Fq "$FIX/looper.git" "$FIX/git.trace" && fail "failed adapter fell back to product remote"
+pass
+[[ ${1:-} != checkpoint ]] || exit 0
+
 # A private adapter supplies references only. Reading the list isn't parent receipt.
 fixture inbox
 mkdir -p "$FIX/bin"
@@ -119,6 +216,56 @@ touch "$FIX/bad"
 until_true "discard stale assignments" test ! -f "$p/inbox.json"
 inbox_cmd running 12 >/dev/null 2>&1 && fail "stale assignment accepted"
 kill -TERM "$VM"; wait "$VM"; VM=""
+pass
+
+# An established project with no remote must respect local HOLD and refuse partial or stale state.
+fixture required_state
+ARGS=(project --org tacplus-dev)
+mkdir -p "$FIX/bin"
+printf '%s\n' '#!/bin/bash' 'cat > "$FIX/prompt"' 'sleep 1000' > "$FIX/bin/claude"
+chmod +x "$FIX/bin/claude"
+required_end() { kill -TERM "$VM"; wait "$VM"; VM=""; rm -f "$FIX/prompt"; }
+p="$FIX/cache/project"
+mkdir -p "$p/monitor"
+echo "looper-vm cache 1" >"$FIX/cache/.looper-vm"
+echo current >"$p/state.md"
+echo 0 >"$p/monitor/quick"
+date +%s >"$p/monitor/since"
+touch "$p/lands.log"
+echo '{"state":"HOLD","id":"paused","review_at":2000000000}' >"$p/control.json"
+required_launch() {
+  vm LOOPER_PROJECT_REQUIRE_STATE=1 PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REMOTE="file://$FIX/offline/%s.git"
+}
+required_refuse() {
+  required_launch
+  until_true "refusal: $1" grep -qF "$1" "$FIX/vm.out"
+  wait "$VM" && fail "expected refusal"
+  VM=""
+  [[ ! -s "$FIX/prompt" ]] || fail "parent started"
+}
+required_launch
+until_true "HOLD preserved" grep -s -q '^HOLD ' "$p/status"
+sleep 1
+[[ ! -s "$FIX/prompt" ]] || fail "parent started under HOLD"
+required_end
+echo "ok HOLD"
+echo '{"state":"RUN"}' >"$p/control.json"
+required_launch
+until_true "parent reads current state" grep -s -q current "$FIX/prompt"
+required_end
+grep -qx current "$p/state.md"
+echo "ok same disk remote unavailable"
+rm "$p/control.json"
+required_refuse "partial local project state"
+echo "ok partial"
+echo '{"state":"HOLD","id":"bad","review_at":null}' >"$p/control.json"
+required_refuse "required project state missing or invalid"
+echo "ok malformed HOLD"
+rm "$p/control.json"
+rm -f "$p/state.md" "$p/lands.log"
+git -C "$p/state-repo" update-ref refs/remotes/state HEAD
+required_refuse "required project checkpoint unavailable"
+echo "ok stale ref"
 pass
 
 # Replay the December 9 stop order against the real supervisor, using a local
