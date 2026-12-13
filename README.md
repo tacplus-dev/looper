@@ -2463,6 +2463,17 @@ gate in front of main (the release's).
   `looper-project-child` in `LOOPER_CACHE/project/children/NAME`: it cannot write the parent's requests, its land
   is refused, its git's pre-push hook refuses every push, and its gh is the report app's, which main's ruleset
   refuses. It proposes, a branch or a patch in its workspace; the parent reads it and decides.
+- **Local messages.** The parent runs `looper-vm project send --to NAME "text"` for an active child.
+  The child replies with `looper-vm project send --to parent "text"`. Both use `looper-vm project inbox`
+  to read pending messages and `looper-vm project ack m-ID` to acknowledge each one. Reading alone leaves
+  the message pending. Numeric assignment IDs remain separate. Run long jobs in the background and check
+  the inbox frequently. An acknowledgment confirms receipt only.
+  If a child misses a deadline (`LOOPER_PROJECT_ACK_SECONDS`, default 300 seconds from local acceptance),
+  its Linux monitor stops the entire child process tree, then restarts the same prompt in the same workspace
+  only in RUN. Pending messages get a fresh interval on each restart. HOLD prevents replacement.
+  `looper-vm project history` shows the local record of starts, messages, receipts, timeouts and exits.
+  Children see only their own task. The journal in `LOOPER_CACHE/project/messages` stays on disk outside
+  checkpoints. Keep secrets out of messages. Hosted models can see tool output.
 - **State, checkpoint and restart.** The parent's state file, `LOOPER_CACHE/project/state.md`, is its checkpoint:
   it keeps it current after each step, on the persistent disk. A session runs at most `LOOPER_PROJECT_SESSION`
   (4 h); when it ends in RUN, a fresh one starts `LOOPER_PROJECT_RESTART` seconds later (60, doubled after

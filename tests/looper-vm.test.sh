@@ -1391,6 +1391,53 @@ main_of() { git --git-dir "$FIX/forge/$1.git" rev-parse main; } # repo
 project_vm() { vm PATH="$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_PROJECT_REMOTE="file://$FIX/forge/%s.git" LOOPER_PROJECT_BUILD="$TMP/bin/build" "$@"; }
 ARGS=(project --org tacplus-dev)
 
+fixture project-mail
+forge looper
+project_vm LOOPER_PROJECT_ACK_SECONDS=5 LOOPER_VM_STOP_GRACE=5
+p="$FIX/cache/project"
+until_true "parent ready" test -s "$FIX/prompt-parent-1"
+mail_cli() { LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" LOOPER_PROJECT_WAIT=10 "$ROOT/looper-vm" project "$@"; }
+cat > "$FIX/claude-child.sh" <<'CHILD'
+if [[ ! -e first ]]; then
+  echo $$ > first
+  setsid bash -c 'trap "" TERM; echo $$ > stubborn; exec sleep 900' &
+  wait
+fi
+if kill -0 "$(cat first)" 2>/dev/null || kill -0 "$(cat stubborn)" 2>/dev/null; then touch "$FIX/overlap"; fi
+m=$(looper-vm project inbox | jq -er '.[0].id') || exit 1
+looper-vm project ack "$m" || exit 1
+looper-vm project ack "$m" || exit 1
+looper-vm project send --to parent "resumed" > "$FIX/reply" || exit 1
+sleep 900 & wait
+CHILD
+sed -i "1i PATH='$ROOT':\$PATH" "$FIX/claude-child.sh"
+echo 'work on fixture' > "$p/work/task"
+mail_cli child --name worker --prompt "$p/work/task" > "$FIX/started"
+until_true "first child running" test -s "$p/children/worker/stubborn"
+has "$(cat "$FIX/prompt-child-1")" "Keep your main thread free"
+sleep 6
+[[ $(grep -c '^claude child ' "$FIX/calls") == 1 ]] || fail "idle child restarted without a message"
+id=$(mail_cli send --to worker "local-only-check")
+if mail_cli ack "$id" >/dev/null; then fail "parent acknowledged its own message"; fi
+until_true "replacement replied" test -s "$FIX/reply"
+[[ ! -e "$FIX/overlap" ]] || fail "old writer alive"
+[[ "$(mail_cli inbox | jq -r '.[0].body')" == resumed ]] || fail "missing child reply"
+mail_cli ack "$(cat "$FIX/reply")" >/dev/null
+mail_cli history > "$FIX/history"
+jq -e --arg id "$id" 'any(.[]; .id==$id and .body=="local-only-check") and ([.[]|select(.kind=="ack" and .ref==$id)]|length)==1 and ([.[]|select(.kind=="timeout")]|length)==1' "$FIX/history" >/dev/null || fail "journal"
+[[ $(grep -c '^claude child ' "$FIX/calls") == 2 ]] || fail "acknowledged child restarted"
+[[ $(mail_cli inbox) == '[]' ]] || fail "ack did not clear inbox"
+mail_cli send --to worker "pending during HOLD" >/dev/null
+hold_rc=0
+mail_cli hold --by test --reason pause --scope project --review-at 1 >/dev/null || hold_rc=$?
+[[ $hold_rc == 3 ]] || fail "HOLD refused"
+sleep 6
+[[ $(grep -c '^claude child ' "$FIX/calls") == 2 ]] || fail "restart during HOLD"
+kill -TERM "$VM"; wait "$VM"; VM=""
+git --git-dir "$FIX/forge/looper.git" rev-parse --verify refs/heads/looper/project-state >/dev/null || fail "no checkpoint"
+if git --git-dir "$FIX/forge/looper.git" grep -q local-only-check refs/heads/looper/project-state; then fail "message in checkpoint"; fi
+pass
+
 fixture codex-present
 forge looper
 printf '{"credential":"made-up-value"}\n' > "$FIX/codex-secret"

@@ -390,6 +390,7 @@ COPY looper-lib.sh /usr/local/lib/looper/
 COPY runner/ /usr/local/lib/looper/runner/
 COPY repo-looper looper-dispatch looper-build looper-scan looper-token looper-ruleset looper-suggest looper-recap looper-trace looper-verify looper-gatemiss tacplus looper-smoke looper-pkill runner-image looper-vm looper-merger looper-check /usr/local/bin/
 # The project looper's goal file (looper#373), looper-vm project's default in the image.
+COPY project/messages.py /usr/local/share/looper/project/
 COPY project/GOAL.md /usr/local/share/looper/project/
 # The image's Go binaries under the tree's policy (looper#167; README: Security
 # checks): govulncheck -mode=binary on every one under /usr/local/bin, the
