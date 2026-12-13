@@ -986,7 +986,8 @@ project_state_transport() { # fetch|push state-repo
   if [[ -n "${LOOPER_PROJECT_CHECKPOINT_CMD:-}" ]]; then
     env -i PATH="$PATH" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
       timeout -k 5 20 "$LOOPER_PROJECT_CHECKPOINT_CMD" "$1" "$2" "$PROJECT_STATE_BRANCH" </dev/null >/dev/null 2>&1
-    return
+    # In the TERM trap a bare return can report the interrupted command's status.
+    return $?
   fi
   local url; url="$(project_remote looper)"
   case "$1" in
