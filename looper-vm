@@ -57,6 +57,8 @@
 #                             (exit 0), else nothing pushed (exit 1); a child is refused
 #   looper-vm project child --name NAME --prompt FILE
 #                             the parent's child: a model in its own workspace, which never pushes
+#   looper-vm project send --to NAME TEXT | inbox | ack m-ID | history
+#                             local messages between the parent and its children
 #   looper-vm project ack|running|blocked|review ID
 #                             the parent's update for a private assignment (LOOPER_PROJECT_QUEUE_CMD)
 #   looper-vm project report  the parent's one line for the hub's report
@@ -1071,6 +1073,10 @@ EOF
 - To start a child: write its prompt to a file under $P/work, then \`$SELF project child --name NAME --prompt FILE\`:
   it runs as its own user in $P/children/NAME, proposes (a branch or a patch there) and never pushes;
   $P/children/NAME.end appears when it ends. As many as you want.
+- Keep your main thread free. Check \`$SELF project inbox\` regularly and acknowledge messages with
+  \`$SELF project ack m-ID\`. Use \`$SELF project send --to NAME "text"\` and \`$SELF project history\`.
+  A child missing an acknowledgment for ${ack_seconds}s is restarted in place while RUN.
+  Keep messages private and out of checkpoints. A receipt alone does not prove progress.
 - At session start and whenever the release-critical set changes, record its current open count with
   \`$SELF project critical COUNT\`. A stop order requires \`$SELF project hold --by WHO --reason WHY --scope SCOPE --review-at EPOCH\`
   (UTC seconds). Once acknowledged (code 3), end this session. The supervisor honors the record even if the CLI exits 0.
@@ -1086,10 +1092,13 @@ EOF
 }
 
 # A model run: the env and user given, its log, its time.
-project_claude() { # model seconds log cwd prompt-file env-and-user...
+project_claude() { # child-id child-name model seconds log cwd prompt-file env-and-user...
+  local -a watch=()
+  if [[ -n "$1" ]]; then watch=(python3 -I "$MESSAGES" watch "$P" "$1" "$2" "$ack_seconds"); fi
+  shift 2
   local model="$1" secs="$2" logf="$3" cwd="$4" prompt="$5"; shift 5
   ( cd "$cwd" && exec env -u LOOPER_HEARTBEAT_URL -u GH_TOKEN -u GITHUB_TOKEN -u LOOPER_TOKEN GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$P/hooks" \
-      GH_CONFIG_DIR="$P/gh" GH_NO_UPDATE_NOTIFIER=1 LOOPER_CACHE="$CACHE" "$@" timeout -k 30 "$secs" claude --print --verbose --output-format stream-json \
+      GH_CONFIG_DIR="$P/gh" GH_NO_UPDATE_NOTIFIER=1 LOOPER_CACHE="$CACHE" "${watch[@]}" env "$@" timeout -k 30 "$secs" claude --print --verbose --output-format stream-json \
       --model "$model" --permission-mode acceptEdits --allowedTools "Bash,Read,Edit,Write,Grep,Glob,Task,Agent,TodoWrite,WebFetch,WebSearch" \
       < "$prompt" >> "$logf" 2>&1 )
 }
@@ -1097,7 +1106,7 @@ project_claude() { # model seconds log cwd prompt-file env-and-user...
 project_session() {
   local t; t="$(date -u +%Y%m%dT%H%M%SZ)"
   project_prompt > "$P/sessions/$t.prompt"; chmod 0644 "$P/sessions/$t.prompt"
-  project_claude "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" \
+  project_claude "" "" "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" \
     CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/parent}" HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}" &
   P_SESSION=$! P_SESSION_AT=$(date +%s)
   log "the parent's session started (pid $P_SESSION, $MODEL, at most ${PROJECT_SESSION}s, log $P/sessions/$t.log)"
@@ -1177,7 +1186,7 @@ project_child_run() { # id name prompt
   rm -f "$P/children/$2.end"; mkdir -p "$w"
   [[ ${#AS_CHILD[@]} -eq 0 ]] || chown looper-project-child:looper-project-child "$w"
   project_answer "$1" 0 "child $2 started: its workspace $w, its log $P/children/$2.log; $P/children/$2.end once it ends"
-  project_claude "$CHILD_MODEL" "$CHILD_SECONDS" "$P/children/$2.log" "$w" "$3" \
+  project_claude "$1" "$2" "$CHILD_MODEL" "$CHILD_SECONDS" "$P/children/$2.log" "$w" "$3" \
     CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/child}" HOME="$P/homes/child" TMPDIR="$P/homes/child/tmp" LOOPER_PROJECT_ROLE=child "${AS_CHILD[@]}" || rc=$?
   echo "exit $rc at $(date -u +%FT%TZ)" > "$P/children/$2.end"
 }
@@ -1228,9 +1237,17 @@ project_requests() {
         if [[ -n "$bad" ]]; then project_answer "$id" 2 "refused: $bad"; continue; fi
         log "land $id: $(jq -r '[.repos[] | "\(.repo) \(.sha[0:7])"] | join(", ")' <<<"$req"), the gates ${GATES_OF[$id]:-full}"
         project_land_run "$id" "$req" & P_JOB[$id]=$! ;;
+      mail)
+        local answer
+        if answer=$(jq -c .args <<<"$req" | python3 -I "$MESSAGES" parent "$P" 2>&1); then
+          project_answer "$id" 0 "$answer"
+        else
+          project_answer "$id" 2 "$answer"
+        fi ;;
       child)
+        [[ "$(jq -r .state "$P/control.json")" == RUN ]] || { project_answer "$id" 2 "project is on HOLD"; continue; }
         name="$(jq -r '.name' <<<"$req")" prompt="$(jq -r '.prompt' <<<"$req")"
-        [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { project_answer "$id" 2 "refused: '$name' is not a child's name"; continue; }
+        [[ "$name" != parent && "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { project_answer "$id" 2 "refused: '$name' is not a child's name"; continue; }
         prompt="$(realpath -e "$prompt" 2>/dev/null)" && [[ "$prompt" == "$P/work/"* && -f "$prompt" ]] ||
           { project_answer "$id" 2 "refused: its prompt is no file under $P/work"; continue; }
         if [[ -e "$P/children/$name.running" ]] && kill -0 "$(cat "$P/children/$name.running")" 2>/dev/null; then
@@ -1279,7 +1296,10 @@ project_parent() {
   export LOOPER_KMS_KEYRING="${LOOPER_KMS_KEYRING:-projects/tacplus-ci/locations/us-central1/keyRings/looper}"
   # Who pushes to main (Jody, 2026-12-02): tacplus-merger, already every main's bypass actor.
   export LOOPER_ORG="$ORG" LOOPER_MERGER_KEY="${LOOPER_MERGER_KEY:-tacplus-merger}" LOOPER_MERGER_APP_ID="${LOOPER_MERGER_APP_ID:-5971187}"
+  local ack_seconds="${LOOPER_PROJECT_ACK_SECONDS:-300}"
+  [[ "$ack_seconds" =~ ^[1-9][0-9]*$ ]] || die "LOOPER_PROJECT_ACK_SECONDS must be positive whole seconds"
   project_ready
+  python3 -I "$MESSAGES" reset "$P"
   project_codex
   mkdir -p "$P/monitor" "$P/operator" "$CACHE/hub/work"
   chmod 0700 "$P/operator" "$CACHE/hub"
@@ -1547,6 +1567,16 @@ project_report() {
 project() {
   GOAL="${LOOPER_PROJECT_GOAL:-$HERE/project/GOAL.md}"
   [[ -f "$GOAL" ]] || GOAL=/usr/local/share/looper/project/GOAL.md
+  MESSAGES="$HERE/project/messages.py"
+  [[ -f "$MESSAGES" ]] || MESSAGES=/usr/local/share/looper/project/messages.py
+  if [[ ${1:-} == send || ${1:-} == inbox || ${1:-} == history || ( ${1:-} == ack && ${2:-} == m-* ) ]]; then
+    if [[ ${LOOPER_PROJECT_ROLE:-} == child ]]; then
+      python3 -I "$MESSAGES" client "$@"
+    else
+      project_ask mail "$(jq -cn --args '{args:$ARGS.positional}' -- "$@")"
+    fi
+    return
+  fi
   PROJECT_SESSION="${LOOPER_PROJECT_SESSION:-14400}" CHILD_SECONDS="${LOOPER_PROJECT_CHILD_SECONDS:-14400}"
   MODEL="${LOOPER_PROJECT_MODEL:-${LOOPER_MODEL_HIGH:-claude-fable-5-1}}" CHILD_MODEL="${LOOPER_PROJECT_CHILD_MODEL:-${LOOPER_MODEL_DEFAULT:-claude-opus-5-5}}"
   PROJECT_BUILD="${LOOPER_PROJECT_BUILD:-$SELF build}"
