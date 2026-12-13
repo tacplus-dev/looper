@@ -132,6 +132,20 @@ until_true "same disk HOLD checked again" test -s "$p/status"
 checkpoint_stop
 [[ "$(git -C "$FIX/private.git" rev-parse "$branch")" == "$pending" ]] || fail "unchanged checkpoint was not retried"
 
+# A replacement checkpoint destination may already have a different tip.
+# On SIGTERM the local HOLD must be committed on top of that tip.
+seed="$FIX/seed"
+git clone -q -b "$branch" "$FIX/private.git" "$seed"
+echo '{"state":"RUN"}' > "$seed/control.json"
+git -C "$seed" commit -qam previous
+git -C "$seed" push -q origin "$branch"
+rm "$p/status"
+checkpoint_vm
+until_true "local HOLD before shutdown" test -s "$p/status"
+checkpoint_stop
+git -C "$FIX/private.git" show "$branch:control.json" | cmp - "$p/control.json" || fail "shutdown did not publish local HOLD"
+git -C "$FIX/private.git" merge-base --is-ancestor "$(git -C "$seed" rev-parse HEAD)" "$branch" || fail "checkpoint history lost"
+
 # A fresh disk recovers the complete HOLD through the adapter. A newer disk
 # then wins over it. Both the fetch and push must stay off the product remote.
 mv "$p" "$FIX/old-disk"
