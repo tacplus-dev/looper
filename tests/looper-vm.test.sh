@@ -1157,6 +1157,8 @@ until_true "the parent sees none" grep -q "builds: 0 running, 0 waiting, of 2 sl
 until_true "no markers left" eval '[[ -z "$(ls "$FIX/cache/vm/slots" | grep -v "^slot-")" ]]'
 # A build killed outright leaves its marker: no slot is held by it (its lock
 # went with it), and the parent drops the marker, saying it ended with no verdict.
+# Keep the restarted build blocked until the test kills it.
+rm -f "$FIX/release-1"
 slot_build 1 & b1=$!
 until_true "build 1 runs again" eval '[[ -n "$(ls "$FIX/cache/vm/slots" | grep "^run-")" ]]'
 until_true "the parent sees it run" eval '(( $(grep -c "alpha#1: its local build of ${sha[1]:0:7} has a build slot" "$FIX/vm.out") == 2 ))'
@@ -1396,6 +1398,8 @@ forge looper
 project_vm LOOPER_PROJECT_ACK_SECONDS=5 LOOPER_VM_STOP_GRACE=5
 p="$FIX/cache/project"
 until_true "parent ready" test -s "$FIX/prompt-parent-1"
+has "$(cat "$FIX/prompt-parent-1")" "check for independent release work"
+has "$(cat "$FIX/prompt-parent-1")" "Never duplicate a writer"
 mail_cli() { LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" LOOPER_PROJECT_WAIT=10 "$ROOT/looper-vm" project "$@"; }
 cat > "$FIX/claude-child.sh" <<'CHILD'
 if [[ ! -e first ]]; then
