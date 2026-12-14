@@ -214,7 +214,13 @@ chmod +x "$FIX/bin/"*
 git init -q --bare "$FIX/looper.git"
 echo 1000000 > "$FIX/now"
 ARGS=(project --org tacplus-dev)
-vm PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_PROJECT_QUEUE_CMD="$FIX/bin/queue"
+cat > "$FIX/planner" <<'PLAN'
+#!/bin/sh
+test "$1" = tacplus-dev && test "$HOME" = "$FIX/cache/project/homes/parent" || exit 1
+echo "Start with independent ready issues"
+PLAN
+chmod +x "$FIX/planner"
+vm LOOPER_PROJECT_PLANNER="$FIX/planner" PATH="$FIX/bin:$TMP/bin:$PATH" LOOPER_MODEL_USERS=0 LOOPER_VM_POLL=1 LOOPER_PROJECT_REMOTE="file://$FIX/%s.git" LOOPER_PROJECT_QUEUE_CMD="$FIX/bin/queue"
 p="$FIX/cache/project"
 until_true "project inbox" test -s "$p/inbox.json"
 jq -e '.[0].id == 12' "$p/inbox.json" >/dev/null || fail "missing queued work"
@@ -224,6 +230,7 @@ until_true "five minute deadline" grep -qs 'assignment 12' "$FIX/cache/hub/work/
 inbox_cmd() { env PATH="$FIX/bin:$PATH" FIX="$FIX" LOOPER_CACHE="$FIX/cache" LOOPER_PROJECT_SPOOL="$p/spool" "$ROOT/looper-vm" project "$@"; }
 inbox_cmd ack 99 >/dev/null 2>&1 && fail "unknown assignment"
 inbox_cmd ack 12
+has "$(cat "$FIX/prompt")" "Start with independent ready issues"
 grep -qx 'ack 12' "$FIX/updates" || fail "explicit parent acknowledgment missing"
 [[ $(grep -c 'assignment 12' "$FIX/cache/hub/work/supervisor-alerts.jsonl") == 1 ]] || fail "duplicate overdue notice"
 touch "$FIX/bad"
