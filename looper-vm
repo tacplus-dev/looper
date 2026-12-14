@@ -1106,8 +1106,23 @@ project_claude() { # child-id child-name model seconds log cwd prompt-file env-a
 project_session() {
   local t; t="$(date -u +%Y%m%dT%H%M%SZ)"
   project_prompt > "$P/sessions/$t.prompt"; chmod 0644 "$P/sessions/$t.prompt"
-  project_claude "" "" "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" \
-    CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/parent}" HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}" &
+  (
+    local -a parent=(CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/parent}" HOME="$P/homes/parent" TMPDIR="$P/homes/parent/tmp" LOOPER_PROJECT_ROLE=parent LOOPER_PROJECT_SPOOL="$P/spool" "${AS_PARENT[@]}")
+    if [[ -n "${LOOPER_PROJECT_PLANNER:-}" ]]; then
+      # A slow panel must not stop the supervisor from servicing children or heartbeats.
+      if env -u LOOPER_HEARTBEAT_URL -u GH_TOKEN -u GITHUB_TOKEN -u LOOPER_TOKEN \
+          GH_CONFIG_DIR="$P/gh" GH_NO_UPDATE_NOTIFIER=1 "${parent[@]}" \
+          timeout -k 10 180 "$LOOPER_PROJECT_PLANNER" "$ORG" > "$P/sessions/$t.plan" &&
+          [[ -s "$P/sessions/$t.plan" ]]; then
+        printf '\nProject plan for this session. Recheck ownership and open status before dispatch.\n' >> "$P/sessions/$t.prompt"
+        cat "$P/sessions/$t.plan" >> "$P/sessions/$t.prompt"
+        log "project planner supplied the session plan"
+      else
+        log "project planner unavailable; continuing with the project goal"
+      fi
+    fi
+    project_claude "" "" "$MODEL" "$PROJECT_SESSION" "$P/sessions/$t.log" "$P/work" "$P/sessions/$t.prompt" "${parent[@]}"
+  ) &
   P_SESSION=$! P_SESSION_AT=$(date +%s)
   log "the parent's session started (pid $P_SESSION, $MODEL, at most ${PROJECT_SESSION}s, log $P/sessions/$t.log)"
 }
