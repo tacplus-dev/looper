@@ -1073,6 +1073,10 @@ EOF
 - To start a child: write its prompt to a file under $P/work, then \`$SELF project child --name NAME --prompt FILE\`:
   it runs as its own user in $P/children/NAME, proposes (a branch or a patch there) and never pushes;
   $P/children/NAME.end appears when it ends. As many as you want.
+  At startup and before waiting on a build or release, check for independent release work.
+  While RUN, check ownership, active children, gates and available capacity. Start a child for
+  each ready, unowned task that fits. Never duplicate a writer. Review returned work before landing.
+  If nothing qualifies, record the blocking dependency in your state file.
 - Keep your main thread free. Check \`$SELF project inbox\` regularly and acknowledge messages with
   \`$SELF project ack m-ID\`. Use \`$SELF project send --to NAME "text"\` and \`$SELF project history\`.
   A child missing an acknowledgment for ${ack_seconds}s is restarted in place while RUN.
