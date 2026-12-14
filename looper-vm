@@ -801,6 +801,7 @@ merger_machine() {
 # proposes, a branch or a patch in its workspace, which the parent reads.
 PROJECT_STATE_BRANCH="${LOOPER_PROJECT_STATE_BRANCH:-looper/project-state}"
 P="" P_SESSION="" P_SESSION_AT=0 P_NEXT=0 P_DELAY="" P_CHECKPOINTED=0
+declare -A P_CHILD_NAME=()
 declare -A P_JOB=()   # request id -> its worker's pid
 AS_PARENT=() AS_CHILD=()
 
@@ -1204,6 +1205,7 @@ project_child_run() { # id name prompt
   project_claude "$1" "$2" "$CHILD_MODEL" "$CHILD_SECONDS" "$P/children/$2.log" "$w" "$3" \
     CODEX_HOME="${CODEX_AVAILABLE:+$CACHE/codex/child}" HOME="$P/homes/child" TMPDIR="$P/homes/child/tmp" LOOPER_PROJECT_ROLE=child "${AS_CHILD[@]}" || rc=$?
   echo "exit $rc at $(date -u +%FT%TZ)" > "$P/children/$2.end"
+  log "child $2: exited with status $rc"
 }
 
 declare -A GATES_OF=()
@@ -1268,6 +1270,7 @@ project_requests() {
         if [[ -e "$P/children/$name.running" ]] && kill -0 "$(cat "$P/children/$name.running")" 2>/dev/null; then
           project_answer "$id" 2 "refused: a child $name runs"; continue
         fi
+        P_CHILD_NAME[$id]="$name"
         log "child $name: started"
         project_child_run "$id" "$name" "$prompt" & P_JOB[$id]=$!; echo "$!" > "$P/children/$name.running" ;;
       *) project_answer "$id" 2 "refused: no request kind '$kind' (land, child)" ;;
@@ -1362,9 +1365,10 @@ project_parent() {
     [[ -n "$P_SESSION" || "$(jq -r .state "$P/control.json")" == HOLD ]] || (( now < P_NEXT )) || project_session
     for v in "${!P_JOB[@]}"; do
       kill -0 "${P_JOB[$v]}" 2>/dev/null && continue
-      wait "${P_JOB[$v]}" 2>/dev/null || true; unset "P_JOB[$v]" "GATES_OF[$v]"
+      wait "${P_JOB[$v]}" 2>/dev/null || true; unset "P_JOB[$v]" "GATES_OF[$v]" "P_CHILD_NAME[$v]"
     done
     project_requests
+    log "active children (${#P_CHILD_NAME[@]}): ${P_CHILD_NAME[*]}"
     if (( now >= next_check )); then
       project_check; project_heartbeat
       next_check=$((next_check + ((now-next_check)/900+1)*900))
